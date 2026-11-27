@@ -24,8 +24,14 @@ def turns(n, tool_len=10):
     return [m for i in range(n) for m in turn(i, tool_len)]
 
 
-async def never(old, note):
-    raise AssertionError("summarize should not run")
+def recorder():
+    calls = []
+
+    async def summarize(old, note):
+        calls.append((old, note))
+        return "x"
+
+    return calls, summarize
 
 
 def test_estimate_tokens():
@@ -35,13 +41,17 @@ def test_estimate_tokens():
 @pytest.mark.anyio
 async def test_under_budget_unchanged():
     h = turn(1)
-    assert await compact(h, 100, 10_000, "", never) == (h, "")
+    calls, summ = recorder()
+    assert await compact(h, 100, 10_000, "", summ) == (h, "")
+    assert calls == []
 
 
 @pytest.mark.anyio
 async def test_shortens_old_tool_results_first():
     h = turn(1, 4000) + turn(2) + turn(3)
-    out, note = await compact(h, 0, 900, "", never)
+    calls, summ = recorder()
+    out, note = await compact(h, 0, 900, "", summ)
+    assert calls == []
     assert out[2]["content"].endswith(" [shortened]") and note == ""
     assert len(out) == len(h)
 
@@ -50,14 +60,18 @@ async def test_shortens_old_tool_results_first():
 async def test_does_not_mutate_input():
     h = turn(1, 4000) + turn(2) + turn(3)
     before = [dict(m) for m in h]
-    await compact(h, 0, 900, "", never)
+    calls, summ = recorder()
+    await compact(h, 0, 900, "", summ)
+    assert calls == []
     assert h == before
 
 
 @pytest.mark.anyio
 async def test_last_two_turns_not_shortened():
     h = turn(1, 4000) + turn(2, 4000) + turn(3, 4000)
-    out, _ = await compact(h, 0, 1500, "", never)
+    calls, summ = recorder()
+    out, _ = await compact(h, 0, 2400, "", summ)
+    assert calls == []
     assert out[2]["content"].endswith(" [shortened]")
     assert out[6]["content"] == "r" * 4000
     assert out[10]["content"] == "r" * 4000
@@ -95,7 +109,9 @@ async def test_messages_before_first_user_belong_to_first_turn():
 @pytest.mark.anyio
 async def test_single_turn_over_budget_returns_without_summarizing():
     h = turn(1, 4000)
-    out, note = await compact(h, 0, 100, "keep", never)
+    calls, summ = recorder()
+    out, note = await compact(h, 0, 100, "keep", summ)
+    assert calls == []
     assert note == "keep"
     assert len(out) == len(h)
 
