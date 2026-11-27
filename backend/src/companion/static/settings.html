@@ -160,7 +160,7 @@
   function renderTools(tools) {
     const body = document.getElementById("tools");
     body.replaceChildren();
-    if (tools.length === 0) emptyRow(body, 4, "No tools loaded");
+    if (tools.length === 0) emptyRow(body, 4, "No MCP tools");
     for (const tool of tools) {
       const row = document.createElement("tr");
       cell(row, tool.name);

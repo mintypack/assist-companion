@@ -183,6 +183,12 @@ def test_settings_page_shows_warning_text(tmp_path):
         assert "Set ADMIN_PASSWORD to protect this page." in page
 
 
+def test_empty_tools_table_label_covers_deferred_tools(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        assert '"No MCP tools"' in page and "No tools loaded" not in page
+
+
 def test_servers_and_tools_are_listed(tmp_path, http_mcp_url):
     text = (
         "llm:\n  base_url: http://llm.invalid/v1\n  model: m\n"
