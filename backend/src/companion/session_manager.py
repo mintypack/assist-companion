@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
@@ -271,8 +271,7 @@ class SessionManager:
             started, ended = self.store.span(session_id)
         except ValueError:
             # Date the unreadable transcript by its file modification time
-            path = self.store._transcript(session_id)
-            mtime = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            mtime = self.store.mtime(session_id)
             self.store.add_summary(Summary(session_id, mtime, mtime, EMPTY_TRANSCRIPT))
             return
         text = await self._summarize(self.store.read(session_id))

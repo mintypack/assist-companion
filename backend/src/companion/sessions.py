@@ -78,6 +78,9 @@ class SessionStore:
             raise ValueError(f"no readable messages in session {session_id}")
         return entries[0][0], entries[-1][0]
 
+    def mtime(self, session_id: str) -> datetime:
+        return datetime.fromtimestamp(self._transcript(session_id).stat().st_mtime, UTC)
+
     def add_summary(self, summary: Summary) -> None:
         _require_aware(summary.started)
         _require_aware(summary.ended)

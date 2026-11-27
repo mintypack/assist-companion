@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -113,3 +114,12 @@ def test_line_cut_mid_character_skipped(tmp_path: Path) -> None:
     assert s.read(sid) == [{"role": "user", "content": "hi"}]
     assert s.span(sid) == (NOW, NOW)
     assert s.unsummarized() == [sid]
+
+
+def test_mtime_is_aware_utc(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    at = datetime(2026, 11, 27, 9, 30, tzinfo=UTC)
+    store.append("2026-11-27-0000abcd", {"role": "user", "content": "hi"}, at)
+    os.utime(tmp_path / "2026-11-27-0000abcd.jsonl", (at.timestamp(), at.timestamp()))
+    mtime = store.mtime("2026-11-27-0000abcd")
+    assert mtime == at and mtime.tzinfo is UTC
