@@ -1,0 +1,194 @@
+from collections.abc import AsyncGenerator, AsyncIterator
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from companion.context import compact, estimate_tokens
+from companion.llm import Completion, LLMClient, StreamItem, TextDelta
+from companion.registry import ToolRegistry
+
+SUMMARIZE_PROMPT = (
+    "Summarize the earlier part of this conversation for your own reference. "
+    "Merge it with the existing note if there is one. "
+    "Keep names, decisions, requests and their outcomes. At most 5 short lines."
+)
+TOO_MANY_STEPS = "I stopped after too many tool steps."
+CANCELLED_RESULT = "Error: cancelled"
+
+
+@dataclass(frozen=True)
+class ReplyDelta:
+    text: str
+
+
+@dataclass(frozen=True)
+class ToolStarted:
+    name: str
+
+
+@dataclass(frozen=True)
+class ToolFinished:
+    name: str
+    ok: bool
+
+
+@dataclass(frozen=True)
+class TurnDone:
+    pass
+
+
+@dataclass(frozen=True)
+class TurnError:
+    message: str
+
+
+AgentEvent = ReplyDelta | ToolStarted | ToolFinished | TurnDone | TurnError
+
+
+class Conversation(Protocol):
+    history: list[dict[str, Any]]
+    note: str
+    registry: ToolRegistry
+
+    def system_prompt(self) -> str: ...
+
+    def add(self, message: dict[str, Any]) -> None: ...
+
+    def replace_history(self, history: list[dict[str, Any]], note: str) -> None: ...
+
+
+def render_for_summary(messages: list[dict[str, Any]]) -> str:
+    lines = []
+    for message in messages:
+        role = message.get("role", "")
+        content = message.get("content")
+        if content:
+            lines.append(f"{role}: {content}")
+        for call in message.get("tool_calls") or []:
+            function = call["function"]
+            lines.append(f"assistant called {function['name']}({function['arguments']})")
+    return "\n".join(lines)
+
+
+def assistant_message(completion: Completion) -> dict[str, Any]:
+    if not completion.tool_calls:
+        return {"role": "assistant", "content": completion.text}
+    return {
+        "role": "assistant",
+        "content": completion.text or None,
+        "tool_calls": [
+            {
+                "id": call.id,
+                "type": "function",
+                "function": {"name": call.name, "arguments": call.arguments},
+            }
+            for call in completion.tool_calls
+        ],
+    }
+
+
+def fill_missing_tool_results(conv: Conversation) -> None:
+    """Answer every tool call of the last assistant message that has no tool message."""
+    last = None
+    for index in range(len(conv.history) - 1, -1, -1):
+        if conv.history[index].get("role") == "assistant":
+            last = index
+            break
+    if last is None:
+        return
+    answered = {
+        message.get("tool_call_id")
+        for message in conv.history[last + 1 :]
+        if message.get("role") == "tool"
+    }
+    for call in conv.history[last].get("tool_calls") or []:
+        if call["id"] not in answered:
+            conv.add({"role": "tool", "tool_call_id": call["id"], "content": CANCELLED_RESULT})
+
+
+async def close_stream(stream: AsyncIterator[StreamItem]) -> None:
+    aclose = getattr(stream, "aclose", None)
+    if aclose is not None:
+        await aclose()
+
+
+class Agent:
+    def __init__(self, llm: LLMClient, budget_tokens: int, max_tool_rounds: int = 8) -> None:
+        self.llm = llm
+        self.budget_tokens = budget_tokens
+        self.max_tool_rounds = max_tool_rounds
+
+    async def summarize(self, old: list[dict[str, Any]], note: str) -> str:
+        parts = []
+        if note:
+            parts.append(f"Existing note:\n{note}")
+        parts.append(f"Earlier conversation:\n{render_for_summary(old)}")
+        return await self.llm.complete(
+            [
+                {"role": "system", "content": SUMMARIZE_PROMPT},
+                {"role": "user", "content": "\n\n".join(parts)},
+            ]
+        )
+
+    async def compact_history(self, conv: Conversation, tools: list[dict[str, Any]]) -> None:
+        system = {"role": "system", "content": conv.system_prompt()}
+        history, note = await compact(
+            conv.history,
+            fixed_tokens=estimate_tokens(system) + estimate_tokens(tools),
+            budget=self.budget_tokens,
+            note=conv.note,
+            summarize=self.summarize,
+        )
+        if history != conv.history or note != conv.note:
+            conv.replace_history(history, note)
+
+    async def run_turn(self, conv: Conversation, text: str) -> AsyncGenerator[AgentEvent]:
+        conv.add({"role": "user", "content": text})
+        partial: list[str] = []
+        replied = False
+        try:
+            for _ in range(self.max_tool_rounds):
+                partial = []
+                replied = False
+                tools = conv.registry.openai_tools()
+                await self.compact_history(conv, tools)
+                system = {"role": "system", "content": conv.system_prompt()}
+                completion: Completion | None = None
+                stream = self.llm.stream([system, *conv.history], tools)
+                try:
+                    async for item in stream:
+                        if isinstance(item, TextDelta):
+                            partial.append(item.text)
+                            yield ReplyDelta(item.text)
+                        else:
+                            completion = item
+                except Exception as exc:
+                    if partial:
+                        conv.add({"role": "assistant", "content": "".join(partial)})
+                        replied = True
+                    yield TurnError(str(exc) or type(exc).__name__)
+                    return
+                finally:
+                    await close_stream(stream)
+                if completion is None:
+                    yield TurnError("LLM stream ended without a completion")
+                    return
+
+                conv.add(assistant_message(completion))
+                replied = True
+                if not completion.tool_calls:
+                    yield TurnDone()
+                    return
+                for call in completion.tool_calls:
+                    yield ToolStarted(call.name)
+                    result = await conv.registry.call(call.name, call.arguments)
+                    conv.add({"role": "tool", "tool_call_id": call.id, "content": result})
+                    yield ToolFinished(call.name, ok=not result.startswith("Error:"))
+
+            partial = []
+            conv.add({"role": "assistant", "content": TOO_MANY_STEPS})
+            yield ReplyDelta(TOO_MANY_STEPS)
+            yield TurnDone()
+        finally:
+            if partial and not replied:
+                conv.add({"role": "assistant", "content": "".join(partial)})
+            fill_missing_tool_results(conv)
