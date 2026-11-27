@@ -7,6 +7,7 @@ The contract between the backend and its clients (the chat page, the avatar fron
 - One WebSocket per client at `ws://<host>:8765/ws` (`COMPANION_PORT` changes the port).
 - Control messages are JSON text frames, each an object with a `type` field.
 - Audio travels as binary frames (phase 3).
+- **Origin check:** if the handshake has an `Origin` header, its host and port (default port for the scheme when omitted) must equal the `Host` header, or the server closes with code 1008 before accepting. Browser pages must therefore be served by the backend itself. Native clients (the Android app) send no `Origin` and are allowed.
 
 ## Client to server
 

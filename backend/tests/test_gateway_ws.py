@@ -5,6 +5,7 @@ import pytest
 from conftest import VALID, app_client, app_client_with_paths
 from fakes import FakeLLM, Pause
 from fastapi import WebSocket
+from starlette.websockets import WebSocketDisconnect
 
 from companion import gateway
 from companion.llm import Completion, TextDelta
@@ -150,3 +151,26 @@ async def test_stalled_client_send_times_out(monkeypatch):
     with pytest.raises(TimeoutError):
         await connection.send(IDLE)
     assert connection.broken.is_set()
+
+
+def test_same_origin_socket_is_accepted(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        for origin in ("http://testserver", "http://TestServer:80"):
+            with client.websocket_connect("/ws", headers={"origin": origin}) as ws:
+                assert ws.receive_json() == IDLE
+
+
+def test_socket_without_origin_is_accepted(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect("/ws") as ws:
+        assert ws.receive_json() == IDLE
+
+
+def test_cross_origin_socket_is_rejected(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        for origin in ("http://evil.example", "http://testserver:8080", "null"):
+            with (
+                pytest.raises(WebSocketDisconnect) as info,
+                client.websocket_connect("/ws", headers={"origin": origin}),
+            ):
+                pass
+            assert info.value.code == 1008

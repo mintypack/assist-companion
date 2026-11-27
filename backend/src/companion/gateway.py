@@ -6,10 +6,12 @@ import os
 from collections.abc import AsyncIterator, Callable
 from importlib.resources import files
 from typing import Any
+from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, WebSocket
 from fastapi.responses import HTMLResponse
+from starlette.requests import HTTPConnection
 
 from companion.paths import Paths
 from companion.runtime import IDLE, Runtime, RuntimeHolder
@@ -18,6 +20,29 @@ logger = logging.getLogger(__name__)
 
 SEND_TIMEOUT_SECONDS = 5
 BAD_MESSAGE: dict[str, Any] = {"type": "error", "message": "bad message"}
+POLICY_VIOLATION = 1008
+DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
+
+
+def origin_allowed(connection: HTTPConnection) -> bool:
+    """Allow requests without an Origin header, or whose Origin host:port matches Host."""
+    origin = connection.headers.get("origin")
+    if origin is None:
+        return True
+    host = connection.headers.get("host")
+    if not host:
+        return False
+    scheme = connection.url.scheme
+    try:
+        source = urlsplit(origin)
+        target = urlsplit(f"{scheme}://{host}")
+        source_port = source.port or DEFAULT_PORTS.get(source.scheme)
+        target_port = target.port or DEFAULT_PORTS.get(scheme)
+    except ValueError:
+        return False
+    if source.hostname is None or source_port is None:
+        return False
+    return (source.hostname, source_port) == (target.hostname, target_port)
 
 
 def not_configured(error: str) -> dict[str, Any]:
@@ -143,6 +168,9 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
 
     @app.websocket("/ws")
     async def socket(websocket: WebSocket) -> None:
+        if not origin_allowed(websocket):
+            await websocket.close(code=POLICY_VIOLATION)
+            return
         await websocket.accept()
         connection = Connection(websocket)
         await connection.send(IDLE)
