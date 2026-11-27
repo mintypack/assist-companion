@@ -84,7 +84,8 @@ class MemoryStore:
     def _commit(self, file: str, lines: list[str], success: str) -> str:
         content = "\n".join(lines) + "\n" if lines else ""
         cap = self._caps[file]
-        if len(content) > cap:
+        # A change that does not grow the file is allowed, so a file over a lowered cap can shrink
+        if len(content) > max(cap, len(self._read(file))):
             return (
                 f"Error: {file} would be {len(content)} chars, cap is {cap}. "
                 "Merge or remove entries first."

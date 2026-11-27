@@ -93,3 +93,32 @@ def test_non_entry_lines_never_match(tmp_path):
     (tmp_path / "USER.md").write_text("note about cats\n- likes dogs\n")
     m = MemoryStore(tmp_path, 1500, 2500)
     assert m.remove("user", "cats") == "Error: no entry contains 'cats'"
+
+
+def over_cap_store(tmp_path):
+    roomy = MemoryStore(tmp_path, user_max_chars=100, memory_max_chars=100)
+    for letter in "abc":
+        assert roomy.add("user", letter * 30) == "Saved."
+    assert len(roomy.snapshot().user) == 99
+    return MemoryStore(tmp_path, user_max_chars=60, memory_max_chars=60)
+
+
+def test_remove_works_when_file_is_over_a_lowered_cap(tmp_path):
+    m = over_cap_store(tmp_path)
+    assert m.remove("user", "b") == "Removed."
+    assert m.snapshot().user == f"- {'a' * 30}\n- {'c' * 30}\n"
+
+
+def test_shrinking_replace_works_when_file_is_over_a_lowered_cap(tmp_path):
+    m = over_cap_store(tmp_path)
+    assert m.replace("user", "b", "short") == "Replaced."
+    assert m.snapshot().user == f"- {'a' * 30}\n- short\n- {'c' * 30}\n"
+
+
+def test_growth_past_a_lowered_cap_is_rejected(tmp_path):
+    m = over_cap_store(tmp_path)
+    before = m.snapshot().user
+    result = m.replace("user", "b", "b" * 31)
+    assert result.startswith("Error: user would be 100 chars, cap is 60.")
+    assert m.add("user", "x").startswith("Error: user would be 103 chars, cap is 60.")
+    assert m.snapshot().user == before
