@@ -125,8 +125,9 @@ class TurnRunner:
         for listener in list(self._listeners):
             try:
                 await listener(message)
-            except Exception:
-                logger.exception("Listener failed, unsubscribing it")
+            except Exception as exc:
+                # A client that disconnects mid-turn is routine, so no traceback is logged
+                logger.info("Listener failed, unsubscribing it: %s", _describe(exc))
                 self._remove(listener)
 
     def _remove(self, listener: Listener) -> None:

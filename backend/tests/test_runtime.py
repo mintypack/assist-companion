@@ -198,14 +198,15 @@ async def test_failing_listener_is_unsubscribed(tmp_path, caplog):
         raise RuntimeError("socket gone")
 
     runner.subscribe(broken)
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.INFO, logger="companion.runtime"):
         await runner.submit("a")
         await wait_for(lambda: IDLE in msgs)
         msgs.clear()
         await runner.submit("b")
         await wait_for(lambda: IDLE in msgs)
     assert calls == 1
-    assert "socket gone" in caplog.text
+    [record] = [r for r in caplog.records if "socket gone" in r.getMessage()]
+    assert record.levelno == logging.INFO and record.exc_info is None
     assert msgs[-1] == IDLE
 
 
