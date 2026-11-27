@@ -1,11 +1,12 @@
 import os
 import re
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
 import yaml
+
+from companion.atomic import write_atomic
 
 _NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _REFERENCE_RE = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}")
@@ -92,13 +93,4 @@ class SecretStore:
         return data
 
     def _write(self, secrets: dict[str, str]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=self._path.parent)
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                yaml.safe_dump(secrets, handle, default_flow_style=False)
-            os.replace(tmp_name, self._path)
-        except BaseException:
-            Path(tmp_name).unlink(missing_ok=True)
-            raise
+        write_atomic(self._path, yaml.safe_dump(secrets, default_flow_style=False), mode=0o600)

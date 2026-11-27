@@ -1,8 +1,8 @@
-import os
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+from companion.atomic import write_atomic
 
 MemoryFile = Literal["user", "memory"]
 
@@ -89,16 +89,5 @@ class MemoryStore:
                 f"Error: {file} would be {len(content)} chars, cap is {cap}. "
                 "Merge or remove entries first."
             )
-        self._write(self._path(file), content)
+        write_atomic(self._path(file), content)
         return success
-
-    def _write(self, path: Path, content: str) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(content)
-            os.replace(tmp_name, path)
-        except BaseException:
-            Path(tmp_name).unlink(missing_ok=True)
-            raise

@@ -1,9 +1,9 @@
 import json
 import logging
-import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
+
+from companion.atomic import write_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -43,17 +43,7 @@ class ToolUsage:
         self._write()
 
     def _write(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self._path.parent, prefix=f".{self._path.name}.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({"sessions": self._sessions}, handle, indent=2)
-            os.replace(tmp_name, self._path)
-        except BaseException:
-            Path(tmp_name).unlink(missing_ok=True)
-            raise
+        write_atomic(self._path, json.dumps({"sessions": self._sessions}, indent=2))
 
     def _recent(self, window: int) -> list[dict]:
         return self._sessions[-window:] if window > 0 else []
