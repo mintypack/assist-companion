@@ -59,8 +59,8 @@ def secret_entries(store: SecretStore, config_text: str) -> list[dict[str, str]]
     try:
         names = set(store.referenced(config_text)) | set(store.file_names())
         return [{"name": name, "source": store.source(name)} for name in sorted(names)]
-    except ValueError:
-        # A broken secrets file is already reported as the runtime error
+    except (ValueError, OSError):
+        # A broken or unreadable secrets file is already reported as the runtime error
         return []
 
 
@@ -114,7 +114,7 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
     async def put_secret(name: str, body: SecretBody) -> Response:
         try:
             holder.current.secrets.set(name, body.value)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         await holder.reload()
         return Response(status_code=204)
@@ -123,7 +123,7 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
     async def delete_secret(name: str) -> Response:
         try:
             holder.current.secrets.delete(name)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         await holder.reload()
         return Response(status_code=204)

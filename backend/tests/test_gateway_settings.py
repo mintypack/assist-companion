@@ -207,3 +207,16 @@ def test_servers_and_tools_are_listed(tmp_path, http_mcp_url):
         ]
         assert body["tools"] == [{"name": "fix__echo", "server": "fix", "state": "all", "uses": 0}]
         assert body["secrets"] == [{"name": "FIX_TOKEN", "source": "file"}]
+
+
+def test_unreadable_secrets_file_keeps_settings_usable(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    (paths.data / "secrets.yaml").mkdir()
+    with client:
+        r = client.get("/api/settings")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["secrets"] == [] and body["error"] is not None
+        r = client.put("/api/settings/secrets/NEW_KEY", json={"value": "v-secret"})
+        assert r.status_code == 400 and "v-secret" not in r.text
+        assert client.delete("/api/settings/secrets/NEW_KEY").status_code == 400
