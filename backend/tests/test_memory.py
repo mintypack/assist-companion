@@ -1,0 +1,95 @@
+from companion.memory import MemoryStore
+
+
+def test_add_and_snapshot(tmp_path):
+    m = MemoryStore(tmp_path, 1500, 2500)
+    assert m.add("user", "Owner's  sister\nis Mai") == "Saved."
+    assert m.snapshot().user == "- Owner's sister is Mai\n"
+
+
+def test_snapshot_missing_files_are_empty(tmp_path):
+    snapshot = MemoryStore(tmp_path, 1500, 2500).snapshot()
+    assert snapshot.user == ""
+    assert snapshot.memory == ""
+
+
+def test_creates_directory_on_first_write(tmp_path):
+    m = MemoryStore(tmp_path / "nested" / "memory", 1500, 2500)
+    assert m.add("memory", "note") == "Saved."
+    assert (tmp_path / "nested" / "memory" / "MEMORY.md").read_text() == "- note\n"
+
+
+def test_add_empty_text_is_error(tmp_path):
+    m = MemoryStore(tmp_path, 1500, 2500)
+    assert m.add("user", " \n ") == "Error: text is empty"
+    assert m.snapshot().user == ""
+
+
+def test_replace_requires_unique_match(tmp_path):
+    m = MemoryStore(tmp_path, 1500, 2500)
+    m.add("memory", "likes green tea")
+    m.add("memory", "likes black tea")
+    assert "matches 2 entries" in m.replace("memory", "tea", "x")
+    assert m.replace("memory", "green", "likes oolong tea") == "Replaced."
+    assert "oolong" in m.snapshot().memory
+
+
+def test_replace_no_match_and_case_sensitive(tmp_path):
+    m = MemoryStore(tmp_path, 1500, 2500)
+    m.add("memory", "likes Tea")
+    assert m.replace("memory", "tea", "x") == "Error: no entry contains 'tea'"
+
+
+def test_replace_collapses_whitespace_and_rejects_empty(tmp_path):
+    m = MemoryStore(tmp_path, 1500, 2500)
+    m.add("memory", "likes tea")
+    assert m.replace("memory", "tea", "likes\n  coffee") == "Replaced."
+    assert m.snapshot().memory == "- likes coffee\n"
+    assert m.replace("memory", "coffee", "  ") == "Error: text is empty"
+    assert m.snapshot().memory == "- likes coffee\n"
+
+
+def test_replace_keeps_order(tmp_path):
+    m = MemoryStore(tmp_path, 1500, 2500)
+    for text in ("one", "two", "three"):
+        m.add("memory", text)
+    m.replace("memory", "two", "2")
+    assert m.snapshot().memory == "- one\n- 2\n- three\n"
+
+
+def test_remove_requires_unique_match(tmp_path):
+    m = MemoryStore(tmp_path, 1500, 2500)
+    m.add("memory", "a1")
+    m.add("memory", "a2")
+    assert m.remove("memory", "a") == "Error: 'a' matches 2 entries, be more specific"
+    assert m.remove("memory", "a1") == "Removed."
+    assert m.snapshot().memory == "- a2\n"
+
+
+def test_cap_blocks_and_leaves_file(tmp_path):
+    m = MemoryStore(tmp_path, user_max_chars=30, memory_max_chars=2500)
+    m.add("user", "a" * 20)
+    before = m.snapshot().user
+    result = m.add("user", "b" * 20)
+    assert result == "Error: user would be 46 chars, cap is 30. Merge or remove entries first."
+    assert m.snapshot().user == before
+
+
+def test_hand_written_lines_preserved(tmp_path):
+    (tmp_path / "USER.md").write_text("# About me\n- likes cats\n")
+    m = MemoryStore(tmp_path, 1500, 2500)
+    m.remove("user", "cats")
+    assert m.snapshot().user == "# About me\n"
+
+
+def test_add_after_file_without_trailing_newline(tmp_path):
+    (tmp_path / "USER.md").write_text("# About me\n- likes cats")
+    m = MemoryStore(tmp_path, 1500, 2500)
+    m.add("user", "likes dogs")
+    assert m.snapshot().user == "# About me\n- likes cats\n- likes dogs\n"
+
+
+def test_non_entry_lines_never_match(tmp_path):
+    (tmp_path / "USER.md").write_text("note about cats\n- likes dogs\n")
+    m = MemoryStore(tmp_path, 1500, 2500)
+    assert m.remove("user", "cats") == "Error: no entry contains 'cats'"
