@@ -74,6 +74,7 @@ class Config(_Strict):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     tool_loading: ToolLoadingConfig = Field(default_factory=ToolLoadingConfig)
     mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict)
+    allowed_hosts: list[str] = Field(default_factory=list)
 
     @field_validator("timezone")
     @classmethod

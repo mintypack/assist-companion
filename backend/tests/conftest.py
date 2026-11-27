@@ -61,7 +61,7 @@ def app_client_with_paths(
 ) -> tuple[TestClient, Paths]:
     paths = write_paths(tmp_path, config_text, secrets)
     holder = RuntimeHolder(paths, llm_factory=lambda config, store: llm)
-    return TestClient(create_app(holder)), paths
+    return TestClient(create_app(holder), base_url="http://127.0.0.1"), paths
 
 
 def app_client(

@@ -86,6 +86,12 @@ def test_defaults_for_omitted_sections():
     assert cfg.mcp_servers == {}
     assert cfg.character == "default"
     assert cfg.timezone == "UTC"
+    assert cfg.allowed_hosts == []
+
+
+def test_allowed_hosts_parsed():
+    cfg = parse_config(minimal(extra={"allowed_hosts": ["nas.local", "Companion.Lan"]}))
+    assert cfg.allowed_hosts == ["nas.local", "Companion.Lan"]
 
 
 def test_unknown_field_rejected():

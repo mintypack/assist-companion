@@ -37,6 +37,13 @@ tool_loading:
   # Upper bound on promoted tools.
   promote_max_tools: 10
 
+# Host names (besides IP addresses and localhost) the backend answers to,
+# for example the NAS name used in the tablet's URL. Requests for any other
+# name are rejected, which blocks DNS rebinding attacks.
+allowed_hosts: []
+# allowed_hosts:
+#   - nas.local
+
 # MCP servers. Tools are exposed to the model as <server id>__<tool>.
 # Server ids match [a-z0-9_-]{1,20}.
 mcp_servers:

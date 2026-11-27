@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import ipaddress
 import json
 import logging
 import os
@@ -12,6 +13,8 @@ import uvicorn
 from fastapi import FastAPI, WebSocket
 from fastapi.responses import HTMLResponse
 from starlette.requests import HTTPConnection
+from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from companion.paths import Paths
 from companion.runtime import IDLE, Runtime, RuntimeHolder
@@ -21,7 +24,51 @@ logger = logging.getLogger(__name__)
 SEND_TIMEOUT_SECONDS = 5
 BAD_MESSAGE: dict[str, Any] = {"type": "error", "message": "bad message"}
 POLICY_VIOLATION = 1008
+MISDIRECTED_REQUEST = 421
 DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
+
+
+def host_allowed(host: str | None, allowed_hosts: list[str]) -> bool:
+    """Allow IP literals, localhost, and configured names; port and case are ignored."""
+    if not host:
+        return False
+    try:
+        hostname = urlsplit(f"//{host}").hostname
+    except ValueError:
+        return False
+    if not hostname:
+        return False
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        pass
+    else:
+        return True
+    if hostname == "localhost":
+        return True
+    return hostname in (name.lower() for name in allowed_hosts)
+
+
+class HostCheckMiddleware:
+    """Reject HTTP and WebSocket requests whose Host is not trusted, to block DNS rebinding."""
+
+    def __init__(self, app: ASGIApp, holder: RuntimeHolder) -> None:
+        self.app = app
+        self.holder = holder
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        config = self.holder.current.config
+        allowed_hosts = config.allowed_hosts if config is not None else []
+        if host_allowed(HTTPConnection(scope).headers.get("host"), allowed_hosts):
+            await self.app(scope, receive, send)
+        elif scope["type"] == "http":
+            response = PlainTextResponse("Untrusted host", status_code=MISDIRECTED_REQUEST)
+            await response(scope, receive, send)
+        else:
+            await WebSocket(scope, receive, send).close(code=POLICY_VIOLATION)
 
 
 def origin_allowed(connection: HTTPConnection) -> bool:
@@ -161,6 +208,7 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
 
     app = FastAPI(lifespan=lifespan)
     app.state.holder = holder
+    app.add_middleware(HostCheckMiddleware, holder=holder)
 
     @app.get("/", response_class=HTMLResponse)
     async def chat() -> str:
