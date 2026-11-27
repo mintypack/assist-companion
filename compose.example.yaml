@@ -15,5 +15,7 @@ services:
       - ./characters:/characters:ro
     # ADMIN_PASSWORD protects /settings (optional); other secrets can be
     # overridden here by name, for example OPENROUTER_API_KEY.
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     restart: unless-stopped
