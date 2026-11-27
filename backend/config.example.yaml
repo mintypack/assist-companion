@@ -1,0 +1,67 @@
+# Companion backend configuration.
+# Secrets are referenced as ${NAME} and resolved from data/secrets.yaml or the
+# environment. They are allowed only in llm.api_key and MCP env/headers values.
+
+llm:
+  # Base URL of any OpenAI-compatible chat completions endpoint.
+  base_url: https://openrouter.ai/api/v1
+  # Model used for conversation.
+  model: openai/gpt-4o-mini
+  api_key: ${OPENROUTER_API_KEY}
+  # Optional cheaper model used for session summaries.
+  # summary_model: openai/gpt-4o-mini
+
+# Name of the character pack used for the persona.
+character: default
+
+# IANA timezone used for dates given to the model.
+timezone: UTC
+
+session:
+  # Minutes of silence before a session ends and is summarized.
+  idle_timeout_minutes: 25
+  # How far back session summaries are included in the prompt.
+  summary_window_hours: 36
+  # Approximate token budget for the conversation context.
+  context_budget_tokens: 24000
+
+memory:
+  # Character caps for USER.md and MEMORY.md.
+  user_max_chars: 1500
+  memory_max_chars: 2500
+
+tool_loading:
+  # A deferred tool is promoted when used in this many of the last promote_window sessions.
+  promote_min_sessions: 3
+  promote_window: 10
+  # Upper bound on promoted tools.
+  promote_max_tools: 10
+
+# MCP servers. Tools are exposed to the model as <server id>__<tool>.
+# Server ids match [a-z0-9_-]{1,20}.
+mcp_servers:
+  home_assistant:
+    transport: http
+    url: http://homeassistant.local:8123/api/mcp
+    headers:
+      Authorization: "Bearer ${HA_TOKEN}"
+    # Required. Only these tools are available; an empty list allows none.
+    allow:
+      - HassTurnOn
+      - HassTurnOff
+      - GetLiveContext
+    # Optional. Tools loaded up front; the rest of allow are deferred.
+    # Omit to load every allowed tool, use [] to defer all of them.
+    always:
+      - HassTurnOn
+      - HassTurnOff
+
+  # Example stdio server.
+  # filesystem:
+  #   transport: stdio
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-filesystem", "/srv/notes"]
+  #   env:
+  #     EXAMPLE_TOKEN: ${EXAMPLE_TOKEN}
+  #   allow:
+  #     - read_file
