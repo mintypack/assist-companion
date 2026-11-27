@@ -62,3 +62,8 @@ def test_promoted_edge_cases(tmp_path):
     record(u, *([{"a"}] * 3))
     assert u.promoted(["a"], 3, 10, 0) == []
     assert u.promoted(["a", "a"], 3, 10, 5) == ["a"]
+
+
+def test_promoted_zero_min_sessions_keeps_unused_candidates(tmp_path):
+    u = ToolUsage(tmp_path / "u.json")
+    assert u.promoted(["a"], 0, 10, 5) == ["a"]

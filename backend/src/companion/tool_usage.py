@@ -78,5 +78,5 @@ class ToolUsage:
                 last_used[tool] = position
         unique = list(dict.fromkeys(candidates))
         eligible = [name for name in unique if counts.get(name, 0) >= min_sessions]
-        eligible.sort(key=lambda name: (-counts[name], -last_used[name]))
+        eligible.sort(key=lambda name: (-counts.get(name, 0), -last_used.get(name, -1)))
         return eligible[:max_tools]
