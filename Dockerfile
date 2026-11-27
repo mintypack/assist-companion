@@ -1,0 +1,29 @@
+FROM python:3.12-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.12.13 /uv /uvx /bin/
+
+# tzdata provides the system time zone database used by zoneinfo
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
+    UV_PYTHON_DOWNLOADS=never
+
+WORKDIR /app
+COPY backend/ /app/
+RUN uv sync --frozen --no-dev
+
+# Fixed UID so host directories mounted at /config and /data can be made writable for it
+RUN useradd --create-home --uid 1000 companion \
+    && mkdir /data \
+    && chown companion:companion /data
+USER companion
+
+ENV COMPANION_CONFIG=/config/config.yaml \
+    COMPANION_DATA=/data \
+    COMPANION_CHARACTERS=/characters
+
+EXPOSE 8765
+CMD ["uv", "run", "--no-sync", "companion"]

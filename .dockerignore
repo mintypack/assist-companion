@@ -1,0 +1,14 @@
+**/.venv
+**/data
+**/config.yaml
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/.pyright
+android/
+docs/superpowers/
+.superpowers/
+CLAUDE.md
+.claude/
+.idea/
+.git/

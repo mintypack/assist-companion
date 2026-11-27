@@ -1,0 +1,19 @@
+# Copy to compose.yaml. The container runs as UID 1000, so the host
+# directories ./config and ./data must be writable by that UID
+# (for example: chown -R 1000:1000 config data).
+#
+# Python stdio MCP servers work through uvx. Node-based (npx) stdio MCP
+# servers need Node, which is not in the image.
+services:
+  companion:
+    build: .
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./config:/config
+      - ./data:/data
+      - ./characters:/characters:ro
+    # ADMIN_PASSWORD protects /settings (optional); other secrets can be
+    # overridden here by name, for example OPENROUTER_API_KEY.
+    env_file: .env
+    restart: unless-stopped
