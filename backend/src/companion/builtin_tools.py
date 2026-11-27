@@ -122,6 +122,7 @@ def tool_search_tool(registry: ToolRegistry) -> ToolSpec:
             return missing("query")
         query = query.strip()
         notes = ""
+        already: list[str] = []
         if query.startswith(SELECT_PREFIX):
             requested = [n.strip() for n in query[len(SELECT_PREFIX) :].split(",") if n.strip()]
             deferred = {spec.name for spec in registry.deferred_specs()}
@@ -135,6 +136,8 @@ def tool_search_tool(registry: ToolRegistry) -> ToolSpec:
                 notes += f" Already loaded: {', '.join(already)}."
         else:
             loaded_names = registry.load([spec.name for spec in registry.search(query)])
+        if not loaded_names and already:
+            return notes.strip()
         if not loaded_names:
             available = ", ".join(spec.name for spec in registry.deferred_specs()) or "none"
             return f"No matching tools. Available: {available}"

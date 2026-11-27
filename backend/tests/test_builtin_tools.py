@@ -61,7 +61,9 @@ async def test_tool_search_select_reports_unknown_and_loaded():
 async def test_tool_search_nothing_new_falls_through():
     r = ToolRegistry([fake_spec("a", "A")], loaded={"a"})
     ts = tool_search_tool(r)
-    assert (await ts.handler({"query": "select:a"})) == "No matching tools. Available: none"
+    assert (await ts.handler({"query": "select:a"})) == "Already loaded: a."
+    assert (await ts.handler({"query": "select:a,nope"})) == "Not found: nope. Already loaded: a."
+    assert (await ts.handler({"query": "select:nope"})) == "No matching tools. Available: none"
 
 
 @pytest.mark.anyio
