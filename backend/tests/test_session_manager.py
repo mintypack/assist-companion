@@ -57,6 +57,7 @@ def manager(
     mcp: StubMcp | None = None,
     servers: dict[str, McpServerConfig] | None = None,
     clock: Clock | None = None,
+    summary_timeout: float = 30,
 ) -> SessionManager:
     data = tmp_path / "data"
     config = Config(
@@ -72,6 +73,7 @@ def manager(
         usage=ToolUsage(data / "tool_usage.json"),
         memory=MemoryStore(data / "memory", user_max_chars=1500, memory_max_chars=2500),
         clock=clock or Clock(NOW),
+        summary_timeout=summary_timeout,
     )
 
 
@@ -225,6 +227,23 @@ async def test_failed_summary_is_stored_and_session_closed(tmp_path):
     assert summaries(m) == [SUMMARY_FAILED]
     assert m.store.unsummarized() == []
     assert m.current() is not s
+
+
+class HangingSummaryLLM(FakeLLM):
+    async def complete(self, messages: list[dict[str, Any]]) -> str:
+        self.complete_calls.append(messages)
+        await asyncio.sleep(30)
+        return "late"
+
+
+@pytest.mark.anyio
+async def test_hanging_summary_times_out(tmp_path):
+    m = manager(tmp_path, HangingSummaryLLM([]), summary_timeout=0.05)
+    s = m.current()
+    s.add({"role": "user", "content": "hi"})
+    async with asyncio.timeout(5):
+        await m.end_current()
+    assert summaries(m) == [SUMMARY_FAILED]
 
 
 @pytest.mark.anyio

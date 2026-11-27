@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from fakes import FakeLLM, Pause
+from openai import DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT
 from openai.types.chat import ChatCompletionChunk
 
 from companion.llm import Completion, OpenAIChatClient, TextDelta, ToolCall, accumulate
@@ -239,7 +240,16 @@ class _Recorder:
 def _client_with(recorder: _Recorder, summary_model: str | None) -> OpenAIChatClient:
     client = OpenAIChatClient("http://localhost:1/v1", "key", "main", summary_model)
     client._client.chat.completions.create = recorder.create  # pyright: ignore[reportAttributeAccessIssue]
+    client._summary_client.chat.completions.create = recorder.create  # pyright: ignore[reportAttributeAccessIssue]
     return client
+
+
+def test_summary_client_has_short_timeout_and_one_retry():
+    client = OpenAIChatClient("http://localhost:1/v1", "key", "main", None)
+    assert client._summary_client.timeout == 30
+    assert client._summary_client.max_retries == 1
+    assert client._client.timeout == DEFAULT_TIMEOUT
+    assert client._client.max_retries == DEFAULT_MAX_RETRIES
 
 
 @pytest.mark.anyio

@@ -113,6 +113,7 @@ class SessionManager:
         usage: ToolUsage,
         memory: MemoryStore,
         clock: Callable[[], datetime] = utc_now,
+        summary_timeout: float = 30,
     ) -> None:
         self.config = config
         self.llm = llm
@@ -122,6 +123,7 @@ class SessionManager:
         self.usage = usage
         self.memory = memory
         self._clock = clock
+        self._summary_timeout = summary_timeout
         self._current: Session | None = None
 
     def current(self) -> Session:
@@ -243,12 +245,16 @@ class SessionManager:
 
     async def _summarize(self, messages: list[dict[str, Any]]) -> str:
         try:
-            text = await self.llm.complete(
-                [
-                    {"role": "system", "content": SUMMARY_INSTRUCTION},
-                    {"role": "user", "content": transcript_text(messages)},
-                ]
-            )
+            async with asyncio.timeout(self._summary_timeout):
+                text = await self.llm.complete(
+                    [
+                        {"role": "system", "content": SUMMARY_INSTRUCTION},
+                        {"role": "user", "content": transcript_text(messages)},
+                    ]
+                )
+        except TimeoutError:
+            logger.warning("Summary call timed out after %gs", self._summary_timeout)
+            return SUMMARY_FAILED
         except Exception:
             logger.exception("Summary call failed")
             return SUMMARY_FAILED

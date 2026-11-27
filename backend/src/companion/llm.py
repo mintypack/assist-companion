@@ -73,6 +73,8 @@ async def accumulate(chunks: AsyncIterable[ChatCompletionChunk]) -> AsyncGenerat
 class OpenAIChatClient:
     def __init__(self, base_url: str, api_key: str, model: str, summary_model: str | None):
         self._client = AsyncOpenAI(base_url=base_url, api_key=api_key)
+        # Summaries run during shutdown and settings reloads, so they must not hang for long
+        self._summary_client = self._client.with_options(timeout=30, max_retries=1)
         self._model = model
         self._summary_model = summary_model
 
@@ -92,5 +94,5 @@ class OpenAIChatClient:
             "model": self._summary_model or self._model,
             "messages": messages,
         }
-        response = await self._client.chat.completions.create(**kwargs)
+        response = await self._summary_client.chat.completions.create(**kwargs)
         return response.choices[0].message.content or ""
