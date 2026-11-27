@@ -65,7 +65,8 @@ class TurnRunner:
         self._listeners: list[Listener] = []
         self._task: asyncio.Task[None] | None = None
         self._submit_lock = asyncio.Lock()
-        self._finishing = False
+        self._started: asyncio.Task[Any] | None = None
+        self._finishing: asyncio.Task[Any] | None = None
         self._closed = False
 
     def subscribe(self, listener: Listener) -> Callable[[], None]:
@@ -93,14 +94,18 @@ class TurnRunner:
         if task is None:
             return
         # A turn that is already sending its idle state is left to finish it
-        if not self._finishing:
+        if self._finishing is not task:
             task.cancel()
         await asyncio.wait([task])
-        if self._task is task:
-            self._task = None
+        if self._task is not task:
+            return
+        self._task = None
+        # A turn cancelled before it ran never reached its own idle broadcast
+        if self._started is not task:
+            await self._broadcast(IDLE)
 
     async def _run(self, text: str) -> None:
-        self._finishing = False
+        self._started = asyncio.current_task()
         try:
             await self._broadcast(THINKING)
             session = self._sessions.current()
@@ -113,7 +118,7 @@ class TurnRunner:
             logger.exception("Turn failed")
             await self._broadcast({"type": "error", "message": str(exc) or type(exc).__name__})
         finally:
-            self._finishing = True
+            self._finishing = asyncio.current_task()
             await self._broadcast(IDLE)
 
     async def _broadcast(self, message: dict[str, Any]) -> None:

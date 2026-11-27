@@ -194,6 +194,34 @@ async def test_cancel_during_idle_broadcast_still_delivers_idle(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_cancel_right_after_second_submit_cancels(tmp_path):
+    gate = asyncio.Event()
+    llm = FakeLLM([[Completion("one", [])], [TextDelta("b"), Pause(gate)]])
+    runner, msgs = runner_with(tmp_path, llm)
+    await runner.submit("a")
+    await wait_for(lambda: IDLE in msgs)
+    await runner.submit("b")
+    await asyncio.wait_for(runner.cancel(), 1)
+    assert msgs[-1] == IDLE and msgs.count(IDLE) == 2
+    assert not gate.is_set()
+
+
+@pytest.mark.anyio
+async def test_cancel_before_turn_runs_sends_one_idle(tmp_path):
+    llm = FakeLLM([[Completion("one", [])]])
+    runner, msgs = runner_with(tmp_path, llm)
+    await runner.submit("a")
+    await wait_for(lambda: IDLE in msgs)
+    msgs.clear()
+    await runner.submit("b")
+    await runner.cancel()
+    await runner.cancel()
+    await asyncio.sleep(0.02)
+    assert msgs == [IDLE]
+    assert len(llm.stream_calls) == 1
+
+
+@pytest.mark.anyio
 async def test_failing_listener_is_unsubscribed(tmp_path, caplog):
     llm = FakeLLM([[Completion("one", [])], [Completion("two", [])]])
     runner, msgs = runner_with(tmp_path, llm)
