@@ -95,6 +95,35 @@ def test_allowed_hosts_parsed():
     assert cfg.allowed_hosts == ["nas.local", "Companion.Lan"]
 
 
+def test_zero_idle_timeout_rejected():
+    with pytest.raises(ConfigError, match=r"session\.idle_timeout_minutes: .*greater than 0"):
+        parse_config(minimal(extra={"session": {"idle_timeout_minutes": 0}}))
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value", "ok"),
+    [
+        ("session", "summary_window_hours", 0, False),
+        ("session", "context_budget_tokens", 0, False),
+        ("memory", "user_max_chars", 0, False),
+        ("memory", "memory_max_chars", 0, False),
+        ("tool_loading", "promote_min_sessions", 0, True),
+        ("tool_loading", "promote_window", 0, True),
+        ("tool_loading", "promote_max_tools", 0, True),
+        ("tool_loading", "promote_min_sessions", -1, False),
+        ("tool_loading", "promote_window", -1, False),
+        ("tool_loading", "promote_max_tools", -1, False),
+    ],
+)
+def test_integer_lower_bounds(section, field, value, ok):
+    text = minimal(extra={section: {field: value}})
+    if ok:
+        assert getattr(getattr(parse_config(text), section), field) == value
+    else:
+        with pytest.raises(ConfigError, match=rf"{section}\.{field}: "):
+            parse_config(text)
+
+
 def test_unknown_field_rejected():
     with pytest.raises(ConfigError, match="colour"):
         parse_config(minimal(extra={"colour": "red"}))

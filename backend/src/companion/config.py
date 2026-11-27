@@ -28,20 +28,20 @@ class LLMConfig(_Strict):
 
 
 class SessionConfig(_Strict):
-    idle_timeout_minutes: int = 25
-    summary_window_hours: int = 36
-    context_budget_tokens: int = 24000
+    idle_timeout_minutes: int = Field(default=25, gt=0)
+    summary_window_hours: int = Field(default=36, gt=0)
+    context_budget_tokens: int = Field(default=24000, gt=0)
 
 
 class MemoryConfig(_Strict):
-    user_max_chars: int = 1500
-    memory_max_chars: int = 2500
+    user_max_chars: int = Field(default=1500, gt=0)
+    memory_max_chars: int = Field(default=2500, gt=0)
 
 
 class ToolLoadingConfig(_Strict):
-    promote_min_sessions: int = 3
-    promote_window: int = 10
-    promote_max_tools: int = 10
+    promote_min_sessions: int = Field(default=3, ge=0)
+    promote_window: int = Field(default=10, ge=0)
+    promote_max_tools: int = Field(default=10, ge=0)
 
 
 class McpServerConfig(_Strict):
