@@ -55,6 +55,11 @@ def test_bad_server_id_rejected():
         parse_config(minimal(mcp={"Bad_Id": {"transport": "http", "url": "http://x", "allow": []}}))
 
 
+def test_double_underscore_server_id_rejected():
+    with pytest.raises(ConfigError, match=r"a__b.*must not contain '__'"):
+        parse_config(minimal(mcp={"a__b": {"transport": "http", "url": "http://x", "allow": []}}))
+
+
 def test_allow_is_required():
     with pytest.raises(ConfigError, match="allow"):
         parse_config(minimal(mcp={"s": {"transport": "http", "url": "http://x"}}))

@@ -90,6 +90,11 @@ class Config(_Strict):
         for server_id in value:
             if not _SERVER_ID_RE.fullmatch(server_id):
                 raise ValueError(f"server id {server_id!r} must match [a-z0-9_-]{{1,20}}")
+            if "__" in server_id:
+                raise ValueError(
+                    f"server id {server_id!r} must not contain '__', "
+                    "which separates server and tool in tool names"
+                )
         return value
 
 

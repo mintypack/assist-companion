@@ -107,9 +107,9 @@ class McpManager:
     async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str:
         found = self._find(exposed_name)
         if found is None:
-            for server in self._servers.values():
-                if exposed_name.startswith(f"{server.name}__") and server.client is None:
-                    return f"Error: server {server.name} is not connected"
+            owner = self._servers.get(exposed_name.partition("__")[0])
+            if owner is not None and owner.client is None:
+                return f"Error: server {owner.name} is not connected"
             return f"Error: unknown tool {exposed_name}"
         server, tool = found
         client = server.client
