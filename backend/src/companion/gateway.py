@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, WebSocket
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
 from starlette.requests import HTTPConnection
 from starlette.responses import PlainTextResponse
@@ -18,6 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from companion.paths import Paths
 from companion.runtime import IDLE, Runtime, RuntimeHolder
+from companion.settings_api import settings_router, validation_error
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,7 @@ BAD_MESSAGE: dict[str, Any] = {"type": "error", "message": "bad message"}
 POLICY_VIOLATION = 1008
 MISDIRECTED_REQUEST = 421
 DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def host_allowed(host: str | None, allowed_hosts: list[str]) -> bool:
@@ -90,6 +93,24 @@ def origin_allowed(connection: HTTPConnection) -> bool:
     if source.hostname is None or source_port is None:
         return False
     return (source.hostname, source_port) == (target.hostname, target_port)
+
+
+class CrossOriginWriteMiddleware:
+    """Reject state-changing HTTP requests from another origin, to block CSRF."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope["method"] not in SAFE_METHODS
+            and not origin_allowed(HTTPConnection(scope))
+        ):
+            response = PlainTextResponse("Cross-origin request rejected", status_code=403)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 def not_configured(error: str) -> dict[str, Any]:
@@ -208,7 +229,10 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
 
     app = FastAPI(lifespan=lifespan)
     app.state.holder = holder
+    app.add_middleware(CrossOriginWriteMiddleware)
     app.add_middleware(HostCheckMiddleware, holder=holder)
+    app.add_exception_handler(RequestValidationError, validation_error)
+    app.include_router(settings_router(holder))
 
     @app.get("/", response_class=HTMLResponse)
     async def chat() -> str:

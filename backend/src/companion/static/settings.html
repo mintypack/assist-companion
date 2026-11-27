@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Companion settings</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f6f6f6; color: #222; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; }
+  h1 { font-size: 1.2rem; margin: 0 0 8px; }
+  h2 { font-size: 1rem; margin: 20px 0 8px; }
+  section { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 12px; margin-bottom: 12px; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 360px; font-family: ui-monospace, monospace; font-size: 0.9rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #eee; vertical-align: top; }
+  button { padding: 4px 10px; }
+  .warning { background: #fff3cd; border: 1px solid #e0c060; border-radius: 6px; padding: 10px; margin-bottom: 12px; }
+  .note { font-size: 0.8rem; color: #666; margin: 0 0 12px; }
+  .error { color: #a01010; white-space: pre-wrap; }
+  .ok { color: #1a6b1a; }
+  .muted { color: #888; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Companion settings</h1>
+    <a href="/">Chat</a>
+  </header>
+  <div id="warning" class="warning hidden">No admin password is set. Anyone on your network can change these settings, including adding MCP servers that run commands on this machine. Set ADMIN_PASSWORD to protect this page.</div>
+  <p id="auth-note" class="note hidden">This page uses HTTP Basic auth. Over plain HTTP the password is sent in clear, so on a local network it only protects against casual access.</p>
+  <div id="load-error" class="error"></div>
+
+  <section>
+    <h2>Runtime</h2>
+    <div id="runtime-status"></div>
+  </section>
+
+  <section>
+    <h2>Config (config.yaml)</h2>
+    <textarea id="config" spellcheck="false"></textarea>
+    <p><button id="save">Save</button> <span id="save-result"></span></p>
+  </section>
+
+  <section>
+    <h2>Secrets (data/secrets.yaml)</h2>
+    <p class="note">Values are write-only. A secret set in the environment overrides the file.</p>
+    <table>
+      <thead><tr><th>Name</th><th>Source</th><th>Value</th><th></th></tr></thead>
+      <tbody id="secrets"></tbody>
+    </table>
+    <p>
+      <input id="new-name" placeholder="NEW_SECRET_NAME" autocomplete="off">
+      <input id="new-value" type="password" placeholder="value" autocomplete="new-password">
+      <button id="add-secret">Set</button>
+    </p>
+    <div id="secret-result"></div>
+  </section>
+
+  <section>
+    <h2>MCP servers</h2>
+    <table>
+      <thead><tr><th>Name</th><th>State</th><th>Error</th><th>Discovered tools</th></tr></thead>
+      <tbody id="servers"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Tools</h2>
+    <table>
+      <thead><tr><th>Name</th><th>Server</th><th>State</th><th>Uses</th></tr></thead>
+      <tbody id="tools"></tbody>
+    </table>
+  </section>
+</main>
+<script>
+  const configBox = document.getElementById("config");
+  const saveResult = document.getElementById("save-result");
+  const secretResult = document.getElementById("secret-result");
+
+  function cell(row, text, cls) {
+    const td = document.createElement("td");
+    td.textContent = text;
+    if (cls) td.className = cls;
+    row.appendChild(td);
+    return td;
+  }
+
+  function emptyRow(body, columns, text) {
+    const row = document.createElement("tr");
+    const td = cell(row, text, "muted");
+    td.colSpan = columns;
+    body.appendChild(row);
+  }
+
+  function showMessage(target, text, ok) {
+    target.textContent = text;
+    target.className = ok ? "ok" : "error";
+  }
+
+  async function errorText(response) {
+    try {
+      const body = await response.json();
+      if (typeof body.error === "string") return body.error;
+    } catch (err) {
+      // The body is not JSON
+    }
+    return "Request failed with status " + response.status;
+  }
+
+  function renderSecrets(secrets) {
+    const body = document.getElementById("secrets");
+    body.replaceChildren();
+    if (secrets.length === 0) emptyRow(body, 4, "No secrets");
+    for (const secret of secrets) {
+      const row = document.createElement("tr");
+      cell(row, secret.name);
+      cell(row, secret.source);
+      const valueCell = cell(row, "");
+      const input = document.createElement("input");
+      input.type = "password";
+      input.autocomplete = "new-password";
+      input.placeholder = secret.source === "none" ? "not set" : "set, hidden";
+      valueCell.appendChild(input);
+      const actions = cell(row, "");
+      const setButton = document.createElement("button");
+      setButton.textContent = "Set";
+      setButton.addEventListener("click", () => setSecret(secret.name, input));
+      const removeButton = document.createElement("button");
+      removeButton.textContent = "Remove";
+      removeButton.disabled = secret.source !== "file";
+      removeButton.addEventListener("click", () => removeSecret(secret.name));
+      actions.append(setButton, " ", removeButton);
+      body.appendChild(row);
+    }
+  }
+
+  function renderServers(servers, tools) {
+    const body = document.getElementById("servers");
+    body.replaceChildren();
+    if (servers.length === 0) emptyRow(body, 4, "No MCP servers configured");
+    const exposed = new Set(tools.map((t) => t.name));
+    for (const server of servers) {
+      const row = document.createElement("tr");
+      cell(row, server.name);
+      cell(row, server.state, server.state === "error" ? "error" : "ok");
+      cell(row, server.error || "", "error");
+      const names = server.discovered.map((name) => {
+        if (exposed.has(server.name + "__" + name)) return name + " (allowed)";
+        if (server.skipped.includes(name)) return name + " (skipped, invalid name)";
+        return name;
+      });
+      cell(row, names.join(", "));
+      body.appendChild(row);
+    }
+  }
+
+  function renderTools(tools) {
+    const body = document.getElementById("tools");
+    body.replaceChildren();
+    if (tools.length === 0) emptyRow(body, 4, "No tools loaded");
+    for (const tool of tools) {
+      const row = document.createElement("tr");
+      cell(row, tool.name);
+      cell(row, tool.server);
+      cell(row, tool.state);
+      cell(row, String(tool.uses));
+      body.appendChild(row);
+    }
+  }
+
+  function render(state, keepText) {
+    document.getElementById("warning").classList.toggle("hidden", state.auth_enabled);
+    document.getElementById("auth-note").classList.toggle("hidden", !state.auth_enabled);
+    const status = document.getElementById("runtime-status");
+    if (state.error) {
+      showMessage(status, "Not running: " + state.error, false);
+    } else {
+      showMessage(status, "Running", true);
+    }
+    if (!keepText) configBox.value = state.config_text;
+    renderSecrets(state.secrets);
+    renderServers(state.servers, state.tools);
+    renderTools(state.tools);
+  }
+
+  async function load(keepText) {
+    const loadError = document.getElementById("load-error");
+    try {
+      const response = await fetch("/api/settings");
+      if (!response.ok) {
+        loadError.textContent = await errorText(response);
+        return;
+      }
+      loadError.textContent = "";
+      render(await response.json(), keepText);
+    } catch (err) {
+      loadError.textContent = "Could not load settings: " + err;
+    }
+  }
+
+  async function saveConfig() {
+    showMessage(saveResult, "Saving...", true);
+    try {
+      const response = await fetch("/api/settings/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: configBox.value }),
+      });
+      if (!response.ok) {
+        showMessage(saveResult, await errorText(response), false);
+        return;
+      }
+      render(await response.json(), false);
+      showMessage(saveResult, "Saved and reloaded", true);
+    } catch (err) {
+      showMessage(saveResult, "Save failed: " + err, false);
+    }
+  }
+
+  async function setSecret(name, input) {
+    const value = input.value;
+    if (!name) {
+      showMessage(secretResult, "Enter a secret name", false);
+      return;
+    }
+    try {
+      const response = await fetch("/api/settings/secrets/" + encodeURIComponent(name), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: value }),
+      });
+      if (!response.ok) {
+        showMessage(secretResult, await errorText(response), false);
+        return;
+      }
+      input.value = "";
+      showMessage(secretResult, "Set " + name, true);
+      await load(true);
+    } catch (err) {
+      showMessage(secretResult, "Request failed: " + err, false);
+    }
+  }
+
+  async function removeSecret(name) {
+    try {
+      const response = await fetch("/api/settings/secrets/" + encodeURIComponent(name), {
+        method: "DELETE",
+      });
+      if (!response.ok) {
+        showMessage(secretResult, await errorText(response), false);
+        return;
+      }
+      showMessage(secretResult, "Removed " + name, true);
+      await load(true);
+    } catch (err) {
+      showMessage(secretResult, "Request failed: " + err, false);
+    }
+  }
+
+  document.getElementById("save").addEventListener("click", saveConfig);
+  document.getElementById("add-secret").addEventListener("click", () => {
+    const nameInput = document.getElementById("new-name");
+    setSecret(nameInput.value.trim(), document.getElementById("new-value")).then(() => {
+      if (secretResult.className === "ok") nameInput.value = "";
+    });
+  });
+  load(false);
+</script>
+</body>
+</html>

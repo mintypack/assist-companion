@@ -1,3 +1,4 @@
+import stat
 from pathlib import Path
 
 import pytest
@@ -136,6 +137,23 @@ def test_write_keeps_comments_and_rejects_invalid(tmp_path):
     with pytest.raises(ConfigError):
         write_config_text(path, "llm: {}\n")
     assert path.read_text() == good
+
+
+def test_write_keeps_existing_file_mode(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(minimal())
+    path.chmod(0o644)
+    write_config_text(path, minimal())
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    path.chmod(0o640)
+    write_config_text(path, minimal())
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+
+
+def test_write_new_file_is_0644(tmp_path):
+    path = tmp_path / "config.yaml"
+    write_config_text(path, minimal())
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
 
 
 def test_write_creates_parent_directory(tmp_path):

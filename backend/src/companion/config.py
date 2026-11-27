@@ -1,5 +1,6 @@
 import os
 import re
+import stat
 import tempfile
 from pathlib import Path
 from typing import Literal, Self
@@ -136,8 +137,13 @@ def load_config(path: Path) -> Config:
 def write_config_text(path: Path, text: str) -> Config:
     config = parse_config(text)
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o644
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
         os.replace(tmp_name, path)

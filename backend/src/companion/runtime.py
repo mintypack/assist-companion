@@ -228,6 +228,10 @@ class RuntimeHolder:
         self._reload_lock = asyncio.Lock()
 
     @property
+    def paths(self) -> Paths:
+        return self._paths
+
+    @property
     def current(self) -> Runtime:
         if self._current is None:
             raise RuntimeError("RuntimeHolder.start() has not been called")
