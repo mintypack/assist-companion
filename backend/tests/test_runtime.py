@@ -329,6 +329,26 @@ async def test_stop_cancels_running_turn_before_ending_session(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_submit_after_stop_is_rejected(tmp_path):
+    paths = write_paths(tmp_path)
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.turns is not None
+    msgs: list[dict[str, Any]] = []
+
+    async def listener(message: dict[str, Any]) -> None:
+        msgs.append(message)
+
+    rt.turns.subscribe(listener)
+    await rt.stop()
+    await rt.turns.submit("hello")
+    await rt.turns.cancel()
+    await asyncio.sleep(0.02)
+    assert msgs == [{"type": "error", "message": "Backend is restarting, try again in a moment."}]
+    sessions_dir = paths.data / "sessions"
+    assert not sessions_dir.exists() or list(sessions_dir.iterdir()) == []
+
+
+@pytest.mark.anyio
 async def test_holder_reload_swaps_runtime_and_calls_hooks(tmp_path):
     paths = write_paths(tmp_path, config_text="llm: {}\n")
     holder = RuntimeHolder(paths, llm_factory=lambda c, s: FakeLLM([]))

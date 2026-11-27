@@ -30,6 +30,10 @@ LLMFactory = Callable[[Config, SecretStore], LLMClient]
 
 THINKING: dict[str, Any] = {"type": "state", "state": "thinking"}
 IDLE: dict[str, Any] = {"type": "state", "state": "idle"}
+RESTARTING: dict[str, Any] = {
+    "type": "error",
+    "message": "Backend is restarting, try again in a moment.",
+}
 
 
 def openai_llm(config: Config, secrets: SecretStore) -> LLMClient:
@@ -62,6 +66,7 @@ class TurnRunner:
         self._task: asyncio.Task[None] | None = None
         self._submit_lock = asyncio.Lock()
         self._finishing = False
+        self._closed = False
 
     def subscribe(self, listener: Listener) -> Callable[[], None]:
         self._listeners.append(listener)
@@ -71,8 +76,14 @@ class TurnRunner:
 
         return unsubscribe
 
+    def close(self) -> None:
+        self._closed = True
+
     async def submit(self, text: str) -> None:
         async with self._submit_lock:
+            if self._closed:
+                await self._broadcast(RESTARTING)
+                return
             await self.cancel()
             # Not yielding after this lets a caller subscribe before the turn's first message
             self._task = asyncio.create_task(self._run(text), name="turn")
@@ -192,6 +203,7 @@ class Runtime:
             return
         self._stopped = True
         if self.turns is not None:
+            self.turns.close()
             await self.turns.cancel()
         if self._idle_task is not None:
             self._idle_task.cancel()
