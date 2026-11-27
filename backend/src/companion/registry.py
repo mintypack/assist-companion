@@ -32,7 +32,7 @@ def text_tokens(text: str) -> set[str]:
 
 
 def first_sentence(text: str) -> str:
-    text = text.strip()
+    text = " ".join(text.split())
     match = SENTENCE_END.search(text)
     if match:
         text = text[: match.start() + 1]

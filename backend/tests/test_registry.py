@@ -139,3 +139,9 @@ def test_deferred_index_sentence_rules():
     assert lines[3] == "- d: Version 1.5 is supported"
     assert lines[4] == "- e"
     assert lines[5] == "- f: " + "x" * 100
+
+
+def test_deferred_index_collapses_newlines():
+    text = deferred_index([spec("a", "Turn on a light\nArgs:\n  name: the light")])
+    assert "\n" not in text
+    assert text == "- a: Turn on a light Args: name: the light"
