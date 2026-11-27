@@ -300,3 +300,46 @@ async def test_idle_watch_ends_idle_session(tmp_path):
     with pytest.raises(asyncio.CancelledError):
         await watch
     assert summaries(m) == ["Chatted."]
+
+
+def orphan(tmp_path: Path, messages: list[dict[str, Any]]) -> str:
+    store = SessionStore(tmp_path / "data" / "sessions")
+    sid = store.new_id(NOW)
+    for message in messages:
+        store.append(sid, message, NOW)
+    return sid
+
+
+@pytest.mark.anyio
+async def test_failed_recovery_summary_is_retried_on_next_start(tmp_path):
+    sid = orphan(tmp_path, [{"role": "user", "content": "remind me"}])
+    failing = manager(tmp_path, FakeLLM([], summary=RuntimeError("down")))
+    await failing.recover()
+    assert failing.store.unsummarized() == [sid]
+    assert failing.usage.counts(10) == {}
+    hanging = manager(tmp_path, HangingSummaryLLM([]), summary_timeout=0.05)
+    await hanging.recover()
+    assert hanging.store.unsummarized() == [sid]
+    working = manager(tmp_path, FakeLLM([], summary="Asked for a reminder."))
+    await working.recover()
+    assert working.store.unsummarized() == []
+    assert summaries(working) == ["Asked for a reminder."]
+
+
+@pytest.mark.anyio
+async def test_recover_records_tool_usage(tmp_path):
+    call = {"id": "c1", "type": "function", "function": {"name": "ha__on", "arguments": "{}"}}
+    orphan(
+        tmp_path,
+        [
+            {"role": "user", "content": "lamp on"},
+            {"role": "assistant", "content": None, "tool_calls": [call, {"bad": 1}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+            {"role": "assistant", "content": "Done."},
+        ],
+    )
+    m = manager(tmp_path, FakeLLM([], summary="Lamp on."))
+    await m.recover()
+    usage = ToolUsage(tmp_path / "data" / "tool_usage.json")
+    assert usage.counts(10) == {"ha__on": 1}
+    assert m.store.unsummarized() == []

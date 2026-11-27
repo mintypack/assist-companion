@@ -43,6 +43,19 @@ def transcript_text(messages: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def called_tools(messages: list[dict[str, Any]]) -> set[str]:
+    names: set[str] = set()
+    for message in messages:
+        if message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") if isinstance(call, dict) else None
+            name = function.get("name") if isinstance(function, dict) else None
+            if isinstance(name, str) and name:
+                names.add(name)
+    return names
+
+
 def mcp_handler(mcp: McpTools, exposed_name: str) -> ToolHandler:
     async def handler(arguments: dict[str, Any]) -> str:
         return await mcp.call(exposed_name, arguments)
@@ -243,7 +256,8 @@ class SessionManager:
             clock=self._clock,
         )
 
-    async def _summarize(self, messages: list[dict[str, Any]]) -> str:
+    async def _summarize(self, messages: list[dict[str, Any]]) -> str | None:
+        """Return the one-line summary, or None when the summary call failed."""
         try:
             async with asyncio.timeout(self._summary_timeout):
                 text = await self.llm.complete(
@@ -254,14 +268,14 @@ class SessionManager:
                 )
         except TimeoutError:
             logger.warning("Summary call timed out after %gs", self._summary_timeout)
-            return SUMMARY_FAILED
+            return None
         except Exception:
             logger.exception("Summary call failed")
-            return SUMMARY_FAILED
+            return None
         return " ".join(text.split()) or SUMMARY_FAILED
 
     async def _finish(self, session: Session) -> None:
-        text = await self._summarize(self.store.read(session.id))
+        text = await self._summarize(self.store.read(session.id)) or SUMMARY_FAILED
         ended = self._clock()
         self.store.add_summary(Summary(session.id, session.started, ended, text))
         self.usage.record_session(session.id, ended, session.registry.used())
@@ -274,5 +288,10 @@ class SessionManager:
             mtime = self.store.mtime(session_id)
             self.store.add_summary(Summary(session_id, mtime, mtime, EMPTY_TRANSCRIPT))
             return
-        text = await self._summarize(self.store.read(session_id))
+        messages = self.store.read(session_id)
+        text = await self._summarize(messages)
+        if text is None:
+            # Without a stored summary the transcript stays unsummarized and the next start retries
+            return
         self.store.add_summary(Summary(session_id, started, ended, text))
+        self.usage.record_session(session_id, ended, called_tools(messages))
