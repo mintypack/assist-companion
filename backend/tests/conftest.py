@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import shutil
 import socket
 import threading
@@ -86,11 +87,14 @@ def data_dir(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.fixture
-def http_mcp_url() -> Iterator[str]:
+def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+        return sock.getsockname()[1]
+
+
+@contextlib.contextmanager
+def serve_http_mcp(port: int) -> Iterator[str]:
     server = uvicorn.Server(
         uvicorn.Config(http_server.create_app(), host="127.0.0.1", port=port, log_level="warning")
     )
@@ -106,3 +110,9 @@ def http_mcp_url() -> Iterator[str]:
     finally:
         server.should_exit = True
         thread.join(timeout=10)
+
+
+@pytest.fixture
+def http_mcp_url() -> Iterator[str]:
+    with serve_http_mcp(free_port()) as url:
+        yield url

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import re
 from collections.abc import AsyncIterator
@@ -9,7 +10,7 @@ from typing import Any, Literal
 import httpx2
 from mcp import Client, MCPError, StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import CONNECTION_CLOSED, CallToolResult, TextContent, Tool
+from mcp.types import CONNECTION_CLOSED, INVALID_REQUEST, CallToolResult, TextContent, Tool
 
 from companion.config import McpServerConfig
 from companion.secret_store import MissingSecretError, SecretStore
@@ -46,6 +47,7 @@ class _Server:
     client: Client | None = None
     task: asyncio.Task[None] | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+    connecting: bool = False
     stopping: bool = False
 
 
@@ -58,6 +60,15 @@ def _describe(exc: BaseException) -> str:
     if isinstance(exc, MissingSecretError | TimeoutError) and text:
         return text
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+def _connection_lost(exc: Exception) -> bool:
+    """Tell whether a call failure means the transport or the server session is gone."""
+    if isinstance(exc, MCPError):
+        # The HTTP transport reports a 404 for an unknown session id this way
+        session_gone = exc.code == INVALID_REQUEST and exc.message == "Session terminated"
+        return exc.code == CONNECTION_CLOSED or session_gone
+    return isinstance(exc, httpx2.HTTPError)
 
 
 async def _list_all_tools(client: Client) -> list[Tool]:
@@ -79,6 +90,8 @@ class McpManager:
         connect_timeout: float = 20,
         call_timeout: float = 60,
         result_cap: int = 16000,
+        reconnect_delay: float = 2,
+        reconnect_max_delay: float = 60,
     ) -> None:
         self._servers = {
             name: _Server(name, config, ServerStatus(name, "error", "not started", [], []))
@@ -88,6 +101,8 @@ class McpManager:
         self._connect_timeout = connect_timeout
         self._call_timeout = call_timeout
         self._result_cap = result_cap
+        self._reconnect_delay = reconnect_delay
+        self._reconnect_max_delay = reconnect_max_delay
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
@@ -120,12 +135,10 @@ class McpManager:
                 result = await client.call_tool(tool.name, arguments)
         except TimeoutError:
             return f"Error: tool timed out after {self._call_timeout:g}s"
-        except MCPError as exc:
-            if exc.code == CONNECTION_CLOSED:
-                self._lose(server, exc.message)
-                return f"Error: server {server.name} is not connected"
-            return f"Error: {exc.message}"
         except Exception as exc:
+            if _connection_lost(exc):
+                self._lose(server, client, _describe(exc))
+                return f"Error: server {server.name} is not connected"
             return f"Error: {_describe(exc)}"
         return self._format(result)
 
@@ -134,6 +147,9 @@ class McpManager:
         for server in self._servers.values():
             server.stopping = True
             server.wake.set()
+            # A connect attempt would only notice stopping once it ends or times out
+            if server.connecting and server.task is not None:
+                server.task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
     def _find(self, exposed_name: str) -> tuple[_Server, McpTool] | None:
@@ -145,10 +161,14 @@ class McpManager:
                     return server, tool
         return None
 
-    def _lose(self, server: _Server, error: str) -> None:
+    def _lose(self, server: _Server, client: Client, error: str) -> None:
+        # A late failure from an earlier connection must not end the current one
+        if server.client is not client:
+            return
         server.client = None
         server.status.state = "error"
         server.status.error = error
+        logger.warning("MCP server %s lost: %s", server.name, error)
         server.wake.set()
 
     def _format(self, result: CallToolResult) -> str:
@@ -200,8 +220,31 @@ class McpManager:
         server.client = client
 
     async def _run(self, server: _Server, ready: asyncio.Future[None]) -> None:
+        delay = self._reconnect_delay
+        try:
+            while not server.stopping:
+                if await self._serve(server, ready):
+                    delay = self._reconnect_delay
+                if not ready.done():
+                    ready.set_result(None)
+                if server.stopping:
+                    return
+                server.wake.clear()
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(delay):
+                        await server.wake.wait()
+                delay = min(delay * 2, self._reconnect_max_delay)
+        finally:
+            if not ready.done():
+                ready.set_result(None)
+
+    async def _serve(self, server: _Server, ready: asyncio.Future[None]) -> bool:
+        """Connect once and stay connected until the connection is lost; return whether it
+        connected. The connection is entered and exited in this task, as anyio requires."""
+        connected = False
         try:
             async with AsyncExitStack() as stack:
+                server.connecting = True
                 try:
                     async with asyncio.timeout(self._connect_timeout):
                         client = await stack.enter_async_context(self._connect(server.config))
@@ -210,16 +253,23 @@ class McpManager:
                     raise TimeoutError(
                         f"connect timed out after {self._connect_timeout:g}s"
                     ) from None
+                finally:
+                    server.connecting = False
+                server.wake.clear()
                 self._publish(server, client, listed)
-                ready.set_result(None)
-                await server.wake.wait()
-                server.client = None
+                connected = True
+                if not ready.done():
+                    ready.set_result(None)
+                try:
+                    if not server.stopping:
+                        await server.wake.wait()
+                finally:
+                    server.client = None
         except Exception as exc:
             server.client = None
-            if not server.stopping and (not ready.done() or server.status.state == "connected"):
+            # A connection already marked lost keeps the error that ended it
+            if not server.stopping and (not connected or server.status.state == "connected"):
                 server.status.state = "error"
                 server.status.error = _describe(exc)
                 logger.warning("MCP server %s failed: %s", server.name, server.status.error)
-        finally:
-            if not ready.done():
-                ready.set_result(None)
+        return connected
