@@ -1,0 +1,240 @@
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from contextlib import aclosing
+from typing import Any
+
+from companion.agent import (
+    Agent,
+    AgentEvent,
+    ReplyDelta,
+    ToolFinished,
+    ToolStarted,
+    TurnError,
+)
+from companion.character import load_character
+from companion.config import Config, ConfigError, load_config
+from companion.llm import LLMClient, OpenAIChatClient
+from companion.mcp_manager import McpManager
+from companion.memory import MemoryStore
+from companion.paths import Paths
+from companion.secret_store import MissingSecretError, SecretStore
+from companion.session_manager import SessionManager
+from companion.sessions import SessionStore
+from companion.tool_usage import ToolUsage
+
+logger = logging.getLogger(__name__)
+
+Listener = Callable[[dict[str, Any]], Awaitable[None]]
+LLMFactory = Callable[[Config, SecretStore], LLMClient]
+
+THINKING: dict[str, Any] = {"type": "state", "state": "thinking"}
+IDLE: dict[str, Any] = {"type": "state", "state": "idle"}
+
+
+def openai_llm(config: Config, secrets: SecretStore) -> LLMClient:
+    return OpenAIChatClient(
+        base_url=config.llm.base_url,
+        # The OpenAI SDK rejects an empty key, which local endpoints commonly use
+        api_key=secrets.resolve(config.llm.api_key) or "unused",
+        model=config.llm.model,
+        summary_model=config.llm.summary_model,
+    )
+
+
+def event_message(event: AgentEvent) -> dict[str, Any] | None:
+    if isinstance(event, ReplyDelta):
+        return {"type": "reply_text", "delta": event.text}
+    if isinstance(event, ToolStarted):
+        return {"type": "tool", "name": event.name, "status": "start"}
+    if isinstance(event, ToolFinished):
+        return {"type": "tool", "name": event.name, "status": "done" if event.ok else "error"}
+    if isinstance(event, TurnError):
+        return {"type": "error", "message": event.message}
+    return None
+
+
+class TurnRunner:
+    def __init__(self, agent: Agent, sessions: SessionManager) -> None:
+        self._agent = agent
+        self._sessions = sessions
+        self._listeners: list[Listener] = []
+        self._task: asyncio.Task[None] | None = None
+        self._submit_lock = asyncio.Lock()
+        self._finishing = False
+
+    def subscribe(self, listener: Listener) -> Callable[[], None]:
+        self._listeners.append(listener)
+
+        def unsubscribe() -> None:
+            self._remove(listener)
+
+        return unsubscribe
+
+    async def submit(self, text: str) -> None:
+        async with self._submit_lock:
+            await self.cancel()
+            # Not yielding after this lets a caller subscribe before the turn's first message
+            self._task = asyncio.create_task(self._run(text), name="turn")
+
+    async def cancel(self) -> None:
+        task = self._task
+        if task is None:
+            return
+        # A turn that is already sending its idle state is left to finish it
+        if not self._finishing:
+            task.cancel()
+        await asyncio.wait([task])
+        if self._task is task:
+            self._task = None
+
+    async def _run(self, text: str) -> None:
+        self._finishing = False
+        try:
+            await self._broadcast(THINKING)
+            session = self._sessions.current()
+            async with aclosing(self._agent.run_turn(session, text)) as events:
+                async for event in events:
+                    message = event_message(event)
+                    if message is not None:
+                        await self._broadcast(message)
+        except Exception as exc:
+            logger.exception("Turn failed")
+            await self._broadcast({"type": "error", "message": str(exc) or type(exc).__name__})
+        finally:
+            self._finishing = True
+            await self._broadcast(IDLE)
+
+    async def _broadcast(self, message: dict[str, Any]) -> None:
+        for listener in list(self._listeners):
+            try:
+                await listener(message)
+            except Exception:
+                logger.exception("Listener failed, unsubscribing it")
+                self._remove(listener)
+
+    def _remove(self, listener: Listener) -> None:
+        for index, existing in enumerate(self._listeners):
+            if existing is listener:
+                del self._listeners[index]
+                return
+
+
+def _describe(exc: Exception) -> str:
+    text = str(exc)
+    if isinstance(exc, ConfigError | MissingSecretError | ValueError) and text:
+        return text
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+class Runtime:
+    def __init__(
+        self,
+        secrets: SecretStore,
+        error: str | None = None,
+        config: Config | None = None,
+        mcp: McpManager | None = None,
+        sessions: SessionManager | None = None,
+        turns: TurnRunner | None = None,
+    ) -> None:
+        self.error = error
+        self.config = config
+        self.secrets = secrets
+        self.mcp = mcp
+        self.sessions = sessions
+        self.turns = turns
+        self._idle_task: asyncio.Task[None] | None = None
+        self._stopped = False
+
+    @classmethod
+    async def start(cls, paths: Paths, llm_factory: LLMFactory = openai_llm) -> "Runtime":
+        secrets = SecretStore(paths.data / "secrets.yaml")
+        mcp: McpManager | None = None
+        try:
+            # Parse the secrets file now so a broken file is reported at startup
+            secrets.file_names()
+            config = load_config(paths.config)
+            character = load_character(paths.characters, config.character)
+            llm = llm_factory(config, secrets)
+            memory = MemoryStore(
+                paths.data / "memory",
+                user_max_chars=config.memory.user_max_chars,
+                memory_max_chars=config.memory.memory_max_chars,
+            )
+            store = SessionStore(paths.data / "sessions")
+            usage = ToolUsage(paths.data / "tool_usage.json")
+            mcp = McpManager(config.mcp_servers, secrets)
+            await mcp.start()
+            sessions = SessionManager(config, llm, character, mcp, store, usage, memory)
+            await sessions.recover()
+            agent = Agent(llm, budget_tokens=config.session.context_budget_tokens)
+        except asyncio.CancelledError:
+            if mcp is not None:
+                await mcp.aclose()
+            raise
+        except Exception as exc:
+            logger.exception("Runtime failed to start")
+            if mcp is not None:
+                await mcp.aclose()
+            return cls(secrets, error=_describe(exc))
+        runtime = cls(
+            secrets,
+            config=config,
+            mcp=mcp,
+            sessions=sessions,
+            turns=TurnRunner(agent, sessions),
+        )
+        runtime._idle_task = asyncio.create_task(sessions.run_idle_watch(), name="idle-watch")
+        return runtime
+
+    async def stop(self) -> None:
+        if self._stopped:
+            return
+        self._stopped = True
+        if self.turns is not None:
+            await self.turns.cancel()
+        if self._idle_task is not None:
+            self._idle_task.cancel()
+            await asyncio.wait([self._idle_task])
+        if self.sessions is not None:
+            await self.sessions.end_current()
+        if self.mcp is not None:
+            await self.mcp.aclose()
+
+
+class RuntimeHolder:
+    def __init__(self, paths: Paths, llm_factory: LLMFactory = openai_llm) -> None:
+        self._paths = paths
+        self._llm_factory = llm_factory
+        self._current: Runtime | None = None
+        self._hooks: list[Callable[[Runtime], None]] = []
+        self._reload_lock = asyncio.Lock()
+
+    @property
+    def current(self) -> Runtime:
+        if self._current is None:
+            raise RuntimeError("RuntimeHolder.start() has not been called")
+        return self._current
+
+    async def start(self) -> None:
+        self._current = await Runtime.start(self._paths, self._llm_factory)
+
+    async def reload(self) -> None:
+        async with self._reload_lock:
+            if self._current is not None:
+                await self._current.stop()
+            self._current = await Runtime.start(self._paths, self._llm_factory)
+            for hook in list(self._hooks):
+                try:
+                    hook(self._current)
+                except Exception:
+                    logger.exception("Reload hook failed")
+
+    def add_reload_hook(self, cb: Callable[[Runtime], None]) -> Callable[[], None]:
+        self._hooks.append(cb)
+
+        def remove() -> None:
+            if cb in self._hooks:
+                self._hooks.remove(cb)
+
+        return remove

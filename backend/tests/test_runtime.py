@@ -1,0 +1,347 @@
+import asyncio
+import logging
+import shutil
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import EXAMPLES
+from fakes import FakeLLM, Pause
+
+from companion.agent import Agent
+from companion.character import load_character
+from companion.config import parse_config
+from companion.llm import Completion, TextDelta, ToolCall
+from companion.mcp_manager import McpTool
+from companion.memory import MemoryStore
+from companion.paths import Paths
+from companion.runtime import Runtime, RuntimeHolder, TurnRunner
+from companion.session_manager import SessionManager
+from companion.sessions import SessionStore
+from companion.tool_usage import ToolUsage
+
+VALID = """\
+llm:
+  base_url: http://llm.invalid/v1
+  model: test-model
+  api_key: ""
+session:
+  idle_timeout_minutes: 25
+"""
+
+IDLE = {"type": "state", "state": "idle"}
+THINKING = {"type": "state", "state": "thinking"}
+
+
+class NoMcp:
+    def tools(self) -> list[McpTool]:
+        return []
+
+    async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str:
+        return "Error: no tools"
+
+
+def write_paths(tmp_path: Path, config_text: str = VALID, secrets: str | None = None) -> Paths:
+    paths = Paths(
+        config=tmp_path / "config.yaml",
+        data=tmp_path / "data",
+        characters=tmp_path / "characters",
+    )
+    paths.config.write_text(config_text)
+    paths.data.mkdir(exist_ok=True)
+    if secrets is not None:
+        (paths.data / "secrets.yaml").write_text(secrets)
+    shutil.copytree(EXAMPLES / "characters", paths.characters, dirs_exist_ok=True)
+    return paths
+
+
+async def wait_for(pred: Callable[[], bool], timeout: float = 2) -> None:  # noqa: ASYNC109
+    deadline = time.monotonic() + timeout
+    while not pred():
+        if time.monotonic() > deadline:
+            raise AssertionError("condition not met in time")
+        await asyncio.sleep(0.01)
+
+
+def runner_with(tmp_path: Path, llm: FakeLLM) -> tuple[TurnRunner, list[dict[str, Any]]]:
+    paths = write_paths(tmp_path)
+    config = parse_config(VALID)
+    sessions = SessionManager(
+        config=config,
+        llm=llm,
+        character=load_character(paths.characters, config.character),
+        mcp=NoMcp(),
+        store=SessionStore(paths.data / "sessions"),
+        usage=ToolUsage(paths.data / "tool_usage.json"),
+        memory=MemoryStore(paths.data / "memory", 1500, 2500),
+    )
+    runner = TurnRunner(Agent(llm, budget_tokens=24000), sessions)
+    msgs: list[dict[str, Any]] = []
+
+    async def listener(message: dict[str, Any]) -> None:
+        msgs.append(message)
+
+    runner.subscribe(listener)
+    return runner, msgs
+
+
+async def wait_idle(rt: Runtime) -> None:
+    assert rt.turns is not None
+    msgs: list[dict[str, Any]] = []
+
+    async def listener(message: dict[str, Any]) -> None:
+        msgs.append(message)
+
+    unsubscribe = rt.turns.subscribe(listener)
+    try:
+        await wait_for(lambda: THINKING in msgs and IDLE in msgs[msgs.index(THINKING) :])
+    finally:
+        unsubscribe()
+
+
+@pytest.mark.anyio
+async def test_submit_broadcasts_and_new_submit_cancels(tmp_path):
+    gate = asyncio.Event()
+    llm = FakeLLM([[TextDelta("slow"), Pause(gate)], [TextDelta("fast"), Completion("fast", [])]])
+    runner, msgs = runner_with(tmp_path, llm)
+    await runner.submit("first")
+    await wait_for(lambda: {"type": "reply_text", "delta": "slow"} in msgs)
+    await runner.submit("second")
+    await wait_for(
+        lambda: (
+            msgs[-1] == {"type": "state", "state": "idle"}
+            and {"type": "reply_text", "delta": "fast"} in msgs
+        )
+    )
+    assert msgs.count({"type": "state", "state": "thinking"}) == 2
+
+
+@pytest.mark.anyio
+async def test_runtime_with_invalid_config_has_error(tmp_path):
+    paths = write_paths(tmp_path, config_text="llm: {}\n")
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.error and "llm" in rt.error and rt.turns is None
+    await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_stop_summarizes_open_session(tmp_path):
+    paths = write_paths(tmp_path, config_text=VALID)
+    llm = FakeLLM([[TextDelta("hi"), Completion("hi", [])]], summary="Said hi.")
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: llm)
+    assert rt.turns is not None
+    await rt.turns.submit("hello")
+    await wait_idle(rt)
+    await rt.stop()
+    assert SessionStore(paths.data / "sessions").unsummarized() == []
+
+
+@pytest.mark.anyio
+async def test_tool_and_error_events_are_broadcast(tmp_path):
+    call = ToolCall("c1", "get_datetime", "{}")
+    unknown = ToolCall("c2", "nope", "{}")
+    llm = FakeLLM([[Completion("", [call, unknown])], [RuntimeError("boom")]])
+    runner, msgs = runner_with(tmp_path, llm)
+    await runner.submit("time?")
+    await wait_for(lambda: IDLE in msgs)
+    assert msgs == [
+        THINKING,
+        {"type": "tool", "name": "get_datetime", "status": "start"},
+        {"type": "tool", "name": "get_datetime", "status": "done"},
+        {"type": "tool", "name": "nope", "status": "start"},
+        {"type": "tool", "name": "nope", "status": "error"},
+        {"type": "error", "message": "boom"},
+        IDLE,
+    ]
+
+
+@pytest.mark.anyio
+async def test_cancel_sends_idle_once(tmp_path):
+    gate = asyncio.Event()
+    llm = FakeLLM([[TextDelta("a"), Pause(gate)]])
+    runner, msgs = runner_with(tmp_path, llm)
+    await runner.submit("hi")
+    await wait_for(lambda: {"type": "reply_text", "delta": "a"} in msgs)
+    await runner.cancel()
+    await runner.cancel()
+    await asyncio.sleep(0.05)
+    assert msgs == [THINKING, {"type": "reply_text", "delta": "a"}, IDLE]
+
+
+@pytest.mark.anyio
+async def test_cancel_during_idle_broadcast_still_delivers_idle(tmp_path):
+    llm = FakeLLM([[Completion("one", [])]])
+    runner, msgs = runner_with(tmp_path, llm)
+    gate = asyncio.Event()
+    slow: list[dict[str, Any]] = []
+
+    async def slow_listener(message: dict[str, Any]) -> None:
+        if message == IDLE:
+            await gate.wait()
+        slow.append(message)
+
+    runner.subscribe(slow_listener)
+    await runner.submit("a")
+    await wait_for(lambda: IDLE in msgs)
+    cancelling = asyncio.create_task(runner.cancel())
+    await asyncio.sleep(0.02)
+    gate.set()
+    await cancelling
+    assert slow[-1] == IDLE and slow.count(IDLE) == 1
+
+
+@pytest.mark.anyio
+async def test_failing_listener_is_unsubscribed(tmp_path, caplog):
+    llm = FakeLLM([[Completion("one", [])], [Completion("two", [])]])
+    runner, msgs = runner_with(tmp_path, llm)
+    calls = 0
+
+    async def broken(message: dict[str, Any]) -> None:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("socket gone")
+
+    runner.subscribe(broken)
+    with caplog.at_level(logging.ERROR):
+        await runner.submit("a")
+        await wait_for(lambda: IDLE in msgs)
+        msgs.clear()
+        await runner.submit("b")
+        await wait_for(lambda: IDLE in msgs)
+    assert calls == 1
+    assert "socket gone" in caplog.text
+    assert msgs[-1] == IDLE
+
+
+@pytest.mark.anyio
+async def test_unsubscribe_stops_messages(tmp_path):
+    llm = FakeLLM([[Completion("one", [])]])
+    runner, msgs = runner_with(tmp_path, llm)
+    other: list[dict[str, Any]] = []
+
+    async def listener(message: dict[str, Any]) -> None:
+        other.append(message)
+
+    unsubscribe = runner.subscribe(listener)
+    unsubscribe()
+    unsubscribe()
+    await runner.submit("a")
+    await wait_for(lambda: IDLE in msgs)
+    assert other == []
+
+
+@pytest.mark.anyio
+async def test_missing_llm_secret_gives_error(tmp_path, monkeypatch):
+    monkeypatch.delenv("LLM_KEY", raising=False)
+    text = VALID.replace('api_key: ""', "api_key: ${LLM_KEY}")
+    paths = write_paths(tmp_path, config_text=text)
+    rt = await Runtime.start(paths)
+    assert rt.error == "Secret LLM_KEY is not set"
+    assert rt.turns is None and rt.sessions is None and rt.mcp is None
+    rt.secrets.set("LLM_KEY", "k")
+    assert rt.secrets.get("LLM_KEY") == "k"
+    await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_default_factory_accepts_empty_api_key(tmp_path):
+    rt = await Runtime.start(write_paths(tmp_path))
+    try:
+        assert rt.error is None and rt.turns is not None
+    finally:
+        await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_malformed_secrets_gives_error(tmp_path):
+    paths = write_paths(tmp_path, secrets="A: [unclosed\n")
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.error is not None and "secrets.yaml" in rt.error
+    await rt.stop()
+    await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_missing_character_gives_error(tmp_path):
+    paths = write_paths(tmp_path, config_text=VALID + "character: nobody\n")
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.error is not None and "nobody" in rt.error
+
+
+@pytest.mark.anyio
+async def test_failure_after_mcp_start_closes_mcp(tmp_path, monkeypatch):
+    closed: list[bool] = []
+
+    async def fake_aclose(self: Any) -> None:
+        closed.append(True)
+
+    async def broken_recover(self: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("companion.mcp_manager.McpManager.aclose", fake_aclose)
+    monkeypatch.setattr("companion.session_manager.SessionManager.recover", broken_recover)
+    rt = await Runtime.start(write_paths(tmp_path), llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.error is not None and "disk full" in rt.error
+    assert rt.mcp is None
+    assert closed == [True]
+
+
+@pytest.mark.anyio
+async def test_start_recovers_unsummarized_sessions(tmp_path):
+    paths = write_paths(tmp_path)
+    store = SessionStore(paths.data / "sessions")
+    at = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
+    store.append(store.new_id(at), {"role": "user", "content": "old"}, at)
+    llm = FakeLLM([], summary="Old talk.")
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: llm)
+    try:
+        assert store.unsummarized() == []
+        assert len(llm.complete_calls) == 1
+    finally:
+        await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_stop_cancels_running_turn_before_ending_session(tmp_path):
+    paths = write_paths(tmp_path)
+    gate = asyncio.Event()
+    llm = FakeLLM([[TextDelta("partial"), Pause(gate)]], summary="Cut off.")
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: llm)
+    assert rt.turns is not None
+    msgs: list[dict[str, Any]] = []
+
+    async def listener(message: dict[str, Any]) -> None:
+        msgs.append(message)
+
+    rt.turns.subscribe(listener)
+    await rt.turns.submit("hello")
+    await wait_for(lambda: {"type": "reply_text", "delta": "partial"} in msgs)
+    await rt.stop()
+    assert msgs[-1] == IDLE and msgs.count(IDLE) == 1
+    store = SessionStore(paths.data / "sessions")
+    assert store.unsummarized() == []
+    [summary] = store.summaries_since(datetime(2000, 1, 1, tzinfo=UTC))
+    transcript = store.read(summary.session_id)
+    assert transcript[-1] == {"role": "assistant", "content": "partial"}
+
+
+@pytest.mark.anyio
+async def test_holder_reload_swaps_runtime_and_calls_hooks(tmp_path):
+    paths = write_paths(tmp_path, config_text="llm: {}\n")
+    holder = RuntimeHolder(paths, llm_factory=lambda c, s: FakeLLM([]))
+    await holder.start()
+    first = holder.current
+    assert first.error is not None
+    seen: list[Runtime] = []
+    remove = holder.add_reload_hook(seen.append)
+    paths.config.write_text(VALID)
+    await holder.reload()
+    assert holder.current is not first and holder.current.error is None
+    assert seen == [holder.current]
+    remove()
+    await holder.reload()
+    assert len(seen) == 1
+    await holder.current.stop()
