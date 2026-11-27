@@ -102,3 +102,14 @@ def test_unsummarized_oldest_first_ignores_other_files(tmp_path: Path) -> None:
 
 def test_unsummarized_empty_when_dir_missing(tmp_path: Path) -> None:
     assert SessionStore(tmp_path / "none").unsummarized() == []
+
+
+def test_line_cut_mid_character_skipped(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    sid = s.new_id(NOW)
+    s.append(sid, {"role": "user", "content": "hi"}, NOW)
+    with (tmp_path / f"{sid}.jsonl").open("ab") as f:
+        f.write('{"content": "é'.encode()[:-1])
+    assert s.read(sid) == [{"role": "user", "content": "hi"}]
+    assert s.span(sid) == (NOW, NOW)
+    assert s.unsummarized() == [sid]

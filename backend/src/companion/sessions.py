@@ -38,7 +38,7 @@ def _parse_aware(value: object) -> datetime | None:
 def _json_lines(path: Path) -> list[dict[str, Any]]:
     # Lines that are not valid JSON objects (such as a truncated last line) are skipped
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return []
     records: list[dict[str, Any]] = []
