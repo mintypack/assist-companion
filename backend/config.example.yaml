@@ -63,12 +63,13 @@ mcp_servers:
       - HassTurnOn
       - HassTurnOff
 
-  # Example stdio server.
-  # filesystem:
+  # Example stdio server. The image ships uv but not Node, so launch
+  # Python servers with uvx; npx-based servers do not run in the image.
+  # fetch:
   #   transport: stdio
-  #   command: npx
-  #   args: ["-y", "@modelcontextprotocol/server-filesystem", "/srv/notes"]
+  #   command: uvx
+  #   args: ["mcp-server-fetch"]
   #   env:
   #     EXAMPLE_TOKEN: ${EXAMPLE_TOKEN}
   #   allow:
-  #     - read_file
+  #     - fetch
