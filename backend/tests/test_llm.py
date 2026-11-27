@@ -196,21 +196,41 @@ async def test_fake_llm_complete_returns_or_raises_summary():
         await failing.complete([])
 
 
+class _FakeResponse:
+    def __init__(self, chunks: list[ChatCompletionChunk]):
+        self._chunks = chunks
+        self.closed = False
+
+    def __aiter__(self) -> AsyncIterator[ChatCompletionChunk]:
+        return self._iterate()
+
+    async def _iterate(self) -> AsyncIterator[ChatCompletionChunk]:
+        for c in self._chunks:
+            yield c
+
+    async def __aenter__(self) -> "_FakeResponse":
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.close()
+
+    async def close(self) -> None:
+        self.closed = True
+
+
 class _Recorder:
     def __init__(self, chunks: list[ChatCompletionChunk]):
         self.chunks = chunks
         self.kwargs: dict[str, Any] = {}
+        self.response = _FakeResponse([])
 
     async def create(self, **kwargs: Any) -> Any:
         self.kwargs = kwargs
         if kwargs.get("stream"):
             chunks = self.chunks
 
-            async def gen() -> AsyncIterator[ChatCompletionChunk]:
-                for c in chunks:
-                    yield c
-
-            return gen()
+            self.response = _FakeResponse(chunks)
+            return self.response
 
         message = SimpleNamespace(content=None)
         return SimpleNamespace(choices=[SimpleNamespace(message=message)])
@@ -218,7 +238,7 @@ class _Recorder:
 
 def _client_with(recorder: _Recorder, summary_model: str | None) -> OpenAIChatClient:
     client = OpenAIChatClient("http://localhost:1/v1", "key", "main", summary_model)
-    client._client.chat.completions.create = recorder.create  # type: ignore[method-assign]  # pyright: ignore
+    client._client.chat.completions.create = recorder.create  # pyright: ignore[reportAttributeAccessIssue]
     return client
 
 
@@ -264,3 +284,13 @@ async def test_live_endpoint_streams():
     items = [i async for i in client.stream([{"role": "user", "content": "Say ok"}], [])]
     last = items[-1]
     assert isinstance(last, Completion) and last.text
+
+
+@pytest.mark.anyio
+async def test_client_stream_closes_response_on_early_exit():
+    recorder = _Recorder([chunk("a"), chunk("b")])
+    gen = _client_with(recorder, None).stream([], [])
+    assert await anext(gen) == TextDelta("a")
+    assert not recorder.response.closed
+    await gen.aclose()  # pyright: ignore[reportAttributeAccessIssue]
+    assert recorder.response.closed

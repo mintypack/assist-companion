@@ -1,4 +1,5 @@
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -42,7 +43,7 @@ class _PartialToolCall:
     arguments: str = ""
 
 
-async def accumulate(chunks: AsyncIterable[ChatCompletionChunk]) -> AsyncIterator[StreamItem]:
+async def accumulate(chunks: AsyncIterable[ChatCompletionChunk]) -> AsyncGenerator[StreamItem]:
     text_parts: list[str] = []
     partials: dict[int, _PartialToolCall] = {}
     async for chunk in chunks:
@@ -82,8 +83,9 @@ class OpenAIChatClient:
         if tools:
             kwargs["tools"] = tools
         response = await self._client.chat.completions.create(stream=True, **kwargs)
-        async for item in accumulate(response):
-            yield item
+        async with response, aclosing(accumulate(response)) as items:
+            async for item in items:
+                yield item
 
     async def complete(self, messages: list[dict[str, Any]]) -> str:
         kwargs: dict[str, Any] = {
