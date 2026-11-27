@@ -1,0 +1,225 @@
+import asyncio
+import logging
+import re
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import httpx2
+from mcp import Client, MCPError, StdioServerParameters
+from mcp.client.streamable_http import streamable_http_client
+from mcp.types import CONNECTION_CLOSED, CallToolResult, TextContent, Tool
+
+from companion.config import McpServerConfig
+from companion.secret_store import MissingSecretError, SecretStore
+
+logger = logging.getLogger(__name__)
+
+_EXPOSED_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+@dataclass(frozen=True)
+class McpTool:
+    server: str
+    name: str
+    exposed_name: str
+    description: str
+    input_schema: dict[str, Any]
+
+
+@dataclass
+class ServerStatus:
+    name: str
+    state: Literal["connected", "error"]
+    error: str | None
+    discovered: list[str]
+    skipped: list[str]
+
+
+@dataclass
+class _Server:
+    name: str
+    config: McpServerConfig
+    status: ServerStatus
+    tools: list[McpTool] = field(default_factory=list)
+    client: Client | None = None
+    task: asyncio.Task[None] | None = None
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
+    stopping: bool = False
+
+
+def _describe(exc: BaseException) -> str:
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    if isinstance(exc, MCPError):
+        return exc.message
+    text = str(exc)
+    if isinstance(exc, MissingSecretError | TimeoutError) and text:
+        return text
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+async def _list_all_tools(client: Client) -> list[Tool]:
+    tools: list[Tool] = []
+    cursor: str | None = None
+    while True:
+        page = await client.list_tools(cursor=cursor)
+        tools.extend(page.tools)
+        cursor = page.next_cursor
+        if cursor is None:
+            return tools
+
+
+class McpManager:
+    def __init__(
+        self,
+        servers: dict[str, McpServerConfig],
+        secrets: SecretStore,
+        connect_timeout: float = 20,
+        call_timeout: float = 60,
+        result_cap: int = 16000,
+    ) -> None:
+        self._servers = {
+            name: _Server(name, config, ServerStatus(name, "error", "not started", [], []))
+            for name, config in servers.items()
+        }
+        self._secrets = secrets
+        self._connect_timeout = connect_timeout
+        self._call_timeout = call_timeout
+        self._result_cap = result_cap
+
+    async def start(self) -> None:
+        loop = asyncio.get_running_loop()
+        readiness: list[asyncio.Future[None]] = []
+        for server in self._servers.values():
+            ready: asyncio.Future[None] = loop.create_future()
+            server.task = asyncio.create_task(self._run(server, ready), name=f"mcp-{server.name}")
+            readiness.append(ready)
+        await asyncio.gather(*readiness)
+
+    def tools(self) -> list[McpTool]:
+        return [t for s in self._servers.values() if s.client is not None for t in s.tools]
+
+    def status(self) -> list[ServerStatus]:
+        return [s.status for s in self._servers.values()]
+
+    async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str:
+        found = self._find(exposed_name)
+        if found is None:
+            for server in self._servers.values():
+                if exposed_name.startswith(f"{server.name}__") and server.client is None:
+                    return f"Error: server {server.name} is not connected"
+            return f"Error: unknown tool {exposed_name}"
+        server, tool = found
+        client = server.client
+        if client is None:
+            return f"Error: server {server.name} is not connected"
+        try:
+            async with asyncio.timeout(self._call_timeout):
+                result = await client.call_tool(tool.name, arguments)
+        except TimeoutError:
+            return f"Error: tool timed out after {self._call_timeout:g}s"
+        except MCPError as exc:
+            if exc.code == CONNECTION_CLOSED:
+                self._lose(server, exc.message)
+                return f"Error: server {server.name} is not connected"
+            return f"Error: {exc.message}"
+        except Exception as exc:
+            return f"Error: {_describe(exc)}"
+        return self._format(result)
+
+    async def aclose(self) -> None:
+        tasks = [s.task for s in self._servers.values() if s.task is not None]
+        for server in self._servers.values():
+            server.stopping = True
+            server.wake.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _find(self, exposed_name: str) -> tuple[_Server, McpTool] | None:
+        for server in self._servers.values():
+            if server.client is None:
+                continue
+            for tool in server.tools:
+                if tool.exposed_name == exposed_name:
+                    return server, tool
+        return None
+
+    def _lose(self, server: _Server, error: str) -> None:
+        server.client = None
+        server.status.state = "error"
+        server.status.error = error
+        server.wake.set()
+
+    def _format(self, result: CallToolResult) -> str:
+        parts = [
+            block.text if isinstance(block, TextContent) else f"[{block.type} content omitted]"
+            for block in result.content
+        ]
+        text = "\n".join(parts)
+        if result.is_error:
+            text = f"Error: {text}"
+        if len(text) > self._result_cap:
+            extra = len(text) - self._result_cap
+            text = f"{text[: self._result_cap]}\n[truncated, {extra} more chars]"
+        return text
+
+    @asynccontextmanager
+    async def _connect(self, config: McpServerConfig) -> AsyncIterator[Client]:
+        if config.transport == "stdio":
+            assert config.command is not None
+            env = {key: self._secrets.resolve(value) for key, value in config.env.items()}
+            params = StdioServerParameters(command=config.command, args=config.args, env=env)
+            async with Client(params) as client:
+                yield client
+        else:
+            assert config.url is not None
+            headers = {key: self._secrets.resolve(value) for key, value in config.headers.items()}
+            timeout = httpx2.Timeout(30, read=300)
+            async with httpx2.AsyncClient(headers=headers, timeout=timeout) as http:
+                async with Client(streamable_http_client(config.url, http_client=http)) as client:
+                    yield client
+
+    def _publish(self, server: _Server, client: Client, listed: list[Tool]) -> None:
+        allowed: list[McpTool] = []
+        skipped: list[str] = []
+        for tool in listed:
+            if tool.name not in server.config.allow:
+                continue
+            exposed = f"{server.name}__{tool.name}"
+            if not _EXPOSED_NAME_RE.fullmatch(exposed):
+                skipped.append(tool.name)
+                continue
+            allowed.append(
+                McpTool(server.name, tool.name, exposed, tool.description or "", tool.input_schema)
+            )
+        server.tools = allowed
+        server.status = ServerStatus(
+            server.name, "connected", None, [tool.name for tool in listed], skipped
+        )
+        server.client = client
+
+    async def _run(self, server: _Server, ready: asyncio.Future[None]) -> None:
+        try:
+            async with AsyncExitStack() as stack:
+                try:
+                    async with asyncio.timeout(self._connect_timeout):
+                        client = await stack.enter_async_context(self._connect(server.config))
+                        listed = await _list_all_tools(client)
+                except TimeoutError:
+                    raise TimeoutError(
+                        f"connect timed out after {self._connect_timeout:g}s"
+                    ) from None
+                self._publish(server, client, listed)
+                ready.set_result(None)
+                await server.wake.wait()
+                server.client = None
+        except Exception as exc:
+            server.client = None
+            if not server.stopping and (not ready.done() or server.status.state == "connected"):
+                server.status.state = "error"
+                server.status.error = _describe(exc)
+                logger.warning("MCP server %s failed: %s", server.name, server.status.error)
+        finally:
+            if not ready.done():
+                ready.set_result(None)
