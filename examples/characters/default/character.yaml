@@ -1,0 +1,7 @@
+name: Nova
+wake_phrases:
+  - hey nova
+tts:
+  voice: default
+avatar:
+  kind: sprites
