@@ -2,13 +2,16 @@ import asyncio
 from typing import Any, cast
 
 import pytest
-from conftest import VALID, app_client, app_client_with_paths
+from conftest import VALID, app_client, app_client_with_paths, write_paths
 from fakes import FakeLLM, Pause
 from fastapi import WebSocket
+from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from companion import gateway
+from companion.gateway import create_app
 from companion.llm import Completion, TextDelta
+from companion.runtime import RuntimeHolder
 
 IDLE = {"type": "state", "state": "idle"}
 THINKING = {"type": "state", "state": "thinking"}
@@ -223,3 +226,13 @@ def test_error_runtime_allows_only_ip_and_localhost(tmp_path):
     with app_client(tmp_path, FakeLLM([]), config_text=config) as client:
         assert client.get("/", headers={"host": "127.0.0.1:8765"}).status_code == 200
         assert client.get("/", headers={"host": "nas.local"}).status_code == 421
+
+
+def test_error_runtime_keeps_parsed_allowed_hosts(tmp_path, monkeypatch):
+    monkeypatch.delenv("LLM_KEY", raising=False)
+    config = VALID.replace('api_key: ""', "api_key: ${LLM_KEY}") + "allowed_hosts: [nas.local]\n"
+    holder = RuntimeHolder(write_paths(tmp_path, config_text=config))
+    with TestClient(create_app(holder), base_url="http://127.0.0.1") as client:
+        assert holder.current.error == "Secret LLM_KEY is not set"
+        assert client.get("/settings", headers={"host": "nas.local"}).status_code == 200
+        assert client.get("/", headers={"host": "other.local"}).status_code == 421

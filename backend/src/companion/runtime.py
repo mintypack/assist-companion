@@ -165,11 +165,12 @@ class Runtime:
     @classmethod
     async def start(cls, paths: Paths, llm_factory: LLMFactory = openai_llm) -> "Runtime":
         secrets = SecretStore(paths.data / "secrets.yaml")
+        config: Config | None = None
         mcp: McpManager | None = None
         try:
+            config = load_config(paths.config)
             # Parse the secrets file now so a broken file is reported at startup
             secrets.file_names()
-            config = load_config(paths.config)
             character = load_character(paths.characters, config.character)
             llm = llm_factory(config, secrets)
             memory = MemoryStore(
@@ -192,7 +193,8 @@ class Runtime:
             logger.exception("Runtime failed to start")
             if mcp is not None:
                 await mcp.aclose()
-            return cls(secrets, error=_describe(exc))
+            # The parsed config stays available so its allowed_hosts still apply
+            return cls(secrets, error=_describe(exc), config=config)
         runtime = cls(
             secrets,
             config=config,
