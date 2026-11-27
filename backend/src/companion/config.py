@@ -125,6 +125,8 @@ def load_config(path: Path) -> Config:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         raise ConfigError(f"Config file not found: {path}") from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"Config file {path} is not valid UTF-8") from exc
     except OSError as exc:
         raise ConfigError(f"Cannot read config file {path}: {exc}") from exc
     return parse_config(text)

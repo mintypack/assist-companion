@@ -76,3 +76,14 @@ def test_reads_fresh_on_each_call(tmp_path: Path) -> None:
     store.set("A", "1")
     path.write_text("A: '2'\n")
     assert store.get("A") == "2"
+
+
+def test_malformed_file_is_value_error_without_values(tmp_path: Path) -> None:
+    path = tmp_path / "secrets.yaml"
+    path.write_text("A: 'hunter2\nB: [x\n")
+    with pytest.raises(ValueError, match=r"secrets\.yaml") as excinfo:
+        SecretStore(path, environ={}).get("A")
+    assert "hunter2" not in str(excinfo.value)
+    path.write_bytes(b"A: \xff\n")
+    with pytest.raises(ValueError, match=r"secrets\.yaml"):
+        SecretStore(path, environ={}).get("A")

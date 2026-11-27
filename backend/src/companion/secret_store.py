@@ -75,7 +75,13 @@ class SecretStore:
             text = self._path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
-        data = yaml.safe_load(text)
+        except UnicodeDecodeError:
+            raise ValueError(f"{self._path} is not valid UTF-8") from None
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError:
+            # The parser message can quote file content, so it is not included
+            raise ValueError(f"{self._path} is not valid YAML") from None
         if data is None:
             return {}
         if not isinstance(data, dict):

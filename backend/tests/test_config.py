@@ -144,6 +144,13 @@ def test_missing_file_is_config_error(tmp_path):
         load_config(tmp_path / "nope.yaml")
 
 
+def test_non_utf8_file_is_config_error(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_bytes(b"\xff")
+    with pytest.raises(ConfigError, match="UTF-8"):
+        load_config(path)
+
+
 def test_paths_from_env(monkeypatch):
     monkeypatch.delenv("COMPANION_CONFIG", raising=False)
     monkeypatch.setenv("COMPANION_DATA", "/d")
