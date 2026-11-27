@@ -1,0 +1,283 @@
+import asyncio
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fakes import FakeLLM
+
+from companion.character import Character
+from companion.config import Config, LLMConfig, McpServerConfig
+from companion.mcp_manager import McpTool
+from companion.memory import MemoryStore
+from companion.session_manager import SUMMARY_FAILED, SessionManager
+from companion.sessions import SessionStore
+from companion.tool_usage import ToolUsage
+
+NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+SCHEMA = {"type": "object", "properties": {}}
+
+
+class Clock:
+    def __init__(self, start: datetime) -> None:
+        self.now = start
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **kwargs: float) -> None:
+        self.now += timedelta(**kwargs)
+
+
+class StubMcp:
+    def __init__(self, tools: list[McpTool]) -> None:
+        self._tools = tools
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def tools(self) -> list[McpTool]:
+        return list(self._tools)
+
+    async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str:
+        self.calls.append((exposed_name, arguments))
+        return "ok"
+
+
+def tool(server: str, name: str) -> McpTool:
+    return McpTool(server, name, f"{server}__{name}", f"The {name} tool.", SCHEMA)
+
+
+def server(allow: list[str], always: list[str] | None) -> McpServerConfig:
+    return McpServerConfig(transport="http", url="http://mcp.test", allow=allow, always=always)
+
+
+def manager(
+    tmp_path: Path,
+    llm: FakeLLM,
+    mcp: StubMcp | None = None,
+    servers: dict[str, McpServerConfig] | None = None,
+    clock: Clock | None = None,
+) -> SessionManager:
+    data = tmp_path / "data"
+    config = Config(
+        llm=LLMConfig(base_url="http://llm.test", model="m"),
+        mcp_servers=servers if servers is not None else {"ha": server(["on"], None)},
+    )
+    return SessionManager(
+        config=config,
+        llm=llm,
+        character=Character(id="test", name="Test", persona="You are Test."),
+        mcp=mcp or StubMcp([tool("ha", "on")]),
+        store=SessionStore(data / "sessions"),
+        usage=ToolUsage(data / "tool_usage.json"),
+        memory=MemoryStore(data / "memory", user_max_chars=1500, memory_max_chars=2500),
+        clock=clock or Clock(NOW),
+    )
+
+
+def summaries(m: SessionManager) -> list[str]:
+    return [s.text for s in m.store.summaries_since(NOW - timedelta(days=1))]
+
+
+@pytest.mark.anyio
+async def test_idle_session_ends_with_summary_and_usage(tmp_path):
+    t = Clock(NOW)
+    m = manager(tmp_path, FakeLLM([], summary="Asked about lights."), clock=t)
+    s = m.current()
+    s.add({"role": "user", "content": "lights?"})
+    await s.registry.call("ha__on", "{}")
+    t.advance(minutes=24)
+    assert await m.end_if_idle() is False
+    t.advance(minutes=2)
+    assert await m.end_if_idle() is True
+    assert summaries(m) == ["Asked about lights."]
+    assert m.usage.counts(10) == {"ha__on": 1}
+    assert m.current() is not s
+
+
+@pytest.mark.anyio
+async def test_empty_session_not_summarized(tmp_path):
+    llm = FakeLLM([])
+    m = manager(tmp_path, llm)
+    m.current()
+    await m.end_current()
+    assert m.store.summaries_since(NOW - timedelta(days=1)) == []
+    assert llm.complete_calls == []
+    assert m.usage.counts(10) == {}
+
+
+@pytest.mark.anyio
+async def test_end_current_without_session_is_noop(tmp_path):
+    m = manager(tmp_path, FakeLLM([]))
+    await m.end_current()
+    assert await m.end_if_idle() is False
+
+
+@pytest.mark.anyio
+async def test_new_session_prompt_has_recent_summaries_and_fixed_memory(tmp_path):
+    m = manager(tmp_path, FakeLLM([], summary="Added milk to list."))
+    s = m.current()
+    s.add({"role": "user", "content": "add milk"})
+    await m.end_current()
+    s2 = m.current()
+    assert "Added milk to list." in s2.system_prompt()
+    m.memory.add("user", "has a cat")
+    assert "has a cat" not in s2.system_prompt()
+
+
+def test_loaded_set_always_all_promoted(tmp_path):
+    m = manager(
+        tmp_path,
+        FakeLLM([]),
+        mcp=StubMcp(
+            [tool("ha", "on"), tool("ha", "off"), tool("cal", "list"), tool("web", "search")]
+        ),
+        servers={
+            "ha": server(["on", "off"], ["on"]),
+            "cal": server(["list"], None),
+            "web": server(["search"], []),
+        },
+    )
+    for i in range(3):
+        m.usage.record_session(f"s{i}", NOW, {"web__search"})
+    s = m.current()
+    loaded = {spec.name for spec in s.registry.loaded_specs()}
+    assert loaded == {
+        "tool_search",
+        "memory_add",
+        "memory_replace",
+        "memory_remove",
+        "get_datetime",
+        "ha__on",
+        "cal__list",
+        "web__search",
+    }
+    assert [spec.name for spec in s.registry.deferred_specs()] == ["ha__off"]
+    assert "ha__off" in s.system_prompt()
+    assert m.tool_states() == [
+        {"name": "ha__on", "server": "ha", "state": "always", "uses": 0},
+        {"name": "ha__off", "server": "ha", "state": "deferred", "uses": 0},
+        {"name": "cal__list", "server": "cal", "state": "all", "uses": 0},
+        {"name": "web__search", "server": "web", "state": "promoted", "uses": 3},
+    ]
+
+
+def test_promoted_total_is_capped_across_servers(tmp_path):
+    m = manager(
+        tmp_path,
+        FakeLLM([]),
+        mcp=StubMcp([tool("a", "x"), tool("b", "y")]),
+        servers={"a": server(["x"], []), "b": server(["y"], [])},
+    )
+    m.config.tool_loading.promote_max_tools = 1
+    for i in range(3):
+        m.usage.record_session(f"s{i}", NOW, {"a__x", "b__y"})
+    m.usage.record_session("s3", NOW, {"b__y"})
+    states = {state["name"]: state["state"] for state in m.tool_states()}
+    assert states == {"a__x": "deferred", "b__y": "promoted"}
+
+
+@pytest.mark.anyio
+async def test_session_add_writes_transcript_and_replace_keeps_it(tmp_path):
+    t = Clock(NOW)
+    m = manager(tmp_path, FakeLLM([]), clock=t)
+    s = m.current()
+    t.advance(minutes=5)
+    s.add({"role": "user", "content": "hello"})
+    assert s.last_active == NOW + timedelta(minutes=5)
+    assert s.has_user_turns()
+    s.replace_history([], "the owner said hello")
+    assert s.history == []
+    assert "the owner said hello" in s.system_prompt()
+    assert m.store.read(s.id) == [{"role": "user", "content": "hello"}]
+
+
+@pytest.mark.anyio
+async def test_mcp_tool_handler_calls_manager(tmp_path):
+    mcp = StubMcp([tool("ha", "on")])
+    m = manager(tmp_path, FakeLLM([]), mcp=mcp)
+    assert await m.current().registry.call("ha__on", '{"entity": "lamp"}') == "ok"
+    assert mcp.calls == [("ha__on", {"entity": "lamp"})]
+
+
+@pytest.mark.anyio
+async def test_summary_prompt_leaves_out_tool_messages_and_is_one_line(tmp_path):
+    llm = FakeLLM([], summary="Turned on\n  the lamp.\n")
+    m = manager(tmp_path, llm)
+    s = m.current()
+    s.add({"role": "user", "content": "lamp on"})
+    s.add({"role": "assistant", "content": None, "tool_calls": [{"id": "c1"}]})
+    s.add({"role": "tool", "tool_call_id": "c1", "content": "secret tool output"})
+    s.add({"role": "assistant", "content": "Done."})
+    await m.end_current()
+    [messages] = llm.complete_calls
+    assert messages[0]["role"] == "system"
+    assert messages[1]["content"] == "user: lamp on\nassistant: Done."
+    assert summaries(m) == ["Turned on the lamp."]
+
+
+@pytest.mark.anyio
+async def test_failed_summary_is_stored_and_session_closed(tmp_path):
+    m = manager(tmp_path, FakeLLM([], summary=RuntimeError("down")))
+    s = m.current()
+    s.add({"role": "user", "content": "hi"})
+    await m.end_current()
+    assert summaries(m) == [SUMMARY_FAILED]
+    assert m.store.unsummarized() == []
+    assert m.current() is not s
+
+
+@pytest.mark.anyio
+async def test_end_errors_are_logged_not_raised(tmp_path, caplog):
+    m = manager(tmp_path, FakeLLM([]))
+    s = m.current()
+    s.add({"role": "user", "content": "hi"})
+    (tmp_path / "data" / "tool_usage.json").mkdir()
+    await m.end_current()
+    assert "Failed to end session" in caplog.text
+    assert m.current() is not s
+
+
+@pytest.mark.anyio
+async def test_recover_summarizes_orphaned_transcripts(tmp_path):
+    store = SessionStore(tmp_path / "data" / "sessions")
+    sid = store.new_id(NOW)
+    store.append(sid, {"role": "user", "content": "remind me"}, NOW)
+    m = manager(tmp_path, FakeLLM([], summary="Asked for a reminder."))
+    await m.recover()
+    assert store.unsummarized() == []
+    assert "Asked for a reminder." in m.current().system_prompt()
+
+
+@pytest.mark.anyio
+async def test_recover_marks_unreadable_transcript_without_llm(tmp_path):
+    sessions = tmp_path / "data" / "sessions"
+    sessions.mkdir(parents=True)
+    path = sessions / "2026-11-27-0000abcd.jsonl"
+    path.write_text("not json\n", encoding="utf-8")
+    os.utime(path, (NOW.timestamp(), NOW.timestamp()))
+    llm = FakeLLM([])
+    m = manager(tmp_path, llm)
+    await m.recover()
+    [summary] = m.store.summaries_since(NOW - timedelta(days=1))
+    assert (summary.text, summary.started, summary.ended) == ("(empty transcript)", NOW, NOW)
+    assert llm.complete_calls == []
+    assert m.store.unsummarized() == []
+
+
+@pytest.mark.anyio
+async def test_idle_watch_ends_idle_session(tmp_path):
+    t = Clock(NOW)
+    m = manager(tmp_path, FakeLLM([], summary="Chatted."), clock=t)
+    s = m.current()
+    s.add({"role": "user", "content": "hi"})
+    t.advance(minutes=30)
+    watch = asyncio.create_task(m.run_idle_watch(interval_s=0.001))
+    for _ in range(100):
+        if summaries(m):
+            break
+        await asyncio.sleep(0.005)
+    watch.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await watch
+    assert summaries(m) == ["Chatted."]

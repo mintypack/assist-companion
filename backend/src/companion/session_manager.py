@@ -1,0 +1,273 @@
+import asyncio
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, Protocol
+from zoneinfo import ZoneInfo
+
+from companion.builtin_tools import datetime_tool, memory_tools, tool_search_tool, utc_now
+from companion.character import Character
+from companion.config import Config
+from companion.llm import LLMClient
+from companion.mcp_manager import McpTool
+from companion.memory import MemorySnapshot, MemoryStore
+from companion.prompt import build_system_prompt
+from companion.registry import ToolHandler, ToolRegistry, ToolSpec, deferred_index
+from companion.sessions import SessionStore, Summary
+from companion.tool_usage import ToolUsage
+
+logger = logging.getLogger(__name__)
+
+SUMMARY_INSTRUCTION = (
+    "Summarize this conversation in 1 to 3 short lines: what the owner asked and what was done."
+)
+SUMMARY_FAILED = "(summary failed)"
+EMPTY_TRANSCRIPT = "(empty transcript)"
+
+ToolState = Literal["always", "all", "promoted", "deferred"]
+
+
+class McpTools(Protocol):
+    def tools(self) -> list[McpTool]: ...
+
+    async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str: ...
+
+
+def transcript_text(messages: list[dict[str, Any]]) -> str:
+    lines = []
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content")
+        if role != "tool" and content:
+            lines.append(f"{role}: {content}")
+    return "\n".join(lines)
+
+
+def mcp_handler(mcp: McpTools, exposed_name: str) -> ToolHandler:
+    async def handler(arguments: dict[str, Any]) -> str:
+        return await mcp.call(exposed_name, arguments)
+
+    return handler
+
+
+class Session:
+    def __init__(
+        self,
+        session_id: str,
+        started: datetime,
+        registry: ToolRegistry,
+        character: Character,
+        memory: MemorySnapshot,
+        summaries: list[str],
+        store: SessionStore,
+        clock: Callable[[], datetime],
+    ) -> None:
+        self.id = session_id
+        self.started = started
+        self.last_active = started
+        self.history: list[dict[str, Any]] = []
+        self.note = ""
+        self.registry = registry
+        self._character = character
+        self._memory = memory
+        self._summaries = summaries
+        self._deferred_index = deferred_index(registry.deferred_specs())
+        self._store = store
+        self._clock = clock
+        self._user_turns = False
+
+    def system_prompt(self) -> str:
+        return build_system_prompt(
+            self._character,
+            self._memory.user,
+            self._memory.memory,
+            self._summaries,
+            self._deferred_index,
+            self.note,
+        )
+
+    def add(self, message: dict[str, Any]) -> None:
+        now = self._clock()
+        self.history.append(message)
+        self._store.append(self.id, message, now)
+        self.last_active = now
+        if message.get("role") == "user":
+            self._user_turns = True
+
+    def replace_history(self, history: list[dict[str, Any]], note: str) -> None:
+        self.history = list(history)
+        self.note = note
+
+    def has_user_turns(self) -> bool:
+        return self._user_turns
+
+
+class SessionManager:
+    def __init__(
+        self,
+        config: Config,
+        llm: LLMClient,
+        character: Character,
+        mcp: McpTools,
+        store: SessionStore,
+        usage: ToolUsage,
+        memory: MemoryStore,
+        clock: Callable[[], datetime] = utc_now,
+    ) -> None:
+        self.config = config
+        self.llm = llm
+        self.character = character
+        self.mcp = mcp
+        self.store = store
+        self.usage = usage
+        self.memory = memory
+        self._clock = clock
+        self._current: Session | None = None
+
+    def current(self) -> Session:
+        if self._current is None:
+            self._current = self._start()
+        self._current.last_active = self._clock()
+        return self._current
+
+    async def end_current(self) -> None:
+        session = self._current
+        if session is None:
+            return
+        # Detach the session so a new one can start while the summary is pending
+        self._current = None
+        if not session.has_user_turns():
+            return
+        try:
+            await self._finish(session)
+        except Exception:
+            logger.exception("Failed to end session %s", session.id)
+
+    async def end_if_idle(self) -> bool:
+        session = self._current
+        if session is None:
+            return False
+        idle_timeout = timedelta(minutes=self.config.session.idle_timeout_minutes)
+        if self._clock() - session.last_active < idle_timeout:
+            return False
+        await self.end_current()
+        return True
+
+    async def run_idle_watch(self, interval_s: float = 30) -> None:
+        while True:
+            await asyncio.sleep(interval_s)
+            try:
+                await self.end_if_idle()
+            except Exception:
+                logger.exception("Idle check failed")
+
+    async def recover(self) -> None:
+        open_id = self._current.id if self._current is not None else None
+        for session_id in self.store.unsummarized():
+            if session_id == open_id:
+                continue
+            try:
+                await self._recover_one(session_id)
+            except Exception:
+                logger.exception("Failed to recover session %s", session_id)
+
+    def tool_states(self) -> list[dict[str, Any]]:
+        tools = self.mcp.tools()
+        states = self._classify(tools)
+        uses = self.usage.counts(self.config.tool_loading.promote_window)
+        return [
+            {
+                "name": t.exposed_name,
+                "server": t.server,
+                "state": states[t.exposed_name],
+                "uses": uses.get(t.exposed_name, 0),
+            }
+            for t in tools
+        ]
+
+    def _classify(self, tools: list[McpTool]) -> dict[str, ToolState]:
+        states: dict[str, ToolState] = {}
+        candidates: list[str] = []
+        for t in tools:
+            server = self.config.mcp_servers.get(t.server)
+            if server is None:
+                states[t.exposed_name] = "deferred"
+            elif server.always is None:
+                states[t.exposed_name] = "all"
+            elif t.name in server.always:
+                states[t.exposed_name] = "always"
+            else:
+                states[t.exposed_name] = "deferred"
+                candidates.append(t.exposed_name)
+        loading = self.config.tool_loading
+        promoted = self.usage.promoted(
+            candidates,
+            loading.promote_min_sessions,
+            loading.promote_window,
+            loading.promote_max_tools,
+        )
+        for name in promoted:
+            states[name] = "promoted"
+        return states
+
+    def _start(self) -> Session:
+        now = self._clock()
+        registry = ToolRegistry([], set())
+        registry.register(tool_search_tool(registry), loaded=True)
+        for spec in memory_tools(self.memory):
+            registry.register(spec, loaded=True)
+        registry.register(datetime_tool(ZoneInfo(self.config.timezone), self._clock), loaded=True)
+        tools = self.mcp.tools()
+        states = self._classify(tools)
+        for t in tools:
+            spec = ToolSpec(
+                name=t.exposed_name,
+                description=t.description,
+                parameters=t.input_schema,
+                handler=mcp_handler(self.mcp, t.exposed_name),
+                source=t.server,
+            )
+            registry.register(spec, loaded=states[t.exposed_name] != "deferred")
+        window = timedelta(hours=self.config.session.summary_window_hours)
+        summaries = [s.text for s in self.store.summaries_since(now - window)]
+        return Session(
+            session_id=self.store.new_id(now),
+            started=now,
+            registry=registry,
+            character=self.character,
+            memory=self.memory.snapshot(),
+            summaries=summaries,
+            store=self.store,
+            clock=self._clock,
+        )
+
+    async def _summarize(self, messages: list[dict[str, Any]]) -> str:
+        try:
+            text = await self.llm.complete(
+                [
+                    {"role": "system", "content": SUMMARY_INSTRUCTION},
+                    {"role": "user", "content": transcript_text(messages)},
+                ]
+            )
+        except Exception:
+            logger.exception("Summary call failed")
+            return SUMMARY_FAILED
+        return " ".join(text.split()) or SUMMARY_FAILED
+
+    async def _finish(self, session: Session) -> None:
+        text = await self._summarize(self.store.read(session.id))
+        ended = self._clock()
+        self.store.add_summary(Summary(session.id, session.started, ended, text))
+        self.usage.record_session(session.id, ended, session.registry.used())
+
+    async def _recover_one(self, session_id: str) -> None:
+        try:
+            started, ended = self.store.span(session_id)
+        except ValueError:
+            # Date the unreadable transcript by its file modification time
+            path = self.store._transcript(session_id)
+            mtime = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            self.store.add_summary(Summary(session_id, mtime, mtime, EMPTY_TRANSCRIPT))
+            return
+        text = await self._summarize(self.store.read(session_id))
+        self.store.add_summary(Summary(session_id, started, ended, text))
