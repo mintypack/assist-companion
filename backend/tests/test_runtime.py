@@ -1,14 +1,11 @@
 import asyncio
 import logging
-import shutil
-import time
-from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import EXAMPLES
+from conftest import VALID, wait_for, write_paths
 from fakes import FakeLLM, Pause
 
 from companion.agent import Agent
@@ -17,20 +14,10 @@ from companion.config import parse_config
 from companion.llm import Completion, TextDelta, ToolCall
 from companion.mcp_manager import McpTool
 from companion.memory import MemoryStore
-from companion.paths import Paths
 from companion.runtime import Runtime, RuntimeHolder, TurnRunner
 from companion.session_manager import SessionManager
 from companion.sessions import SessionStore
 from companion.tool_usage import ToolUsage
-
-VALID = """\
-llm:
-  base_url: http://llm.invalid/v1
-  model: test-model
-  api_key: ""
-session:
-  idle_timeout_minutes: 25
-"""
 
 IDLE = {"type": "state", "state": "idle"}
 THINKING = {"type": "state", "state": "thinking"}
@@ -42,28 +29,6 @@ class NoMcp:
 
     async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str:
         return "Error: no tools"
-
-
-def write_paths(tmp_path: Path, config_text: str = VALID, secrets: str | None = None) -> Paths:
-    paths = Paths(
-        config=tmp_path / "config.yaml",
-        data=tmp_path / "data",
-        characters=tmp_path / "characters",
-    )
-    paths.config.write_text(config_text)
-    paths.data.mkdir(exist_ok=True)
-    if secrets is not None:
-        (paths.data / "secrets.yaml").write_text(secrets)
-    shutil.copytree(EXAMPLES / "characters", paths.characters, dirs_exist_ok=True)
-    return paths
-
-
-async def wait_for(pred: Callable[[], bool], timeout: float = 2) -> None:  # noqa: ASYNC109
-    deadline = time.monotonic() + timeout
-    while not pred():
-        if time.monotonic() > deadline:
-            raise AssertionError("condition not met in time")
-        await asyncio.sleep(0.01)
 
 
 def runner_with(tmp_path: Path, llm: FakeLLM) -> tuple[TurnRunner, list[dict[str, Any]]]:
@@ -285,7 +250,8 @@ async def test_default_factory_accepts_empty_api_key(tmp_path):
 
 @pytest.mark.anyio
 async def test_malformed_secrets_gives_error(tmp_path):
-    paths = write_paths(tmp_path, secrets="A: [unclosed\n")
+    paths = write_paths(tmp_path)
+    (paths.data / "secrets.yaml").write_text("A: [unclosed\n")
     rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
     assert rt.error is not None and "secrets.yaml" in rt.error
     await rt.stop()

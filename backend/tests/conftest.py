@@ -1,14 +1,77 @@
+import asyncio
+import shutil
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 import uvicorn
-from fixtures.http_server import create_app
+import yaml
+from fastapi.testclient import TestClient
+from fixtures import http_server
+
+from companion.gateway import create_app
+from companion.llm import LLMClient
+from companion.paths import Paths
+from companion.runtime import RuntimeHolder
 
 EXAMPLES = Path(__file__).parents[2] / "examples"
+
+VALID = """\
+llm:
+  base_url: http://llm.invalid/v1
+  model: test-model
+  api_key: ""
+session:
+  idle_timeout_minutes: 25
+"""
+
+
+def write_paths(
+    tmp_path: Path, config_text: str = VALID, secrets: dict[str, str] | None = None
+) -> Paths:
+    paths = Paths(
+        config=tmp_path / "config.yaml",
+        data=tmp_path / "data",
+        characters=tmp_path / "characters",
+    )
+    paths.config.write_text(config_text)
+    paths.data.mkdir(exist_ok=True)
+    if secrets is not None:
+        (paths.data / "secrets.yaml").write_text(yaml.safe_dump(secrets))
+    shutil.copytree(EXAMPLES / "characters", paths.characters, dirs_exist_ok=True)
+    return paths
+
+
+async def wait_for(pred: Callable[[], bool], timeout: float = 2) -> None:  # noqa: ASYNC109
+    deadline = time.monotonic() + timeout
+    while not pred():
+        if time.monotonic() > deadline:
+            raise AssertionError("condition not met in time")
+        await asyncio.sleep(0.01)
+
+
+def app_client_with_paths(
+    tmp_path: Path,
+    llm: LLMClient,
+    config_text: str = VALID,
+    secrets: dict[str, str] | None = None,
+) -> tuple[TestClient, Paths]:
+    paths = write_paths(tmp_path, config_text, secrets)
+    holder = RuntimeHolder(paths, llm_factory=lambda config, store: llm)
+    return TestClient(create_app(holder)), paths
+
+
+def app_client(
+    tmp_path: Path,
+    llm: LLMClient,
+    config_text: str = VALID,
+    secrets: dict[str, str] | None = None,
+) -> TestClient:
+    client, _ = app_client_with_paths(tmp_path, llm, config_text, secrets)
+    return client
 
 
 @pytest.fixture
@@ -29,7 +92,7 @@ def http_mcp_url() -> Iterator[str]:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     server = uvicorn.Server(
-        uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="warning")
+        uvicorn.Config(http_server.create_app(), host="127.0.0.1", port=port, log_level="warning")
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()

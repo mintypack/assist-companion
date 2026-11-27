@@ -1,0 +1,56 @@
+# Client protocol
+
+The contract between the backend and its clients (the chat page, the avatar frontend, the Android app). Any change to the protocol updates this file in the same commit.
+
+## Transport
+
+- One WebSocket per client at `ws://<host>:8765/ws` (`COMPANION_PORT` changes the port).
+- Control messages are JSON text frames, each an object with a `type` field.
+- Audio travels as binary frames (phase 3).
+
+## Client to server
+
+| Type | Fields | When sent | Status |
+|------|--------|-----------|--------|
+| `hello` | `device` (string, optional) | After connecting, to identify the client | Implemented; validated and otherwise ignored |
+| `text` | `text` (non-empty string) | The user typed a message; starts a turn, cancelling any running turn | Implemented |
+| `cancel` | none | Stop the running turn (Stop button, barge-in) | Implemented |
+| `audio_start` | to be defined | Before streaming an utterance | Not implemented yet (phase 3) |
+| binary frame | PCM16, 16 kHz, mono | Utterance audio, between `audio_start` and `audio_end` | Not implemented yet (phase 3) |
+| `audio_end` | to be defined | End of the utterance | Not implemented yet (phase 3) |
+
+## Server to client
+
+| Type | Fields | When sent | Status |
+|------|--------|-----------|--------|
+| `state` | `state`: `idle`, `listening`, `thinking`, `speaking` | `idle` on connect; `thinking` when a turn starts; `idle` when it ends or is cancelled | Implemented (`idle`, `thinking`) |
+| `reply_text` | `delta` (string) | Streamed reply text (emotion tags will be stripped once `emotion` exists) | Implemented |
+| `tool` | `name` (exposed tool name), `status`: `start`, `done`, `error` | A tool call started or finished, for display | Implemented |
+| `error` | `message` (string) | A turn failed, a message was rejected, or the backend is not configured or restarting | Implemented |
+| `transcript` | to be defined | Speech-to-text result of the user's utterance | Not implemented yet (phase 3) |
+| `emotion` | to be defined | Emotion tag from the reply, for the avatar | Not implemented yet (phase 3) |
+| binary frame | audio chunk | Reply speech | Not implemented yet (phase 3) |
+| `audio_end` | none | End of the reply speech | Not implemented yet (phase 3) |
+| `character` | to be defined | The active character pack changed | Not implemented yet (phase 3) |
+| `notify` | to be defined | A proactive turn is starting | Not implemented yet (phase 3) |
+
+## Example turn
+
+```
+client: {"type":"text","text":"turn on the lamp"}
+server: {"type":"state","state":"thinking"}
+server: {"type":"tool","name":"ha__turn_on","status":"start"}
+server: {"type":"tool","name":"ha__turn_on","status":"done"}
+server: {"type":"reply_text","delta":"Done, "}
+server: {"type":"reply_text","delta":"the lamp is on."}
+server: {"type":"state","state":"idle"}
+```
+
+## Rules
+
+- **Shared conversation:** there is one owner and one session. Every connected client receives every broadcast, whichever client sent the `text`.
+- **One turn at a time:** a new `text` cancels the running turn. A cancelled turn ends with one `{"type":"state","state":"idle"}`.
+- **Bad messages:** a frame that is not JSON, not an object, has an unknown `type`, or has invalid fields (for example an empty `text`) gets `{"type":"error","message":"bad message"}`. Binary frames get the same reply until audio is implemented. The connection stays open.
+- **Unconfigured backend:** when the config or secrets cannot be loaded, the backend sends `{"type":"error","message":"Backend is not configured: <reason>. Open /settings."}` after the connect `idle`, and answers every `text` with the same message. `cancel` does nothing. The socket stays open; once the settings are fixed and the backend reloads, turns work without reconnecting.
+- **Restarting backend:** a `text` sent while the backend is reloading gets `{"type":"error","message":"Backend is restarting, try again in a moment."}`. Clients may retry.
+- **Slow clients:** a client that does not accept a message within 5 seconds is disconnected so it cannot hold up a turn. Clients should reconnect (the chat page retries every 2 seconds).

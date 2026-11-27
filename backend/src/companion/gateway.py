@@ -1,0 +1,176 @@
+import asyncio
+import contextlib
+import json
+import logging
+import os
+from collections.abc import AsyncIterator, Callable
+from importlib.resources import files
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, WebSocket
+from fastapi.responses import HTMLResponse
+
+from companion.paths import Paths
+from companion.runtime import IDLE, Runtime, RuntimeHolder
+
+logger = logging.getLogger(__name__)
+
+SEND_TIMEOUT_SECONDS = 5
+BAD_MESSAGE: dict[str, Any] = {"type": "error", "message": "bad message"}
+
+
+def not_configured(error: str) -> dict[str, Any]:
+    return {"type": "error", "message": f"Backend is not configured: {error}. Open /settings."}
+
+
+def parse_message(raw: str) -> dict[str, Any] | None:
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(message, dict):
+        return None
+    kind = message.get("type")
+    if kind == "hello":
+        device = message.get("device")
+        return message if device is None or isinstance(device, str) else None
+    if kind == "text":
+        text = message.get("text")
+        return message if isinstance(text, str) and text.strip() else None
+    if kind == "cancel":
+        return message
+    return None
+
+
+class Connection:
+    """One client socket, subscribed to whichever runtime the holder currently has."""
+
+    def __init__(self, websocket: WebSocket) -> None:
+        self._ws = websocket
+        self._send_lock = asyncio.Lock()
+        self._runtime: Runtime | None = None
+        self._unsubscribe: Callable[[], None] | None = None
+        self._pending: set[asyncio.Task[None]] = set()
+        self.broken = asyncio.Event()
+
+    async def send(self, message: dict[str, Any]) -> None:
+        try:
+            async with asyncio.timeout(SEND_TIMEOUT_SECONDS), self._send_lock:
+                await self._ws.send_json(message)
+        except Exception:
+            self.broken.set()
+            raise
+
+    def attach(self, runtime: Runtime) -> None:
+        self.detach()
+        if self.broken.is_set():
+            return
+        self._runtime = runtime
+        if runtime.turns is not None:
+            self._unsubscribe = runtime.turns.subscribe(self.send)
+        elif runtime.error is not None:
+            self._send_soon(not_configured(runtime.error))
+
+    def detach(self) -> None:
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        self._runtime = None
+
+    def cancel_pending(self) -> None:
+        for task in self._pending:
+            task.cancel()
+
+    async def handle(self, raw: str) -> None:
+        message = parse_message(raw)
+        if message is None:
+            await self.send(BAD_MESSAGE)
+            return
+        runtime = self._runtime
+        if runtime is None or message["type"] == "hello":
+            return
+        turns = runtime.turns
+        if message["type"] == "text":
+            if turns is None:
+                await self.send(not_configured(runtime.error or "unknown error"))
+            else:
+                await turns.submit(message["text"])
+        elif turns is not None:
+            await turns.cancel()
+
+    def _send_soon(self, message: dict[str, Any]) -> None:
+        task = asyncio.get_running_loop().create_task(self._send_quietly(message))
+        self._pending.add(task)
+        task.add_done_callback(self._pending.discard)
+
+    async def _send_quietly(self, message: dict[str, Any]) -> None:
+        try:
+            await self.send(message)
+        except Exception:
+            logger.info("Could not send to a client socket", exc_info=True)
+
+
+async def read_messages(websocket: WebSocket, connection: Connection) -> None:
+    while True:
+        frame = await websocket.receive()
+        if frame["type"] == "websocket.disconnect":
+            return
+        text = frame.get("text")
+        if text is None:
+            await connection.send(BAD_MESSAGE)
+        else:
+            await connection.handle(text)
+
+
+def create_app(holder: RuntimeHolder) -> FastAPI:
+    chat_page = files("companion").joinpath("static", "chat.html").read_text(encoding="utf-8")
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await holder.start()
+        try:
+            yield
+        finally:
+            await holder.current.stop()
+
+    app = FastAPI(lifespan=lifespan)
+    app.state.holder = holder
+
+    @app.get("/", response_class=HTMLResponse)
+    async def chat() -> str:
+        return chat_page
+
+    @app.websocket("/ws")
+    async def socket(websocket: WebSocket) -> None:
+        await websocket.accept()
+        connection = Connection(websocket)
+        await connection.send(IDLE)
+        remove_hook = holder.add_reload_hook(connection.attach)
+        connection.attach(holder.current)
+        reader = asyncio.create_task(read_messages(websocket, connection), name="ws-reader")
+        broken = asyncio.create_task(connection.broken.wait(), name="ws-broken")
+        try:
+            await asyncio.wait([reader, broken], return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            remove_hook()
+            connection.detach()
+            connection.cancel_pending()
+            reader.cancel()
+            broken.cancel()
+            await asyncio.wait([reader, broken])
+        if not reader.cancelled() and reader.exception() is None:
+            return
+        if not reader.cancelled():
+            logger.info("Client socket failed", exc_info=reader.exception())
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(SEND_TIMEOUT_SECONDS):
+                await websocket.close()
+
+    return app
+
+
+def main() -> None:
+    host = os.environ.get("COMPANION_HOST", "0.0.0.0")
+    port = int(os.environ.get("COMPANION_PORT", "8765"))
+    uvicorn.run(create_app(RuntimeHolder(Paths.from_env())), host=host, port=port)

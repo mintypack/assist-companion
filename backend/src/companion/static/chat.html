@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Companion chat</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f6f6f6; color: #222; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; }
+  header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
+  h1 { font-size: 1.2rem; margin: 0; }
+  #status { font-size: 0.9rem; color: #555; }
+  #messages { flex: 1; overflow-y: auto; background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 12px; }
+  .msg { margin: 6px 0; white-space: pre-wrap; }
+  .user { color: #0b4f8a; }
+  .assistant { color: #222; }
+  .tool { color: #888; font-size: 0.8rem; }
+  .error { color: #a01010; }
+  form { display: flex; gap: 8px; margin-top: 8px; }
+  #input { flex: 1; padding: 8px; font-size: 1rem; }
+  button { padding: 8px 14px; font-size: 1rem; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Companion</h1>
+    <span>Status: <span id="status">connecting</span> | <a href="/settings">Settings</a></span>
+  </header>
+  <div id="messages"></div>
+  <form id="form">
+    <input id="input" autocomplete="off" placeholder="Type a message">
+    <button type="submit">Send</button>
+    <button type="button" id="stop">Stop</button>
+  </form>
+</main>
+<script>
+  const messages = document.getElementById("messages");
+  const statusLabel = document.getElementById("status");
+  const input = document.getElementById("input");
+  let socket = null;
+  let reply = null;
+
+  function addLine(cls, text) {
+    const line = document.createElement("div");
+    line.className = "msg " + cls;
+    line.textContent = text;
+    messages.appendChild(line);
+    messages.scrollTop = messages.scrollHeight;
+    return line;
+  }
+
+  function send(message) {
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(message));
+      return true;
+    }
+    addLine("error", "Not connected");
+    return false;
+  }
+
+  function handle(message) {
+    if (message.type === "state") {
+      statusLabel.textContent = message.state;
+      if (message.state === "idle") {
+        reply = null;
+      }
+    } else if (message.type === "reply_text") {
+      if (reply === null) {
+        reply = addLine("assistant", "");
+      }
+      reply.textContent += message.delta;
+      messages.scrollTop = messages.scrollHeight;
+    } else if (message.type === "tool") {
+      addLine("tool", "tool " + message.name + ": " + message.status);
+      reply = null;
+    } else if (message.type === "error") {
+      addLine("error", message.message);
+    }
+  }
+
+  function connect() {
+    const scheme = location.protocol === "https:" ? "wss://" : "ws://";
+    socket = new WebSocket(scheme + location.host + "/ws");
+    socket.onopen = () => send({ type: "hello", device: "chat-page" });
+    socket.onmessage = (event) => handle(JSON.parse(event.data));
+    socket.onclose = () => {
+      statusLabel.textContent = "disconnected";
+      reply = null;
+      setTimeout(connect, 2000);
+    };
+  }
+
+  document.getElementById("form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (text === "") {
+      return;
+    }
+    if (send({ type: "text", text: text })) {
+      addLine("user", "You: " + text);
+      input.value = "";
+    }
+  });
+
+  document.getElementById("stop").addEventListener("click", () => send({ type: "cancel" }));
+
+  connect();
+</script>
+</body>
+</html>
