@@ -44,7 +44,7 @@ async def test_every_listed_tool_is_published_with_server_prefix(tmp_path: Path)
         exposed = {t.exposed_name for t in m.tools()}
         assert {"fx__echo", "fx__add"} <= exposed
         status = m.status()[0]
-        assert exposed == {f"fx__{n}" for n in status.discovered if n not in status.skipped}
+        assert exposed == {f"fx__{t.name}" for t in status.tools if t.name not in status.skipped}
         assert await m.call("fx__echo", {"text": "hi"}) == "hi"
         assert await m.call("fx__add", {"a": 1, "b": 2}) == "3"
     finally:
@@ -114,7 +114,7 @@ async def test_invalid_exposed_names_are_skipped(tmp_path: Path) -> None:
     try:
         status = m.status()[0]
         assert status.skipped == [LONG_TOOL_NAME]
-        assert LONG_TOOL_NAME in status.discovered
+        assert LONG_TOOL_NAME not in {t.name for t in status.tools}
         assert "fx__echo" in {t.exposed_name for t in m.tools()}
     finally:
         await m.aclose()
@@ -349,5 +349,89 @@ async def test_http_server_restart_reconnects(tmp_path: Path) -> None:
         with serve_http_mcp(port):
             await wait_connected(m)
             assert await m.call("h__echo", {"text": "back"}) == "back"
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_disabled_tools_are_hidden_but_listed(tmp_path: Path) -> None:
+    m = McpManager({"x": stdio_cfg(disabled=["add"])}, SecretStore(tmp_path / "s", environ={}))
+    await m.start()
+    try:
+        exposed = {t.exposed_name for t in m.tools()}
+        assert "x__add" not in exposed and "x__echo" in exposed
+        listed = {t.name: t for t in m.status()[0].tools}
+        assert listed["add"].disabled is True
+        assert listed["add"].exposed_name == "x__add"
+        assert listed["echo"].disabled is False
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_disabled_tool_call_is_never_dispatched(tmp_path: Path) -> None:
+    m = McpManager({"x": stdio_cfg(disabled=["add"])}, SecretStore(tmp_path / "s", environ={}))
+    await m.start()
+    try:
+        unknown = await m.call("x__nope", {})
+        assert unknown == "Error: unknown tool x__nope"
+        assert await m.call("x__add", {"a": 1, "b": 2}) == "Error: unknown tool x__add"
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_unknown_always_and_disabled_names_warn(tmp_path: Path) -> None:
+    m = McpManager(
+        {"x": stdio_cfg(always=["nope"]), "y": stdio_cfg(disabled=["gone"])},
+        SecretStore(tmp_path / "s", environ={}),
+    )
+    await m.start()
+    try:
+        by_name = {s.name: s for s in m.status()}
+        assert by_name["x"].warnings == ["always lists unknown tool nope"]
+        assert by_name["y"].warnings == ["disabled lists unknown tool gone"]
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_status_records_attempt_and_since(tmp_path: Path) -> None:
+    m = McpManager({"x": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
+    await m.start()
+    try:
+        status = m.status()[0]
+        assert status.state == "connected"
+        assert status.type == "stdio" and status.auth == "none"
+        assert status.last_attempt is not None
+        assert status.connected_since is not None
+        assert status.connect_ms is not None and status.connect_ms >= 0
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_auth_header_is_reported(tmp_path: Path) -> None:
+    cfg = McpServerConfig(
+        type="http", url="http://127.0.0.1:1/mcp", headers={"authorization": "Bearer x"}
+    )
+    m = McpManager({"x": cfg}, SecretStore(tmp_path / "s", environ={}), reconnect_delay=60)
+    await m.start()
+    try:
+        assert m.status()[0].auth == "header"
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_wake_reconnects_now(tmp_path: Path) -> None:
+    m = McpManager({"x": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), reconnect_delay=300)
+    await m.start()
+    try:
+        assert await m.call("x__exit_now", {}) == "Error: server x is not connected"
+        assert m.status()[0].state == "error"
+        m.wake("x")
+        await wait_connected(m)
+        assert await m.call("x__echo", {"text": "back"}) == "back"
     finally:
         await m.aclose()

@@ -305,3 +305,27 @@ def test_paths_from_env(monkeypatch):
     monkeypatch.delenv("COMPANION_CHARACTERS", raising=False)
     paths = Paths.from_env()
     assert paths == Paths(Path("config.yaml"), Path("/d"), Path("characters"))
+
+
+def test_http_rejects_args_and_env():
+    paths = error_paths(
+        minimal(mcp={"s": {"type": "http", "url": "http://x", "args": ["a"], "env": {"K": "v"}}})
+    )
+    assert paths == ["mcpServers.s.args", "mcpServers.s.env"]
+
+
+def test_stdio_rejects_headers():
+    paths = error_paths(
+        minimal(mcp={"s": {"type": "stdio", "command": "c", "headers": {"A": "b"}}})
+    )
+    assert paths == ["mcpServers.s.headers"]
+
+
+def test_empty_mismatched_fields_are_accepted():
+    data = minimal(
+        mcp={
+            "a": {"type": "http", "url": "http://x", "args": [], "env": {}},
+            "b": {"type": "stdio", "command": "c", "headers": {}},
+        }
+    )
+    assert set(parse_config(data).mcp_servers) == {"a", "b"}

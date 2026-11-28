@@ -25,7 +25,8 @@ def test_get_settings_shape(tmp_path):
         assert body["auth_enabled"] is False
         assert body["error"] is None
         assert "idle_timeout_minutes: 25" in body["config_text"]
-        assert body["servers"] == [] and body["tools"] == []
+        assert body["servers"] == []
+        assert {t["server"] for t in body["tools"]} == {"built-in"}
 
 
 def test_secrets_list_referenced_and_file_names(tmp_path, monkeypatch):
@@ -75,7 +76,8 @@ def test_invalid_config_serves_settings_with_error(tmp_path):
         body = client.get("/api/settings").json()
         assert "llm" in body["error"]
         assert body["config_text"] == "llm: {}\n"
-        assert body["servers"] == [] and body["tools"] == []
+        assert body["servers"] == []
+        assert body["tools"] == []
 
 
 def test_save_fixes_error_runtime(tmp_path):
@@ -201,16 +203,14 @@ def test_servers_and_tools_are_listed(tmp_path, http_mcp_url):
         r = client.get("/api/settings")
         body = r.json()
         assert "fixture-token" not in r.text
-        assert body["servers"] == [
-            {
-                "name": "fix",
-                "state": "connected",
-                "error": None,
-                "discovered": ["echo"],
-                "skipped": [],
-            }
-        ]
-        assert body["tools"] == [{"name": "fix__echo", "server": "fix", "state": "all", "uses": 0}]
+        [server] = body["servers"]
+        assert server["name"] == "fix"
+        assert server["state"] == "connected" and server["error"] is None
+        assert server["auth"] == "header" and server["type"] == "http"
+        assert [t["name"] for t in server["tools"]] == ["echo"]
+        assert server["skipped"] == [] and server["warnings"] == []
+        mcp_tools = [t for t in body["tools"] if t["server"] != "built-in"]
+        assert [(t["name"], t["state"], t["uses"]) for t in mcp_tools] == [("fix__echo", "all", 0)]
         assert body["secrets"] == [{"name": "FIX_TOKEN", "source": "file"}]
 
 

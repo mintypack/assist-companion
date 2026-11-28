@@ -152,6 +152,20 @@ class McpServerConfig(_Strict):
             raise ValueError("url is not valid for the stdio type")
         return value
 
+    @field_validator("args", "env")
+    @classmethod
+    def _check_stdio_only[T: (list[str], dict[str, str])](cls, value: T, info: ValidationInfo) -> T:
+        if value and info.data.get("type") == "http":
+            raise ValueError(f"{info.field_name} is not valid for the http type")
+        return value
+
+    @field_validator("headers")
+    @classmethod
+    def _check_headers(cls, value: dict[str, str], info: ValidationInfo) -> dict[str, str]:
+        if value and info.data.get("type") == "stdio":
+            raise ValueError("headers is not valid for the stdio type")
+        return value
+
     @field_validator("oauth")
     @classmethod
     def _check_oauth(

@@ -12,7 +12,7 @@ from companion.agent import Agent
 from companion.character import load_character
 from companion.config import parse_config
 from companion.llm import Completion, TextDelta, ToolCall
-from companion.mcp_manager import McpTool
+from companion.mcp_manager import McpTool, ServerStatus
 from companion.memory import MemoryStore
 from companion.runtime import Runtime, RuntimeHolder, TurnRunner
 from companion.session_manager import SessionManager
@@ -25,6 +25,9 @@ THINKING = {"type": "state", "state": "thinking"}
 
 class NoMcp:
     def tools(self) -> list[McpTool]:
+        return []
+
+    def status(self) -> list[ServerStatus]:
         return []
 
     async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str:

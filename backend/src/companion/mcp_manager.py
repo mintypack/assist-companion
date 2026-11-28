@@ -2,9 +2,11 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 import httpx2
@@ -29,13 +31,27 @@ class McpTool:
     input_schema: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class ToolInfo:
+    name: str
+    exposed_name: str
+    description: str
+    disabled: bool
+
+
 @dataclass
 class ServerStatus:
     name: str
-    state: Literal["connected", "error"]
+    type: Literal["stdio", "http"]
+    state: Literal["connected", "connecting", "error", "needs_login", "stopped"]
     error: str | None
-    discovered: list[str]
-    skipped: list[str]
+    auth: Literal["none", "header", "oauth"]
+    tools: list[ToolInfo] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    last_attempt: datetime | None = None
+    connected_since: datetime | None = None
+    connect_ms: int | None = None
 
 
 @dataclass
@@ -47,8 +63,20 @@ class _Server:
     client: Client | None = None
     task: asyncio.Task[None] | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+    retry: asyncio.Event = field(default_factory=asyncio.Event)
     connecting: bool = False
     stopping: bool = False
+
+
+def _initial_status(name: str, config: McpServerConfig) -> ServerStatus:
+    has_auth_header = any(key.lower() == "authorization" for key in config.headers)
+    return ServerStatus(
+        name=name,
+        type=config.type,
+        state="connecting",
+        error=None,
+        auth="header" if has_auth_header else "none",
+    )
 
 
 def _describe(exc: BaseException) -> str:
@@ -94,7 +122,7 @@ class McpManager:
         reconnect_max_delay: float = 60,
     ) -> None:
         self._servers = {
-            name: _Server(name, config, ServerStatus(name, "error", "not started", [], []))
+            name: _Server(name, config, _initial_status(name, config))
             for name, config in servers.items()
         }
         self._secrets = secrets
@@ -118,6 +146,15 @@ class McpManager:
 
     def status(self) -> list[ServerStatus]:
         return [s.status for s in self._servers.values()]
+
+    def wake(self, server_id: str) -> None:
+        """Reconnect the server now, skipping any backoff wait."""
+        server = self._servers.get(server_id)
+        if server is None:
+            return
+        server.retry.set()
+        if server.client is not None:
+            server.wake.set()
 
     async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str:
         found = self._find(exposed_name)
@@ -147,6 +184,7 @@ class McpManager:
         for server in self._servers.values():
             server.stopping = True
             server.wake.set()
+            server.retry.set()
             # A connect attempt would only notice stopping once it ends or times out
             if server.connecting and server.task is not None:
                 server.task.cancel()
@@ -168,6 +206,7 @@ class McpManager:
         server.client = None
         server.status.state = "error"
         server.status.error = error
+        server.status.connected_since = None
         logger.warning("MCP server %s lost: %s", server.name, error)
         server.wake.set()
 
@@ -200,21 +239,44 @@ class McpManager:
                 async with Client(streamable_http_client(config.url, http_client=http)) as client:
                     yield client
 
-    def _publish(self, server: _Server, client: Client, listed: list[Tool]) -> None:
+    def _publish(
+        self, server: _Server, client: Client, listed: list[Tool], attempt_start: float
+    ) -> None:
+        disabled = set(server.config.disabled)
         published: list[McpTool] = []
+        infos: list[ToolInfo] = []
         skipped: list[str] = []
         for tool in listed:
             exposed = f"{server.name}__{tool.name}"
             if not _EXPOSED_NAME_RE.fullmatch(exposed):
                 skipped.append(tool.name)
                 continue
-            published.append(
-                McpTool(server.name, tool.name, exposed, tool.description or "", tool.input_schema)
+            description = tool.description or ""
+            is_disabled = tool.name in disabled
+            infos.append(ToolInfo(tool.name, exposed, description, is_disabled))
+            if not is_disabled:
+                published.append(
+                    McpTool(server.name, tool.name, exposed, description, tool.input_schema)
+                )
+        listed_names = {tool.name for tool in listed}
+        warnings = [
+            f"{key} lists unknown tool {name}"
+            for key, names in (
+                ("always", server.config.always or []),
+                ("disabled", server.config.disabled),
             )
+            for name in names
+            if name not in listed_names
+        ]
         server.tools = published
-        server.status = ServerStatus(
-            server.name, "connected", None, [tool.name for tool in listed], skipped
-        )
+        status = server.status
+        status.state = "connected"
+        status.error = None
+        status.tools = infos
+        status.skipped = skipped
+        status.warnings = warnings
+        status.connected_since = datetime.now(UTC)
+        status.connect_ms = round((time.monotonic() - attempt_start) * 1000)
         server.client = client
 
     async def _run(self, server: _Server, ready: asyncio.Future[None]) -> None:
@@ -227,10 +289,10 @@ class McpManager:
                     ready.set_result(None)
                 if server.stopping:
                     return
-                server.wake.clear()
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(delay):
-                        await server.wake.wait()
+                        await server.retry.wait()
+                server.retry.clear()
                 delay = min(delay * 2, self._reconnect_max_delay)
         finally:
             if not ready.done():
@@ -240,6 +302,9 @@ class McpManager:
         """Connect once and stay connected until the connection is lost; return whether it
         connected. The connection is entered and exited in this task, as anyio requires."""
         connected = False
+        attempt_start = time.monotonic()
+        server.status.last_attempt = datetime.now(UTC)
+        server.status.state = "connecting"
         try:
             async with AsyncExitStack() as stack:
                 server.connecting = True
@@ -254,7 +319,7 @@ class McpManager:
                 finally:
                     server.connecting = False
                 server.wake.clear()
-                self._publish(server, client, listed)
+                self._publish(server, client, listed, attempt_start)
                 connected = True
                 if not ready.done():
                     ready.set_result(None)
@@ -265,6 +330,7 @@ class McpManager:
                     server.client = None
         except Exception as exc:
             server.client = None
+            server.status.connected_since = None
             # A connection already marked lost keeps the error that ended it
             if not server.stopping and (not connected or server.status.state == "connected"):
                 server.status.state = "error"

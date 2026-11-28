@@ -147,11 +147,11 @@
       cell(row, server.name);
       cell(row, server.state, server.state === "error" ? "error" : "ok");
       cell(row, server.error || "", "error");
-      const names = server.discovered.map((name) => {
-        if (exposed.has(server.name + "__" + name)) return name + " (allowed)";
-        if (server.skipped.includes(name)) return name + " (skipped, invalid name)";
-        return name;
+      const names = server.tools.map((tool) => {
+        if (exposed.has(tool.exposed_name)) return tool.name + " (allowed)";
+        return tool.name + " (disabled)";
       });
+      for (const name of server.skipped) names.push(name + " (skipped, invalid name)");
       cell(row, names.join(", "));
       body.appendChild(row);
     }

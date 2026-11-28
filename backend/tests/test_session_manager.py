@@ -9,7 +9,7 @@ from fakes import FakeLLM
 
 from companion.character import Character
 from companion.config import Config, LLMConfig, McpServerConfig
-from companion.mcp_manager import McpTool
+from companion.mcp_manager import McpTool, ServerStatus, ToolInfo
 from companion.memory import MemoryStore
 from companion.session_manager import SUMMARY_FAILED, SessionManager, transcript_text
 from companion.sessions import SessionStore
@@ -31,12 +31,28 @@ class Clock:
 
 
 class StubMcp:
-    def __init__(self, tools: list[McpTool]) -> None:
+    def __init__(self, tools: list[McpTool], disabled: list[McpTool] | None = None) -> None:
         self._tools = tools
+        self._disabled = disabled or []
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def tools(self) -> list[McpTool]:
         return list(self._tools)
+
+    def status(self) -> list[ServerStatus]:
+        infos: dict[str, list[ToolInfo]] = {}
+        for t in self._tools:
+            infos.setdefault(t.server, []).append(
+                ToolInfo(t.name, t.exposed_name, t.description, False)
+            )
+        for t in self._disabled:
+            infos.setdefault(t.server, []).append(
+                ToolInfo(t.name, t.exposed_name, t.description, True)
+            )
+        return [
+            ServerStatus(name, "http", "connected", None, "none", tools)
+            for name, tools in infos.items()
+        ]
 
     async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str:
         self.calls.append((exposed_name, arguments))
@@ -156,12 +172,36 @@ def test_loaded_set_always_all_promoted(tmp_path):
     }
     assert [spec.name for spec in s.registry.deferred_specs()] == ["ha__off"]
     assert "ha__off" in s.system_prompt()
-    assert m.tool_states() == [
-        {"name": "ha__on", "server": "ha", "state": "always", "uses": 0},
-        {"name": "ha__off", "server": "ha", "state": "deferred", "uses": 0},
-        {"name": "cal__list", "server": "cal", "state": "all", "uses": 0},
-        {"name": "web__search", "server": "web", "state": "promoted", "uses": 3},
+    mcp_states = [
+        (e["name"], e["server"], e["state"], e["uses"])
+        for e in m.tool_states()
+        if e["server"] != "built-in"
     ]
+    assert mcp_states == [
+        ("ha__on", "ha", "always", 0),
+        ("ha__off", "ha", "deferred", 0),
+        ("cal__list", "cal", "all", 0),
+        ("web__search", "web", "promoted", 3),
+    ]
+
+
+def test_tool_states_include_builtins_and_disabled(tmp_path):
+    m = manager(
+        tmp_path,
+        FakeLLM([]),
+        mcp=StubMcp([tool("ha", "on")], disabled=[tool("ha", "off")]),
+    )
+    entries = {e["name"]: e for e in m.tool_states()}
+    for name in ("memory_add", "memory_replace", "memory_remove", "get_datetime", "tool_search"):
+        assert entries[name]["server"] == "built-in"
+        assert entries[name]["state"] == "always"
+        assert entries[name]["description"]
+    assert entries["ha__on"]["state"] == "all"
+    assert entries["ha__off"]["state"] == "disabled"
+    assert entries["ha__off"]["description"] == "The off tool."
+    registered = {spec.name for spec in m.current().registry.loaded_specs()}
+    registered |= {spec.name for spec in m.current().registry.deferred_specs()}
+    assert "ha__on" in registered and "ha__off" not in registered
 
 
 def test_promoted_total_is_capped_across_servers(tmp_path):
@@ -175,7 +215,7 @@ def test_promoted_total_is_capped_across_servers(tmp_path):
     for i in range(3):
         m.usage.record_session(f"s{i}", NOW, {"a__x", "b__y"})
     m.usage.record_session("s3", NOW, {"b__y"})
-    states = {state["name"]: state["state"] for state in m.tool_states()}
+    states = {e["name"]: e["state"] for e in m.tool_states() if e["server"] != "built-in"}
     assert states == {"a__x": "deferred", "b__y": "promoted"}
 
 

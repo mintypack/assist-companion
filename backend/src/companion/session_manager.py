@@ -9,7 +9,7 @@ from companion.builtin_tools import datetime_tool, memory_tools, tool_search_too
 from companion.character import Character
 from companion.config import Config
 from companion.llm import LLMClient
-from companion.mcp_manager import McpTool
+from companion.mcp_manager import McpTool, ServerStatus
 from companion.memory import MemorySnapshot, MemoryStore
 from companion.prompt import build_system_prompt
 from companion.registry import ToolHandler, ToolRegistry, ToolSpec, deferred_index
@@ -25,11 +25,13 @@ SUMMARY_FAILED = "(summary failed)"
 EMPTY_TRANSCRIPT = "(empty transcript)"
 TRANSCRIPT_TOOL_CHARS = 200
 
-ToolState = Literal["always", "all", "promoted", "deferred"]
+ToolState = Literal["always", "all", "promoted", "deferred", "disabled"]
 
 
 class McpTools(Protocol):
     def tools(self) -> list[McpTool]: ...
+
+    def status(self) -> list[ServerStatus]: ...
 
     async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str: ...
 
@@ -209,15 +211,43 @@ class SessionManager:
         tools = self.mcp.tools()
         states = self._classify(tools)
         uses = self.usage.counts(self.config.tool_loading.promote_window)
-        return [
+        entries: list[dict[str, Any]] = [
             {
-                "name": t.exposed_name,
-                "server": t.server,
-                "state": states[t.exposed_name],
-                "uses": uses.get(t.exposed_name, 0),
+                "name": spec.name,
+                "server": "built-in",
+                "state": "always",
+                "uses": uses.get(spec.name, 0),
+                "description": spec.description,
             }
-            for t in tools
+            for spec in self._builtin_registry().loaded_specs()
         ]
+        enabled = {t.exposed_name: t for t in tools}
+        for status in self.mcp.status():
+            for info in status.tools:
+                if info.disabled:
+                    state: ToolState = "disabled"
+                elif info.exposed_name in enabled:
+                    state = states[info.exposed_name]
+                else:
+                    continue
+                entries.append(
+                    {
+                        "name": info.exposed_name,
+                        "server": status.name,
+                        "state": state,
+                        "uses": uses.get(info.exposed_name, 0),
+                        "description": info.description,
+                    }
+                )
+        return entries
+
+    def _builtin_registry(self) -> ToolRegistry:
+        registry = ToolRegistry([], set())
+        registry.register(tool_search_tool(registry), loaded=True)
+        for spec in memory_tools(self.memory):
+            registry.register(spec, loaded=True)
+        registry.register(datetime_tool(ZoneInfo(self.config.timezone), self._clock), loaded=True)
+        return registry
 
     def _classify(self, tools: list[McpTool]) -> dict[str, ToolState]:
         states: dict[str, ToolState] = {}
@@ -246,11 +276,7 @@ class SessionManager:
 
     def _start(self) -> Session:
         now = self._clock()
-        registry = ToolRegistry([], set())
-        registry.register(tool_search_tool(registry), loaded=True)
-        for spec in memory_tools(self.memory):
-            registry.register(spec, loaded=True)
-        registry.register(datetime_tool(ZoneInfo(self.config.timezone), self._clock), loaded=True)
+        registry = self._builtin_registry()
         tools = self.mcp.tools()
         states = self._classify(tools)
         for t in tools:
