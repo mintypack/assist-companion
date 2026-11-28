@@ -185,6 +185,17 @@ class McpServerConfig(_Strict):
         return value
 
 
+def server_id_problem(server_id: str) -> str | None:
+    if not _SERVER_ID_RE.fullmatch(server_id):
+        return f"server id {server_id!r} must match [a-z0-9_-]{{1,20}}"
+    if "__" in server_id:
+        return (
+            f"server id {server_id!r} must not contain '__', "
+            "which separates server and tool in tool names"
+        )
+    return None
+
+
 class Config(_Strict):
     model_config = ConfigDict(extra="forbid", validate_by_alias=True, serialize_by_alias=True)
 
@@ -230,13 +241,9 @@ class Config(_Strict):
     @classmethod
     def _check_server_ids(cls, value: dict[str, McpServerConfig]) -> dict[str, McpServerConfig]:
         for server_id in value:
-            if not _SERVER_ID_RE.fullmatch(server_id):
-                raise ValueError(f"server id {server_id!r} must match [a-z0-9_-]{{1,20}}")
-            if "__" in server_id:
-                raise ValueError(
-                    f"server id {server_id!r} must not contain '__', "
-                    "which separates server and tool in tool names"
-                )
+            problem = server_id_problem(server_id)
+            if problem is not None:
+                raise ValueError(problem)
         return value
 
 
@@ -257,6 +264,23 @@ def validate_config_data(data: object) -> tuple[Config | None, list[FieldError]]
         return Config.model_validate(data), []
     except ValidationError as exc:
         return None, _field_errors(exc)
+
+
+def validate_server_data(
+    server_id: str, data: object
+) -> tuple[McpServerConfig | None, list[FieldError]]:
+    """Check one MCP server entry; paths match those of the same entry in a whole config."""
+    problem = server_id_problem(server_id)
+    if problem is not None:
+        return None, [FieldError("mcpServers", problem)]
+    base = f"mcpServers.{server_id}"
+    try:
+        return McpServerConfig.model_validate(data), []
+    except ValidationError as exc:
+        return None, [
+            FieldError(f"{base}.{e.path}" if e.path else base, e.message)
+            for e in _field_errors(exc)
+        ]
 
 
 def config_schema() -> dict[str, Any]:

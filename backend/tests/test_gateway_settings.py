@@ -1,16 +1,58 @@
+import time
+from datetime import UTC, datetime
+
+import httpx2
 import yaml
-from conftest import app_client, app_client_with_paths
+from conftest import VALID, OAuthMcp, app_client, app_client_with_paths, write_paths
 from fakes import FakeLLM
 from fastapi.testclient import TestClient
 
-from companion.runtime import Runtime
+from companion.gateway import create_app
+from companion.runtime import Runtime, RuntimeHolder
 
 SAME_ORIGIN = {"Origin": "http://127.0.0.1"}
 EVIL_ORIGIN = {"Origin": "http://evil.example"}
+WS_URL = "ws://127.0.0.1/ws"
+FIXTURE_AUTH = {"Authorization": "Bearer fixture-token"}
+
+SETTINGS_KEYS = {
+    "auth_enabled",
+    "version",
+    "started_at",
+    "config_loaded_at",
+    "clients",
+    "config",
+    "config_raw",
+    "errors",
+    "runtime_error",
+    "schema",
+    "secrets",
+    "servers",
+    "tools",
+    "characters",
+    "timezones",
+}
 
 
 def current(client: TestClient) -> Runtime:
     return client.app.state.holder.current  # type: ignore[attr-defined]
+
+
+def config_data(**changes: object) -> dict[str, object]:
+    data = yaml.safe_load(VALID)
+    data.update(changes)
+    return data
+
+
+def wait_until(client: TestClient, check, timeout: float = 5) -> dict:
+    deadline = time.monotonic() + timeout
+    while True:
+        body = client.get("/api/settings").json()
+        if check(body):
+            return body
+        if time.monotonic() > deadline:
+            raise AssertionError(f"condition not met in time: {body['servers']}")
+        time.sleep(0.05)
 
 
 def test_get_settings_never_returns_secret_values(tmp_path):
@@ -22,173 +64,188 @@ def test_get_settings_never_returns_secret_values(tmp_path):
 def test_get_settings_shape(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
         body = client.get("/api/settings").json()
+        assert set(body) == SETTINGS_KEYS
         assert body["auth_enabled"] is False
-        assert body["error"] is None
-        assert "idle_timeout_minutes: 25" in body["config_text"]
+        assert isinstance(body["version"], str) and body["version"]
+        for key in ("started_at", "config_loaded_at"):
+            stamp = datetime.fromisoformat(body[key])
+            assert stamp.tzinfo is not None and stamp <= datetime.now(UTC)
+        assert body["clients"] == 0
+        assert body["config"]["session"] == {"idle_timeout_minutes": 25}
+        assert "idle_timeout_minutes: 25" in body["config_raw"]
+        assert body["errors"] == [] and body["runtime_error"] is None
+        assert "mcpServers" in body["schema"]["properties"]
         assert body["servers"] == []
         assert {t["server"] for t in body["tools"]} == {"built-in"}
+        assert body["characters"] == [{"id": "default", "name": "Nova"}]
+        assert "Europe/Berlin" in body["timezones"]
+        assert body["timezones"] == sorted(body["timezones"])
 
 
-def test_secrets_list_referenced_and_file_names(tmp_path, monkeypatch):
-    monkeypatch.setenv("FROM_ENV", "x")
-    text = 'llm:\n  base_url: http://llm.invalid/v1\n  model: m\n  api_key: "${FROM_ENV}"\n'
-    secrets = {"IN_FILE": "y"}
-    with app_client(tmp_path, FakeLLM([]), config_text=text, secrets=secrets) as client:
-        assert client.get("/api/settings").json()["secrets"] == [
-            {"name": "FROM_ENV", "source": "env"},
-            {"name": "IN_FILE", "source": "file"},
-        ]
-
-
-def test_save_invalid_config_returns_error_and_keeps_file(tmp_path):
+def test_characters_skip_broken_packs(tmp_path):
     client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    (paths.characters / "broken").mkdir()
+    (paths.characters / "broken" / "character.yaml").write_text("name: [\n")
+    (paths.characters / "notes.txt").write_text("not a pack")
     with client:
-        before = paths.config.read_text()
-        r = client.put("/api/settings/config", json={"text": "llm: {}\n"})
-        assert r.status_code == 400 and "llm" in r.json()["error"]
-        assert paths.config.read_text() == before
+        assert [c["id"] for c in client.get("/api/settings").json()["characters"]] == ["default"]
 
 
-def test_save_valid_config_reloads(tmp_path):
-    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
-    with client:
-        new = paths.config.read_text().replace(
-            "idle_timeout_minutes: 25", "idle_timeout_minutes: 5"
-        )
-        r = client.put("/api/settings/config", json={"text": new})
-        assert r.status_code == 200
-        assert r.json()["config_text"] == new
-        config = current(client).config
-        assert config is not None and config.session.idle_timeout_minutes == 5
-
-
-def test_save_keeps_comments(tmp_path):
-    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
-    with client:
-        new = "# my comment\n" + paths.config.read_text()
-        assert client.put("/api/settings/config", json={"text": new}).status_code == 200
-        assert paths.config.read_text() == new
-
-
-def test_invalid_config_serves_settings_with_error(tmp_path):
-    with app_client(tmp_path, FakeLLM([]), config_text="llm: {}\n") as client:
+def test_invalid_but_parseable_config_still_returns_data(tmp_path):
+    text = "character: default\n"
+    with app_client(tmp_path, FakeLLM([]), config_text=text) as client:
         assert client.get("/settings").status_code == 200
         body = client.get("/api/settings").json()
-        assert "llm" in body["error"]
-        assert body["config_text"] == "llm: {}\n"
-        assert body["servers"] == []
-        assert body["tools"] == []
+        assert body["config"] == {"character": "default"}
+        assert body["errors"][0]["path"] == "llm"
+        assert "llm" in body["runtime_error"]
+        assert body["config_loaded_at"] is None
+        assert body["servers"] == [] and body["tools"] == []
 
 
-def test_save_fixes_error_runtime(tmp_path):
-    with app_client(tmp_path, FakeLLM([]), config_text="llm: {}\n") as client:
-        good = "llm:\n  base_url: http://llm.invalid/v1\n  model: m\n"
-        body = client.put("/api/settings/config", json={"text": good}).json()
-        assert body["error"] is None
-        assert current(client).config is not None
+def test_unparseable_yaml_returns_raw(tmp_path):
+    text = "llm: [\n"
+    with app_client(tmp_path, FakeLLM([]), config_text=text) as client:
+        body = client.get("/api/settings").json()
+        assert body["config"] is None
+        assert body["config_raw"] == text
+        [error] = body["errors"]
+        assert error["path"] == "" and "YAML" in error["message"]
 
 
-def test_missing_config_file_gives_empty_text(tmp_path):
+def test_missing_config_file_gives_empty_raw(tmp_path):
     client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
     paths.config.unlink()
     with client:
         body = client.get("/api/settings").json()
-        assert body["config_text"] == "" and "not found" in body["error"]
+        assert body["config"] is None and body["config_raw"] == ""
+        assert "not found" in body["errors"][0]["message"]
+        assert "not found" in body["runtime_error"]
 
 
-def test_password_required_when_set(tmp_path, monkeypatch):
-    with app_client(tmp_path, FakeLLM([])) as client:
-        monkeypatch.setenv("ADMIN_PASSWORD", "pw")
-        r = client.get("/api/settings")
-        assert r.status_code == 401
-        assert r.headers["www-authenticate"] == 'Basic realm="assist-companion settings"'
-        assert client.get("/api/settings", auth=("x", "wrong")).status_code == 401
-        assert client.get("/settings").status_code == 401
-        assert client.put("/api/settings/secrets/A", json={"value": "v"}).status_code == 401
-        assert client.get("/api/settings", auth=("x", "pw")).status_code == 200
-        assert client.get("/api/settings", auth=("x", "pw")).json()["auth_enabled"] is True
-        assert client.get("/settings", auth=("x", "pw")).status_code == 200
-
-
-def test_malformed_auth_header_is_401(tmp_path, monkeypatch):
-    with app_client(tmp_path, FakeLLM([])) as client:
-        monkeypatch.setenv("ADMIN_PASSWORD", "pw")
-        for header in ("Basic !!!", "Bearer pw", "Basic"):
-            r = client.get("/api/settings", headers={"Authorization": header})
-            assert r.status_code == 401
-
-
-def test_set_secret_is_write_only(tmp_path):
+def test_put_config_writes_yaml_and_reloads(tmp_path):
     client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
     with client:
-        r = client.put("/api/settings/secrets/NEW_KEY", json={"value": "v-secret"})
-        assert r.status_code == 204 and r.content == b""
-        body = client.get("/api/settings")
-        assert "v-secret" not in body.text
-        entry = next(s for s in body.json()["secrets"] if s["name"] == "NEW_KEY")
-        assert entry == {"name": "NEW_KEY", "source": "file"}
-        assert yaml.safe_load((paths.data / "secrets.yaml").read_text()) == {"NEW_KEY": "v-secret"}
-        assert client.put("/api/settings/secrets/bad-name", json={"value": "v"}).status_code == 400
-
-
-def test_set_secret_reloads_runtime(tmp_path):
-    with app_client(tmp_path, FakeLLM([])) as client:
         before = current(client)
-        client.put("/api/settings/secrets/NEW_KEY", json={"value": "v"})
-        assert current(client) is not before
-
-
-def test_delete_secret(tmp_path):
-    client, paths = app_client_with_paths(tmp_path, FakeLLM([]), secrets={"OLD": "x"})
-    with client:
-        assert client.delete("/api/settings/secrets/OLD").status_code == 204
-        assert client.get("/api/settings").json()["secrets"] == []
-        assert yaml.safe_load((paths.data / "secrets.yaml").read_text()) == {}
-        assert client.delete("/api/settings/secrets/bad-name").status_code == 400
-
-
-def test_malformed_secret_body_does_not_echo_value(tmp_path):
-    with app_client(tmp_path, FakeLLM([])) as client:
-        r = client.put("/api/settings/secrets/NEW_KEY", json={"value": ["leaked-value"]})
-        assert r.status_code == 422 and "leaked-value" not in r.text
-
-
-def test_cross_origin_writes_are_rejected(tmp_path):
-    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
-    with client:
-        before = paths.config.read_text()
-        new = before.replace("idle_timeout_minutes: 25", "idle_timeout_minutes: 5")
-        r = client.put("/api/settings/config", json={"text": new}, headers=EVIL_ORIGIN)
-        assert r.status_code == 403
-        assert paths.config.read_text() == before
-        r = client.put("/api/settings/secrets/A", json={"value": "v"}, headers=EVIL_ORIGIN)
-        assert r.status_code == 403
-        assert client.delete("/api/settings/secrets/A", headers=EVIL_ORIGIN).status_code == 403
-        assert not (paths.data / "secrets.yaml").exists()
-
-
-def test_same_origin_writes_work(tmp_path):
-    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
-    with client:
-        new = paths.config.read_text().replace(
-            "idle_timeout_minutes: 25", "idle_timeout_minutes: 5"
-        )
-        r = client.put("/api/settings/config", json={"text": new}, headers=SAME_ORIGIN)
+        data = config_data(session={"idle_timeout_minutes": 5})
+        r = client.put("/api/settings/config", json={"config": data})
         assert r.status_code == 200
-        r = client.put("/api/settings/secrets/A", json={"value": "v"}, headers=SAME_ORIGIN)
-        assert r.status_code == 204
+        assert yaml.safe_load(paths.config.read_text()) == data
+        assert current(client) is not before
+        config = current(client).config
+        assert config is not None and config.session.idle_timeout_minutes == 5
+        body = r.json()
+        assert set(body) == SETTINGS_KEYS
+        assert body["config"] == data and body["errors"] == []
 
 
-def test_settings_page_shows_warning_text(tmp_path):
+def test_put_invalid_config_returns_field_errors_and_keeps_file(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        before_text = paths.config.read_text()
+        before = current(client)
+        data = config_data(session={"idle_timeout_minutes": 0})
+        r = client.put("/api/settings/config", json={"config": data})
+        assert r.status_code == 400
+        [error] = r.json()["errors"]
+        assert error["path"] == "session.idle_timeout_minutes"
+        assert paths.config.read_text() == before_text
+        assert current(client) is before
+        r = client.put("/api/settings/config", json={"config": ["not", "a", "mapping"]})
+        assert r.status_code == 400 and r.json()["errors"][0]["path"] == ""
+
+
+def test_put_config_saves_despite_unknown_character(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        r = client.put("/api/settings/config", json={"config": config_data(character="nobody")})
+        assert r.status_code == 200
+        assert yaml.safe_load(paths.config.read_text())["character"] == "nobody"
+        body = r.json()
+        assert body["errors"] == [] and "nobody" in body["runtime_error"]
+
+
+def test_put_config_fixes_error_runtime(tmp_path):
+    with app_client(tmp_path, FakeLLM([]), config_text="llm: {}\n") as client:
+        body = client.put("/api/settings/config", json={"config": config_data()}).json()
+        assert body["runtime_error"] is None
+        assert current(client).config is not None
+
+
+def test_validate_does_not_write(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        before_text = paths.config.read_text()
+        before = current(client)
+        data = config_data(character="nobody", session={"idle_timeout_minutes": 0})
+        r = client.post("/api/settings/validate", json={"config": data, "probe": False})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["servers"] == []
+        assert [e["path"] for e in body["errors"]] == ["session.idle_timeout_minutes"]
+        r = client.post("/api/settings/validate", json={"config": config_data(character="nobody")})
+        assert [e["path"] for e in r.json()["errors"]] == ["character"]
+        assert paths.config.read_text() == before_text
+        assert current(client) is before
+
+
+def test_validate_accepts_yaml_text(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
-        page = client.get("/settings").text
-        assert "Set ADMIN_PASSWORD to protect this page." in page
+        r = client.post("/api/settings/validate", json={"text": VALID, "probe": True})
+        assert r.json() == {"errors": [], "servers": []}
+        r = client.post("/api/settings/validate", json={"text": "llm: [\n"})
+        [error] = r.json()["errors"]
+        assert error["path"] == "" and "YAML" in error["message"]
+        r = client.post("/api/settings/validate", json={"probe": True})
+        assert r.status_code == 422
 
 
-def test_empty_tools_table_label_covers_deferred_tools(tmp_path):
+def test_validate_probes_servers(tmp_path, http_mcp_url):
     with app_client(tmp_path, FakeLLM([])) as client:
-        page = client.get("/settings").text
-        assert '"No MCP tools"' in page and "No tools loaded" not in page
+        server = {"type": "http", "url": http_mcp_url, "headers": FIXTURE_AUTH}
+        data = config_data(mcpServers={"fix": server})
+        body = client.post("/api/settings/validate", json={"config": data, "probe": True}).json()
+        assert body["errors"] == []
+        [result] = body["servers"]
+        assert result["id"] == "fix" and result["state"] == "ok"
+        assert [t["name"] for t in result["tools"]] == ["echo"]
+
+
+def test_stopped_servers_listed_on_runtime_error(tmp_path):
+    text = (
+        'llm:\n  base_url: http://llm.invalid/v1\n  model: m\n  api_key: "${LLM_KEY}"\n'
+        "mcpServers:\n  ha:\n    type: http\n    url: http://ha.invalid/mcp\n"
+    )
+    holder = RuntimeHolder(write_paths(tmp_path, config_text=text))
+    with TestClient(create_app(holder), base_url="http://127.0.0.1") as client:
+        body = client.get("/api/settings").json()
+        assert "LLM_KEY" in body["runtime_error"]
+        assert body["errors"] == []
+        [server] = body["servers"]
+        assert server["name"] == "ha" and server["state"] == "stopped"
+        assert server["type"] == "http" and server["tools"] == []
+        assert server["login"] is None and server["token_expires_at"] is None
+        assert body["tools"] == []
+
+
+def test_secrets_used_by_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("FROM_ENV", "x")
+    text = (
+        'llm:\n  base_url: http://llm.invalid/v1\n  model: m\n  api_key: "${FROM_ENV}"\n'
+        "mcpServers:\n  ha:\n    type: http\n    url: http://ha.invalid/mcp\n"
+        '    headers:\n      Authorization: "Bearer ${HA_TOKEN}"\n'
+    )
+    secrets = {"IN_FILE": "y"}
+    with app_client(tmp_path, FakeLLM([]), config_text=text, secrets=secrets) as client:
+        assert client.get("/api/settings").json()["secrets"] == [
+            {"name": "FROM_ENV", "source": "env", "used_by": ["llm.api_key"]},
+            {
+                "name": "HA_TOKEN",
+                "source": "none",
+                "used_by": ["mcpServers.ha.headers.Authorization"],
+            },
+            {"name": "IN_FILE", "source": "file", "used_by": []},
+        ]
 
 
 def test_servers_and_tools_are_listed(tmp_path, http_mcp_url):
@@ -209,9 +266,282 @@ def test_servers_and_tools_are_listed(tmp_path, http_mcp_url):
         assert server["auth"] == "header" and server["type"] == "http"
         assert [t["name"] for t in server["tools"]] == ["echo"]
         assert server["skipped"] == [] and server["warnings"] == []
+        assert server["login"] is None and server["token_expires_at"] is None
+        assert datetime.fromisoformat(server["connected_since"]).tzinfo is not None
         mcp_tools = [t for t in body["tools"] if t["server"] != "built-in"]
         assert [(t["name"], t["state"], t["uses"]) for t in mcp_tools] == [("fix__echo", "all", 0)]
-        assert body["secrets"] == [{"name": "FIX_TOKEN", "source": "file"}]
+        assert body["secrets"] == [
+            {
+                "name": "FIX_TOKEN",
+                "source": "file",
+                "used_by": ["mcpServers.fix.headers.Authorization"],
+            }
+        ]
+
+
+def test_mcp_test_probes_one_server(tmp_path, http_mcp_url):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        before = paths.config.read_text()
+        server = {"type": "http", "url": http_mcp_url, "headers": FIXTURE_AUTH}
+        r = client.post("/api/settings/mcp/test", json={"id": "fix", "server": server})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["id"] == "fix" and body["state"] == "ok" and body["error"] is None
+        assert isinstance(body["connect_ms"], int)
+        assert [t["exposed_name"] for t in body["tools"]] == ["fix__echo"]
+        assert paths.config.read_text() == before
+
+
+def test_mcp_test_rejects_invalid_server(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        r = client.post("/api/settings/mcp/test", json={"id": "fix", "server": {"type": "http"}})
+        assert r.status_code == 400
+        assert [e["path"] for e in r.json()["errors"]] == ["mcpServers.fix.url"]
+        server = {"type": "http", "url": "http://x.invalid/mcp"}
+        r = client.post("/api/settings/mcp/test", json={"id": "a__b", "server": server})
+        assert r.status_code == 400
+        assert [e["path"] for e in r.json()["errors"]] == ["mcpServers"]
+
+
+def test_reconnect(tmp_path, http_mcp_url):
+    text = f"{VALID}mcpServers:\n  fix:\n    type: http\n    url: {http_mcp_url}\n"
+    with app_client(tmp_path, FakeLLM([]), config_text=text) as client:
+        r = client.post("/api/settings/mcp/fix/reconnect")
+        assert r.status_code == 204 and r.content == b""
+        assert client.post("/api/settings/mcp/nope/reconnect").status_code == 404
+
+
+def oauth_text(url: str) -> str:
+    return f"{VALID}mcpServers:\n  o:\n    type: http\n    url: {url}\n"
+
+
+def follow(authorization_url: str) -> str:
+    response = httpx2.get(authorization_url)
+    assert response.status_code in (302, 307), response.text
+    return response.headers["location"]
+
+
+def test_oauth_routes_round_trip(tmp_path, oauth_mcp: OAuthMcp):
+    with app_client(tmp_path, FakeLLM([]), config_text=oauth_text(oauth_mcp.url)) as client:
+        [server] = client.get("/api/settings").json()["servers"]
+        assert server["state"] == "needs_login" and server["login"] is None
+        r = client.post("/api/settings/mcp/o/oauth/start")
+        assert r.status_code == 200
+        start = r.json()
+        assert set(start) == {"authorization_url", "expires_at"}
+        assert datetime.fromisoformat(start["expires_at"]) > datetime.now(UTC)
+        [server] = client.get("/api/settings").json()["servers"]
+        assert server["login"] == start
+        location = follow(start["authorization_url"])
+        r = client.post("/api/settings/mcp/o/oauth/finish", json={"url": location})
+        assert r.status_code == 200
+        expires = r.json()["token_expires_at"]
+        assert datetime.fromisoformat(expires) > datetime.now(UTC)
+        body = wait_until(client, lambda b: b["servers"][0]["state"] == "connected")
+        [server] = body["servers"]
+        assert server["login"] is None and server["token_expires_at"] == expires
+        assert server["auth"] == "oauth"
+        r = client.delete("/api/settings/mcp/o/oauth")
+        assert r.status_code == 204
+        assert not (tmp_path / "data" / "oauth" / "o.json").exists()
+        body = wait_until(client, lambda b: b["servers"][0]["state"] == "needs_login")
+        assert body["servers"][0]["token_expires_at"] is None
+
+
+def test_finish_bad_url_is_400_not_500(tmp_path, oauth_mcp: OAuthMcp):
+    with app_client(tmp_path, FakeLLM([]), config_text=oauth_text(oauth_mcp.url)) as client:
+        pasted = "not a url at all"
+        r = client.post("/api/settings/mcp/o/oauth/finish", json={"url": pasted})
+        assert r.status_code == 400 and r.json() == {"error": "No login in progress. Start again."}
+        start = client.post("/api/settings/mcp/o/oauth/start").json()
+        r = client.post("/api/settings/mcp/o/oauth/finish", json={"url": pasted})
+        assert r.status_code == 400 and "code" in r.json()["error"]
+        pasted = "http://localhost:8765/oauth/callback?state=leaky-value"
+        r = client.post("/api/settings/mcp/o/oauth/finish", json={"url": pasted})
+        assert r.status_code == 400 and "leaky-value" not in r.text
+        [server] = client.get("/api/settings").json()["servers"]
+        assert server["login"] == start
+
+
+def test_oauth_cancel_pending(tmp_path, oauth_mcp: OAuthMcp):
+    with app_client(tmp_path, FakeLLM([]), config_text=oauth_text(oauth_mcp.url)) as client:
+        client.post("/api/settings/mcp/o/oauth/start")
+        r = client.delete("/api/settings/mcp/o/oauth/pending")
+        assert r.status_code == 204
+        [server] = client.get("/api/settings").json()["servers"]
+        assert server["login"] is None
+
+
+def test_disconnect_cancels_pending_login(tmp_path, oauth_mcp: OAuthMcp):
+    with app_client(tmp_path, FakeLLM([]), config_text=oauth_text(oauth_mcp.url)) as client:
+        client.post("/api/settings/mcp/o/oauth/start")
+        assert client.delete("/api/settings/mcp/o/oauth").status_code == 204
+        [server] = client.get("/api/settings").json()["servers"]
+        assert server["login"] is None
+        assert client.delete("/api/settings/mcp/nope/oauth").status_code == 404
+
+
+def test_oauth_start_refuses_non_oauth_servers(tmp_path):
+    text = (
+        f"{VALID}mcpServers:\n"
+        "  local:\n    type: stdio\n    command: /bin/false\n"
+        "  hdr:\n    type: http\n    url: http://hdr.invalid/mcp\n"
+        "    headers:\n      authorization: Bearer x\n"
+    )
+    with app_client(tmp_path, FakeLLM([]), config_text=text) as client:
+        for server_id in ("local", "hdr", "nope"):
+            r = client.post(f"/api/settings/mcp/{server_id}/oauth/start")
+            assert r.status_code == 400
+            assert r.json() == {"error": "This server does not use OAuth sign-in."}
+
+
+def test_oauth_routes_when_runtime_not_running(tmp_path):
+    with app_client(tmp_path, FakeLLM([]), config_text="llm: {}\n") as client:
+        not_running = {"error": "The backend is not running. Fix the config first."}
+        r = client.post("/api/settings/mcp/o/oauth/start")
+        assert r.status_code == 409 and r.json() == not_running
+        r = client.post("/api/settings/mcp/o/oauth/finish", json={"url": "http://x/?code=1"})
+        assert r.status_code == 409 and r.json() == not_running
+        assert client.delete("/api/settings/mcp/o/oauth/pending").status_code == 204
+
+
+def test_clients_counts_open_sockets(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        with client.websocket_connect(WS_URL) as ws:
+            ws.receive_json()
+            assert client.get("/api/settings").json()["clients"] == 1
+        wait_until(client, lambda b: b["clients"] == 0)
+
+
+def test_password_required_when_set(tmp_path, monkeypatch):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        monkeypatch.setenv("ADMIN_PASSWORD", "pw")
+        r = client.get("/api/settings")
+        assert r.status_code == 401
+        assert r.headers["www-authenticate"] == 'Basic realm="assist-companion settings"'
+        assert client.get("/api/settings", auth=("x", "wrong")).status_code == 401
+        assert client.get("/settings").status_code == 401
+        assert client.put("/api/settings/secrets/A", json={"value": "v"}).status_code == 401
+        assert client.put("/api/settings/config", json={"config": {}}).status_code == 401
+        assert client.put("/api/settings/config/raw", json={"text": VALID}).status_code == 401
+        assert client.post("/api/settings/validate", json={"config": {}}).status_code == 401
+        assert client.post("/api/settings/mcp/o/reconnect").status_code == 401
+        assert client.post("/api/settings/mcp/o/oauth/start").status_code == 401
+        assert client.delete("/api/settings/mcp/o/oauth").status_code == 401
+        assert client.get("/api/settings", auth=("x", "pw")).status_code == 200
+        assert client.get("/api/settings", auth=("x", "pw")).json()["auth_enabled"] is True
+        assert client.get("/settings", auth=("x", "pw")).status_code == 200
+
+
+def test_malformed_auth_header_is_401(tmp_path, monkeypatch):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        monkeypatch.setenv("ADMIN_PASSWORD", "pw")
+        for header in ("Basic !!!", "Bearer pw", "Basic"):
+            r = client.get("/api/settings", headers={"Authorization": header})
+            assert r.status_code == 401
+
+
+def test_raw_save_invalid_config_returns_error_and_keeps_file(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        before = paths.config.read_text()
+        r = client.put("/api/settings/config/raw", json={"text": "llm: {}\n"})
+        assert r.status_code == 400 and "llm" in r.json()["error"]
+        assert paths.config.read_text() == before
+
+
+def test_raw_save_keeps_comments_and_reloads(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        new = "# my comment\n" + paths.config.read_text().replace(
+            "idle_timeout_minutes: 25", "idle_timeout_minutes: 5"
+        )
+        r = client.put("/api/settings/config/raw", json={"text": new})
+        assert r.status_code == 200
+        assert r.json()["config_raw"] == new
+        assert paths.config.read_text() == new
+        config = current(client).config
+        assert config is not None and config.session.idle_timeout_minutes == 5
+
+
+def test_set_secret_is_write_only(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        r = client.put("/api/settings/secrets/NEW_KEY", json={"value": "v-secret"})
+        assert r.status_code == 204 and r.content == b""
+        body = client.get("/api/settings")
+        assert "v-secret" not in body.text
+        entry = next(s for s in body.json()["secrets"] if s["name"] == "NEW_KEY")
+        assert entry == {"name": "NEW_KEY", "source": "file", "used_by": []}
+        assert yaml.safe_load((paths.data / "secrets.yaml").read_text()) == {"NEW_KEY": "v-secret"}
+        assert client.put("/api/settings/secrets/bad-name", json={"value": "v"}).status_code == 400
+
+
+def test_set_secret_reloads_runtime(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        before = current(client)
+        client.put("/api/settings/secrets/NEW_KEY", json={"value": "v"})
+        assert current(client) is not before
+
+
+def test_delete_secret(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]), secrets={"OLD": "x"})
+    with client:
+        assert client.delete("/api/settings/secrets/OLD").status_code == 204
+        assert client.get("/api/settings").json()["secrets"] == []
+        assert yaml.safe_load((paths.data / "secrets.yaml").read_text()) == {}
+        assert client.delete("/api/settings/secrets/bad-name").status_code == 400
+
+
+def test_malformed_bodies_do_not_echo_values(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        r = client.put("/api/settings/secrets/NEW_KEY", json={"value": ["leaked-value"]})
+        assert r.status_code == 422 and "leaked-value" not in r.text
+        r = client.post("/api/settings/mcp/o/oauth/finish", json={"url": ["leaked-value"]})
+        assert r.status_code == 422 and "leaked-value" not in r.text
+
+
+def test_cross_origin_writes_are_rejected(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        before = paths.config.read_text()
+        data = config_data(session={"idle_timeout_minutes": 5})
+        r = client.put("/api/settings/config", json={"config": data}, headers=EVIL_ORIGIN)
+        assert r.status_code == 403
+        r = client.put("/api/settings/config/raw", json={"text": VALID}, headers=EVIL_ORIGIN)
+        assert r.status_code == 403
+        assert paths.config.read_text() == before
+        r = client.put("/api/settings/secrets/A", json={"value": "v"}, headers=EVIL_ORIGIN)
+        assert r.status_code == 403
+        assert client.delete("/api/settings/secrets/A", headers=EVIL_ORIGIN).status_code == 403
+        assert not (paths.data / "secrets.yaml").exists()
+        for path in ("mcp/o/reconnect", "mcp/o/oauth/start", "validate"):
+            r = client.post(f"/api/settings/{path}", json={}, headers=EVIL_ORIGIN)
+            assert r.status_code == 403
+        assert client.delete("/api/settings/mcp/o/oauth", headers=EVIL_ORIGIN).status_code == 403
+
+
+def test_same_origin_writes_work(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        data = config_data(session={"idle_timeout_minutes": 5})
+        r = client.put("/api/settings/config", json={"config": data}, headers=SAME_ORIGIN)
+        assert r.status_code == 200
+        r = client.put("/api/settings/secrets/A", json={"value": "v"}, headers=SAME_ORIGIN)
+        assert r.status_code == 204
+
+
+def test_settings_page_shows_warning_text(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        assert "Set ADMIN_PASSWORD to protect this page." in page
+
+
+def test_settings_page_uses_new_routes(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        assert "/api/settings/config/raw" in page and "/api/settings/validate" in page
+        assert "config_raw" in page and "config_text" not in page
 
 
 def test_unreadable_secrets_file_keeps_settings_usable(tmp_path):
@@ -221,7 +551,13 @@ def test_unreadable_secrets_file_keeps_settings_usable(tmp_path):
         r = client.get("/api/settings")
         assert r.status_code == 200
         body = r.json()
-        assert body["secrets"] == [] and body["error"] is not None
+        assert body["secrets"] == [] and body["runtime_error"] is not None
         r = client.put("/api/settings/secrets/NEW_KEY", json={"value": "v-secret"})
         assert r.status_code == 400 and "v-secret" not in r.text
         assert client.delete("/api/settings/secrets/NEW_KEY").status_code == 400
+
+
+def test_empty_tools_table_label_covers_deferred_tools(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        assert '"No MCP tools"' in page and "No tools loaded" not in page

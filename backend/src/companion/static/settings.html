@@ -18,7 +18,7 @@
   .warning { background: #fff3cd; border: 1px solid #e0c060; border-radius: 6px; padding: 10px; margin-bottom: 12px; }
   .note { font-size: 0.8rem; color: #666; margin: 0 0 12px; }
   .error { color: #a01010; white-space: pre-wrap; }
-  .ok { color: #1a6b1a; }
+  .ok { color: #1a6b1a; white-space: pre-wrap; }
   .muted { color: #888; }
   .hidden { display: none; }
 </style>
@@ -41,7 +41,8 @@
   <section>
     <h2>Config (config.yaml)</h2>
     <textarea id="config" spellcheck="false"></textarea>
-    <p><button id="save">Save</button> <span id="save-result"></span></p>
+    <p><button id="save">Save</button> <button id="validate">Validate</button> <span id="save-result"></span></p>
+    <div id="validate-result"></div>
   </section>
 
   <section>
@@ -175,12 +176,12 @@
     document.getElementById("warning").classList.toggle("hidden", state.auth_enabled);
     document.getElementById("auth-note").classList.toggle("hidden", !state.auth_enabled);
     const status = document.getElementById("runtime-status");
-    if (state.error) {
-      showMessage(status, "Not running: " + state.error, false);
+    if (state.runtime_error) {
+      showMessage(status, "Not running: " + state.runtime_error, false);
     } else {
       showMessage(status, "Running", true);
     }
-    if (!keepText) configBox.value = state.config_text;
+    if (!keepText) configBox.value = state.config_raw;
     renderSecrets(state.secrets);
     renderServers(state.servers, state.tools);
     renderTools(state.tools);
@@ -204,7 +205,7 @@
   async function saveConfig() {
     showMessage(saveResult, "Saving...", true);
     try {
-      const response = await fetch("/api/settings/config", {
+      const response = await fetch("/api/settings/config/raw", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: configBox.value }),
@@ -217,6 +218,38 @@
       showMessage(saveResult, "Saved and reloaded", true);
     } catch (err) {
       showMessage(saveResult, "Save failed: " + err, false);
+    }
+  }
+
+  function errorLine(error) {
+    return error.path ? error.path + ": " + error.message : error.message;
+  }
+
+  async function validateConfig() {
+    const target = document.getElementById("validate-result");
+    showMessage(target, "Validating and test-connecting servers...", true);
+    try {
+      const response = await fetch("/api/settings/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: configBox.value, probe: true }),
+      });
+      if (!response.ok) {
+        showMessage(target, await errorText(response), false);
+        return;
+      }
+      const result = await response.json();
+      const lines = result.errors.map(errorLine);
+      for (const server of result.servers) {
+        let line = "Server " + server.id + ": " + server.state;
+        if (server.error) line += " (" + server.error + ")";
+        if (server.state === "ok") line += ", " + server.tools.length + " tools";
+        lines.push(line);
+      }
+      if (lines.length === 0) lines.push("No problems found");
+      showMessage(target, lines.join("\n"), result.errors.length === 0);
+    } catch (err) {
+      showMessage(target, "Validate failed: " + err, false);
     }
   }
 
@@ -261,6 +294,7 @@
   }
 
   document.getElementById("save").addEventListener("click", saveConfig);
+  document.getElementById("validate").addEventListener("click", validateConfig);
   document.getElementById("add-secret").addEventListener("click", () => {
     const nameInput = document.getElementById("new-name");
     setSecret(nameInput.value.trim(), document.getElementById("new-value")).then(() => {

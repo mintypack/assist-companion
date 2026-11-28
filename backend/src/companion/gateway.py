@@ -251,6 +251,8 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
 
     app = FastAPI(lifespan=lifespan)
     app.state.holder = holder
+    clients: set[Connection] = set()
+    app.state.clients = clients
     app.add_middleware(CrossOriginWriteMiddleware)
     app.add_middleware(HostCheckMiddleware, holder=holder)
     app.add_exception_handler(RequestValidationError, validation_error)
@@ -277,9 +279,11 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
         connection.attach(holder.current)
         reader = asyncio.create_task(read_messages(websocket, connection), name="ws-reader")
         broken = asyncio.create_task(connection.broken.wait(), name="ws-broken")
+        clients.add(connection)
         try:
             await asyncio.wait([reader, broken], return_when=asyncio.FIRST_COMPLETED)
         finally:
+            clients.discard(connection)
             remove_hook()
             connection.detach()
             connection.cancel_pending()

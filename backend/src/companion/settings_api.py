@@ -1,25 +1,72 @@
 import base64
 import binascii
 import dataclasses
+import functools
 import os
 import secrets
+from datetime import datetime
+from importlib.metadata import version
 from importlib.resources import files
+from pathlib import Path
 from typing import Any
+from zoneinfo import available_timezones
 
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from companion.config import ConfigError, write_config_text
-from companion.runtime import RuntimeHolder
+from companion.character import load_character
+from companion.config import (
+    Config,
+    ConfigError,
+    FieldError,
+    McpServerConfig,
+    config_schema,
+    validate_config_data,
+    validate_server_data,
+    write_config_data,
+    write_config_text,
+)
+from companion.mcp_manager import ServerStatus, auth_kind
+from companion.oauth import FileTokenStorage, OAuthLoginError, TokenFileError, has_auth_header
+from companion.runtime import Runtime, RuntimeHolder
 from companion.secret_store import SecretStore
+from companion.validation import probe_server, validate
 
 AUTH_CHALLENGE = {"WWW-Authenticate": 'Basic realm="assist-companion settings"'}
+NOT_RUNNING = "The backend is not running. Fix the config first."
+NOT_OAUTH = "This server does not use OAuth sign-in."
+
+
+class RawConfigBody(BaseModel):
+    text: str
 
 
 class ConfigBody(BaseModel):
-    text: str
+    config: Any
+
+
+class ValidateBody(BaseModel):
+    """Either `config` (the parsed document) or `text` (YAML, parsed here) must be given.
+
+    `text` exists for the stopgap settings page, which has no YAML parser.
+    """
+
+    config: Any = None
+    text: str | None = None
+    probe: bool = False
+
+
+class ServerTestBody(BaseModel):
+    id: str
+    server: Any
+
+
+class FinishBody(BaseModel):
+    url: str
 
 
 class SecretBody(BaseModel):
@@ -55,31 +102,166 @@ def require_admin(request: Request) -> None:
         raise HTTPException(401, "Authentication required", headers=AUTH_CHALLENGE)
 
 
-def secret_entries(store: SecretStore, config_text: str) -> list[dict[str, str]]:
+def error(message: str, status_code: int) -> JSONResponse:
+    return JSONResponse({"error": message}, status_code=status_code)
+
+
+def field_errors(errors: list[FieldError]) -> list[dict[str, str]]:
+    return [dataclasses.asdict(e) for e in errors]
+
+
+@dataclasses.dataclass
+class ConfigFile:
+    """The config file on disk: raw text, parsed YAML data, and its schema errors."""
+
+    raw: str
+    data: dict[str, Any] | None
+    config: Config | None
+    errors: list[FieldError]
+
+
+def read_config_file(path: Path) -> ConfigFile:
     try:
-        names = set(store.referenced(config_text)) | set(store.file_names())
-        return [{"name": name, "source": store.source(name)} for name in sorted(names)]
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ConfigFile("", None, None, [FieldError("", f"Config file not found: {path}")])
+    except (OSError, UnicodeDecodeError):
+        return ConfigFile("", None, None, [FieldError("", f"Cannot read config file {path}")])
+    try:
+        data = yaml.safe_load(raw)
+    except yaml.YAMLError as exc:
+        return ConfigFile(raw, None, None, [FieldError("", f"Invalid YAML: {exc}")])
+    config, errors = validate_config_data(data)
+    return ConfigFile(raw, data if isinstance(data, dict) else None, config, errors)
+
+
+def secret_fields(data: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """List (dotted path, value) for every config field that may reference a secret."""
+    if data is None:
+        return []
+    fields: list[tuple[str, str]] = []
+    llm = data.get("llm")
+    if isinstance(llm, dict) and isinstance(llm.get("api_key"), str):
+        fields.append(("llm.api_key", llm["api_key"]))
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        return fields
+    for server_id, server in servers.items():
+        if not isinstance(server, dict):
+            continue
+        base = f"mcpServers.{server_id}"
+        for key in ("env", "headers"):
+            values = server.get(key)
+            if isinstance(values, dict):
+                fields += [
+                    (f"{base}.{key}.{name}", value)
+                    for name, value in values.items()
+                    if isinstance(value, str)
+                ]
+        oauth = server.get("oauth")
+        if isinstance(oauth, dict) and isinstance(oauth.get("clientSecret"), str):
+            fields.append((f"{base}.oauth.clientSecret", oauth["clientSecret"]))
+    return fields
+
+
+def secret_entries(store: SecretStore, config_file: ConfigFile) -> list[dict[str, Any]]:
+    used_by: dict[str, list[str]] = {}
+    for path, value in secret_fields(config_file.data):
+        for name in store.referenced(value):
+            used_by.setdefault(name, []).append(path)
+    try:
+        names = set(store.referenced(config_file.raw)) | set(store.file_names())
+        return [
+            {"name": name, "source": store.source(name), "used_by": used_by.get(name, [])}
+            for name in sorted(names)
+        ]
     except (ValueError, OSError):
         # A broken or unreadable secrets file is already reported as the runtime error
         return []
 
 
-def settings_state(holder: RuntimeHolder) -> dict[str, Any]:
-    runtime = holder.current
+def token_expires_at(oauth_dir: Path, server_id: str) -> datetime | None:
     try:
-        config_text = holder.paths.config.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        config_text = ""
-    servers = [dataclasses.asdict(s) for s in runtime.mcp.status()] if runtime.mcp else []
-    tools = runtime.sessions.tool_states() if runtime.sessions else []
-    return {
+        return FileTokenStorage(oauth_dir / f"{server_id}.json").expires_at()
+    except TokenFileError:
+        return None
+
+
+def server_entries(
+    runtime: Runtime, config: Config | None, oauth_dir: Path
+) -> list[dict[str, Any]]:
+    if runtime.mcp is not None:
+        statuses = runtime.mcp.status()
+    elif config is not None:
+        # The runtime failed to start, so every configured server is listed as stopped
+        statuses = [
+            ServerStatus(
+                name=server_id,
+                type=server.type,
+                state="stopped",
+                error=None,
+                auth=auth_kind(server_id, server, oauth_dir),
+            )
+            for server_id, server in config.mcp_servers.items()
+        ]
+    else:
+        statuses = []
+    entries = []
+    for status in statuses:
+        pending = runtime.logins.pending(status.name) if runtime.logins is not None else None
+        entry = dataclasses.asdict(status)
+        entry["login"] = (
+            {"authorization_url": pending.authorization_url, "expires_at": pending.expires_at}
+            if pending is not None
+            else None
+        )
+        entry["token_expires_at"] = token_expires_at(oauth_dir, status.name)
+        entries.append(entry)
+    return entries
+
+
+def character_entries(characters_dir: Path) -> list[dict[str, str]]:
+    try:
+        candidates = sorted(p.name for p in characters_dir.iterdir() if p.is_dir())
+    except OSError:
+        return []
+    entries = []
+    for character_id in candidates:
+        try:
+            character = load_character(characters_dir, character_id)
+        except (ConfigError, OSError, ValueError):
+            continue
+        entries.append({"id": character.id, "name": character.name})
+    return entries
+
+
+@functools.cache
+def timezones() -> list[str]:
+    return sorted(available_timezones())
+
+
+def settings_state(holder: RuntimeHolder, clients: int) -> dict[str, Any]:
+    runtime = holder.current
+    config_file = read_config_file(holder.paths.config)
+    oauth_dir = holder.paths.data / "oauth"
+    state = {
         "auth_enabled": admin_password() is not None,
-        "config_text": config_text,
-        "error": runtime.error,
-        "secrets": secret_entries(runtime.secrets, config_text),
-        "servers": servers,
-        "tools": tools,
+        "version": version("companion"),
+        "started_at": holder.started_at,
+        "config_loaded_at": runtime.config_loaded_at,
+        "clients": clients,
+        "config": config_file.data,
+        "config_raw": config_file.raw,
+        "errors": field_errors(config_file.errors),
+        "runtime_error": runtime.error,
+        "schema": config_schema(),
+        "secrets": secret_entries(runtime.secrets, config_file),
+        "servers": server_entries(runtime, config_file.config, oauth_dir),
+        "tools": runtime.sessions.tool_states() if runtime.sessions else [],
+        "characters": character_entries(holder.paths.characters),
+        "timezones": timezones(),
     }
+    return jsonable_encoder(state)
 
 
 async def validation_error(request: Request, exc: Exception) -> JSONResponse:
@@ -89,33 +271,139 @@ async def validation_error(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=422)
 
 
+def client_count(request: Request) -> int:
+    return len(request.app.state.clients)
+
+
 def settings_router(holder: RuntimeHolder) -> APIRouter:
     page = files("companion").joinpath("static", "settings.html").read_text(encoding="utf-8")
     router = APIRouter(dependencies=[Depends(require_admin)])
+
+    def running_server(server_id: str) -> McpServerConfig | None:
+        config = holder.current.config
+        if config is None:
+            return None
+        return config.mcp_servers.get(server_id)
 
     @router.get("/settings", response_class=HTMLResponse)
     async def settings_html() -> str:
         return page
 
     @router.get("/api/settings")
-    async def get_settings() -> dict[str, Any]:
-        return settings_state(holder)
+    async def get_settings(request: Request) -> dict[str, Any]:
+        return settings_state(holder, client_count(request))
+
+    @router.post("/api/settings/validate", response_model=None)
+    async def validate_config(body: ValidateBody) -> dict[str, Any] | JSONResponse:
+        data = body.config
+        if body.text is not None:
+            try:
+                data = yaml.safe_load(body.text)
+            except yaml.YAMLError as exc:
+                return {
+                    "errors": field_errors([FieldError("", f"Invalid YAML: {exc}")]),
+                    "servers": [],
+                }
+        elif "config" not in body.model_fields_set:
+            return JSONResponse(
+                {"detail": [{"loc": ["body"], "msg": "config or text is required"}]},
+                status_code=422,
+            )
+        paths = holder.paths
+        return await validate(
+            data, holder.current.secrets, paths.characters, paths.data / "oauth", body.probe
+        )
 
     @router.put("/api/settings/config", response_model=None)
-    async def put_config(body: ConfigBody) -> dict[str, Any] | JSONResponse:
+    async def put_config(request: Request, body: ConfigBody) -> dict[str, Any] | JSONResponse:
+        # Only schema errors block a save; secrets and the character show as the runtime error
+        try:
+            write_config_data(holder.paths.config, body.config)
+        except ConfigError as exc:
+            return JSONResponse({"errors": field_errors(exc.errors)}, status_code=400)
+        await holder.reload()
+        return settings_state(holder, client_count(request))
+
+    @router.put("/api/settings/config/raw", response_model=None)
+    async def put_config_raw(
+        request: Request, body: RawConfigBody
+    ) -> dict[str, Any] | JSONResponse:
         try:
             write_config_text(holder.paths.config, body.text)
         except ConfigError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return error(str(exc), 400)
         await holder.reload()
-        return settings_state(holder)
+        return settings_state(holder, client_count(request))
+
+    @router.post("/api/settings/mcp/test", response_model=None)
+    async def test_server(body: ServerTestBody) -> dict[str, Any] | JSONResponse:
+        server, errors = validate_server_data(body.id, body.server)
+        if server is None:
+            return JSONResponse({"errors": field_errors(errors)}, status_code=400)
+        result = await probe_server(
+            body.id, server, holder.current.secrets, holder.paths.data / "oauth"
+        )
+        return dataclasses.asdict(result)
+
+    @router.post("/api/settings/mcp/{server_id}/reconnect")
+    async def reconnect(server_id: str) -> Response:
+        mcp = holder.current.mcp
+        if mcp is None or server_id not in {s.name for s in mcp.status()}:
+            return error("Unknown server.", 404)
+        mcp.wake(server_id)
+        return Response(status_code=204)
+
+    @router.post("/api/settings/mcp/{server_id}/oauth/start", response_model=None)
+    async def oauth_start(server_id: str) -> dict[str, Any] | JSONResponse:
+        logins = holder.current.logins
+        if logins is None:
+            return error(NOT_RUNNING, 409)
+        server = running_server(server_id)
+        if server is None or server.type != "http" or has_auth_header(server):
+            return error(NOT_OAUTH, 400)
+        try:
+            pending = await logins.start(server_id, server)
+        except OAuthLoginError as exc:
+            return error(str(exc), 400)
+        return jsonable_encoder(
+            {"authorization_url": pending.authorization_url, "expires_at": pending.expires_at}
+        )
+
+    @router.post("/api/settings/mcp/{server_id}/oauth/finish", response_model=None)
+    async def oauth_finish(server_id: str, body: FinishBody) -> dict[str, Any] | JSONResponse:
+        logins = holder.current.logins
+        if logins is None:
+            return error(NOT_RUNNING, 409)
+        try:
+            expires_at = await logins.finish(server_id, body.url)
+        except OAuthLoginError as exc:
+            return error(str(exc), 400)
+        return jsonable_encoder({"token_expires_at": expires_at})
+
+    @router.delete("/api/settings/mcp/{server_id}/oauth/pending")
+    async def oauth_cancel(server_id: str) -> Response:
+        logins = holder.current.logins
+        if logins is not None:
+            logins.cancel(server_id)
+        return Response(status_code=204)
+
+    @router.delete("/api/settings/mcp/{server_id}/oauth")
+    async def oauth_disconnect(server_id: str) -> Response:
+        logins = holder.current.logins
+        if logins is None:
+            return error(NOT_RUNNING, 409)
+        if running_server(server_id) is None:
+            return error("Unknown server.", 404)
+        logins.cancel(server_id)
+        logins.disconnect(server_id)
+        return Response(status_code=204)
 
     @router.put("/api/settings/secrets/{name}")
     async def put_secret(name: str, body: SecretBody) -> Response:
         try:
             holder.current.secrets.set(name, body.value)
         except (ValueError, OSError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return error(str(exc), 400)
         await holder.reload()
         return Response(status_code=204)
 
@@ -124,7 +412,7 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
         try:
             holder.current.secrets.delete(name)
         except (ValueError, OSError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return error(str(exc), 400)
         await holder.reload()
         return Response(status_code=204)
 

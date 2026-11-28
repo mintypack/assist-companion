@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
+from datetime import UTC, datetime
 from typing import Any
 
 from companion.agent import (
@@ -155,9 +156,11 @@ class Runtime:
         sessions: SessionManager | None = None,
         turns: TurnRunner | None = None,
         logins: OAuthLogins | None = None,
+        config_loaded_at: datetime | None = None,
     ) -> None:
         self.error = error
         self.config = config
+        self.config_loaded_at = config_loaded_at
         self.secrets = secrets
         self.mcp = mcp
         self.sessions = sessions
@@ -171,8 +174,10 @@ class Runtime:
         secrets = SecretStore(paths.data / "secrets.yaml")
         config: Config | None = None
         mcp: McpManager | None = None
+        loaded_at: datetime | None = None
         try:
             config = load_config(paths.config)
+            loaded_at = datetime.now(UTC)
             # Parse the secrets file now so a broken file is reported at startup
             secrets.file_names()
             character = load_character(paths.characters, config.character)
@@ -198,7 +203,7 @@ class Runtime:
             if mcp is not None:
                 await mcp.aclose()
             # The parsed config stays available so its allowed_hosts still apply
-            return cls(secrets, error=_describe(exc), config=config)
+            return cls(secrets, error=_describe(exc), config=config, config_loaded_at=loaded_at)
         runtime = cls(
             secrets,
             config=config,
@@ -206,6 +211,7 @@ class Runtime:
             sessions=sessions,
             turns=TurnRunner(agent, sessions),
             logins=OAuthLogins(paths.data / "oauth", secrets, mcp.wake),
+            config_loaded_at=loaded_at,
         )
         runtime._idle_task = asyncio.create_task(sessions.run_idle_watch(), name="idle-watch")
         return runtime
@@ -235,6 +241,7 @@ class RuntimeHolder:
         self._current: Runtime | None = None
         self._hooks: list[Callable[[Runtime], None]] = []
         self._reload_lock = asyncio.Lock()
+        self.started_at = datetime.now(UTC)
 
     @property
     def paths(self) -> Paths:

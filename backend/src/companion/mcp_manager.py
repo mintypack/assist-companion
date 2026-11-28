@@ -78,7 +78,7 @@ class _Server:
     stopping: bool = False
 
 
-def _auth_kind(
+def auth_kind(
     name: str, config: McpServerConfig, oauth_dir: Path
 ) -> Literal["none", "header", "oauth"]:
     if has_auth_header(config):
@@ -153,7 +153,7 @@ class McpManager:
                     type=config.type,
                     state="connecting",
                     error=None,
-                    auth=_auth_kind(name, config, oauth_dir),
+                    auth=auth_kind(name, config, oauth_dir),
                 ),
             )
             for name, config in servers.items()
@@ -301,7 +301,7 @@ class McpManager:
         status.tools = infos
         status.skipped = skipped
         status.warnings = warnings
-        status.auth = _auth_kind(server.name, server.config, self._oauth_dir)
+        status.auth = auth_kind(server.name, server.config, self._oauth_dir)
         status.connected_since = datetime.now(UTC)
         status.connect_ms = round((time.monotonic() - attempt_start) * 1000)
         server.client = client
