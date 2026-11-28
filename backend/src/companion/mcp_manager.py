@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx2
@@ -15,11 +16,14 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import CONNECTION_CLOSED, INVALID_REQUEST, CallToolResult, TextContent, Tool
 
 from companion.config import McpServerConfig
+from companion.oauth import FileTokenStorage, LoginRequired, background_auth, has_auth_header
 from companion.secret_store import MissingSecretError, SecretStore
 
 logger = logging.getLogger(__name__)
 
 _EXPOSED_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+NEEDS_LOGIN_ERROR = "Sign-in required. Use Connect on the settings page."
 
 
 @dataclass(frozen=True)
@@ -68,15 +72,27 @@ class _Server:
     stopping: bool = False
 
 
-def _initial_status(name: str, config: McpServerConfig) -> ServerStatus:
-    has_auth_header = any(key.lower() == "authorization" for key in config.headers)
-    return ServerStatus(
-        name=name,
-        type=config.type,
-        state="connecting",
-        error=None,
-        auth="header" if has_auth_header else "none",
-    )
+class HeaderRejected(Exception):
+    """The server answered 401 to a request carrying the configured Authorization header."""
+
+    def __init__(self) -> None:
+        super().__init__("Server rejected the Authorization header (HTTP 401); check the token.")
+
+
+def _auth_kind(
+    name: str, config: McpServerConfig, oauth_dir: Path
+) -> Literal["none", "header", "oauth"]:
+    if has_auth_header(config):
+        return "header"
+    if config.type == "http" and FileTokenStorage(oauth_dir / f"{name}.json").has_tokens():
+        return "oauth"
+    return "none"
+
+
+def _login_required(exc: BaseException) -> bool:
+    if isinstance(exc, BaseExceptionGroup):
+        return exc.subgroup(LoginRequired) is not None
+    return isinstance(exc, LoginRequired)
 
 
 def _describe(exc: BaseException) -> str:
@@ -85,7 +101,7 @@ def _describe(exc: BaseException) -> str:
     if isinstance(exc, MCPError):
         return exc.message
     text = str(exc)
-    if isinstance(exc, MissingSecretError | TimeoutError) and text:
+    if isinstance(exc, MissingSecretError | TimeoutError | HeaderRejected) and text:
         return text
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
@@ -115,6 +131,7 @@ class McpManager:
         self,
         servers: dict[str, McpServerConfig],
         secrets: SecretStore,
+        oauth_dir: Path,
         connect_timeout: float = 20,
         call_timeout: float = 60,
         result_cap: int = 16000,
@@ -122,10 +139,21 @@ class McpManager:
         reconnect_max_delay: float = 60,
     ) -> None:
         self._servers = {
-            name: _Server(name, config, _initial_status(name, config))
+            name: _Server(
+                name,
+                config,
+                ServerStatus(
+                    name=name,
+                    type=config.type,
+                    state="connecting",
+                    error=None,
+                    auth=_auth_kind(name, config, oauth_dir),
+                ),
+            )
             for name, config in servers.items()
         }
         self._secrets = secrets
+        self._oauth_dir = oauth_dir
         self._connect_timeout = connect_timeout
         self._call_timeout = call_timeout
         self._result_cap = result_cap
@@ -224,7 +252,7 @@ class McpManager:
         return text
 
     @asynccontextmanager
-    async def _connect(self, config: McpServerConfig) -> AsyncIterator[Client]:
+    async def _connect(self, server_id: str, config: McpServerConfig) -> AsyncIterator[Client]:
         if config.type == "stdio":
             assert config.command is not None
             env = {key: self._secrets.resolve(value) for key, value in config.env.items()}
@@ -234,10 +262,30 @@ class McpManager:
         else:
             assert config.url is not None
             headers = {key: self._secrets.resolve(value) for key, value in config.headers.items()}
+            auth = background_auth(server_id, config, self._secrets, self._oauth_dir)
             timeout = httpx2.Timeout(30, read=300)
-            async with httpx2.AsyncClient(headers=headers, timeout=timeout) as http:
-                async with Client(streamable_http_client(config.url, http_client=http)) as client:
-                    yield client
+            # The transport reports a 401 only as a generic error, so note it here
+            unauthorized = False
+
+            async def note_status(response: httpx2.Response) -> None:
+                nonlocal unauthorized
+                unauthorized = unauthorized or response.status_code == 401
+
+            try:
+                async with httpx2.AsyncClient(
+                    headers=headers,
+                    timeout=timeout,
+                    auth=auth,
+                    event_hooks={"response": [note_status]},
+                ) as http:
+                    async with Client(
+                        streamable_http_client(config.url, http_client=http)
+                    ) as client:
+                        yield client
+            except Exception as exc:
+                if unauthorized and auth is None:
+                    raise HeaderRejected from exc
+                raise
 
     def _publish(
         self, server: _Server, client: Client, listed: list[Tool], attempt_start: float
@@ -275,6 +323,7 @@ class McpManager:
         status.tools = infos
         status.skipped = skipped
         status.warnings = warnings
+        status.auth = _auth_kind(server.name, server.config, self._oauth_dir)
         status.connected_since = datetime.now(UTC)
         status.connect_ms = round((time.monotonic() - attempt_start) * 1000)
         server.client = client
@@ -289,6 +338,12 @@ class McpManager:
                     ready.set_result(None)
                 if server.stopping:
                     return
+                if server.status.state == "needs_login":
+                    # Only a completed login or a manual reconnect can change the outcome
+                    await server.retry.wait()
+                    server.retry.clear()
+                    delay = self._reconnect_delay
+                    continue
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(delay):
                         await server.retry.wait()
@@ -305,12 +360,15 @@ class McpManager:
         attempt_start = time.monotonic()
         server.status.last_attempt = datetime.now(UTC)
         server.status.state = "connecting"
+        server.status.connected_since = None
         try:
             async with AsyncExitStack() as stack:
                 server.connecting = True
                 try:
                     async with asyncio.timeout(self._connect_timeout):
-                        client = await stack.enter_async_context(self._connect(server.config))
+                        client = await stack.enter_async_context(
+                            self._connect(server.name, server.config)
+                        )
                         listed = await _list_all_tools(client)
                 except TimeoutError:
                     raise TimeoutError(
@@ -319,6 +377,8 @@ class McpManager:
                 finally:
                     server.connecting = False
                 server.wake.clear()
+                # A wake during the connect is answered by this connect, not by the next backoff
+                server.retry.clear()
                 self._publish(server, client, listed, attempt_start)
                 connected = True
                 if not ready.done():
@@ -332,7 +392,14 @@ class McpManager:
             server.client = None
             server.status.connected_since = None
             # A connection already marked lost keeps the error that ended it
-            if not server.stopping and (not connected or server.status.state == "connected"):
+            if server.stopping or (connected and server.status.state != "connected"):
+                return connected
+            if _login_required(exc):
+                server.status.state = "needs_login"
+                server.status.auth = "oauth"
+                server.status.error = NEEDS_LOGIN_ERROR
+                logger.info("MCP server %s needs sign-in", server.name)
+            else:
                 server.status.state = "error"
                 server.status.error = _describe(exc)
                 logger.warning("MCP server %s failed: %s", server.name, server.status.error)

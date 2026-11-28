@@ -181,7 +181,7 @@ class Runtime:
             )
             store = SessionStore(paths.data / "sessions")
             usage = ToolUsage(paths.data / "tool_usage.json")
-            mcp = McpManager(config.mcp_servers, secrets)
+            mcp = McpManager(config.mcp_servers, secrets, paths.data / "oauth")
             await mcp.start()
             sessions = SessionManager(config, llm, character, mcp, store, usage, memory)
             await sessions.recover()

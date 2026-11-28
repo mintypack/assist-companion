@@ -5,13 +5,15 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 import uvicorn
 import yaml
 from fastapi.testclient import TestClient
-from fixtures import http_server
+from fixtures import http_server, oauth_server
+from starlette.types import ASGIApp
 
 from companion.gateway import create_app
 from companion.llm import LLMClient
@@ -101,10 +103,8 @@ def free_port() -> int:
 
 
 @contextlib.contextmanager
-def serve_http_mcp(port: int) -> Iterator[str]:
-    server = uvicorn.Server(
-        uvicorn.Config(http_server.create_app(), host="127.0.0.1", port=port, log_level="warning")
-    )
+def serve_app(app: ASGIApp, port: int) -> Iterator[None]:
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
@@ -113,13 +113,34 @@ def serve_http_mcp(port: int) -> Iterator[str]:
             raise RuntimeError("fixture HTTP server did not start")
         time.sleep(0.05)
     try:
-        yield f"http://127.0.0.1:{port}/mcp"
+        yield
     finally:
         server.should_exit = True
         thread.join(timeout=10)
+
+
+@contextlib.contextmanager
+def serve_http_mcp(port: int, seen: list[str] | None = None) -> Iterator[str]:
+    with serve_app(http_server.create_app(seen), port):
+        yield f"http://127.0.0.1:{port}/mcp"
 
 
 @pytest.fixture
 def http_mcp_url() -> Iterator[str]:
     with serve_http_mcp(free_port()) as url:
         yield url
+
+
+@dataclass
+class OAuthMcp:
+    url: str
+    provider: oauth_server.InMemoryProvider
+
+
+@pytest.fixture
+def oauth_mcp() -> Iterator[OAuthMcp]:
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    provider = oauth_server.InMemoryProvider()
+    with serve_app(oauth_server.create_app(base, provider), port):
+        yield OAuthMcp(f"{base}/mcp", provider)

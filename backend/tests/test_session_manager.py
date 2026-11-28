@@ -441,3 +441,18 @@ def test_transcript_text_shortens_long_tool_output():
     call, result = transcript_text(messages).splitlines()
     assert call == "assistant called f " + "a" * 200 + "..."
     assert result == "tool result: " + "b" * 200 + "..."
+
+
+def test_disabled_tool_is_never_promoted(tmp_path):
+    m = manager(
+        tmp_path,
+        FakeLLM([]),
+        mcp=StubMcp([tool("a", "y")], disabled=[tool("a", "x")]),
+        servers={"a": server([])},
+    )
+    m.config.tool_loading.promote_max_tools = 1
+    for i in range(4):
+        m.usage.record_session(f"s{i}", NOW, {"a__x", "a__y"})
+    m.usage.record_session("s4", NOW, {"a__x"})
+    states = {e["name"]: e["state"] for e in m.tool_states() if e["server"] != "built-in"}
+    assert states == {"a__x": "disabled", "a__y": "promoted"}

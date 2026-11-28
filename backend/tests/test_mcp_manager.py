@@ -1,19 +1,26 @@
 import asyncio
+import json
 import os
 import sys
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
-from conftest import free_port, serve_http_mcp, wait_for
+from conftest import OAuthMcp, free_port, serve_http_mcp, wait_for
 from fixtures.stdio_server import LONG_TOOL_NAME
 from mcp import MCPError
+from mcp.shared.auth import OAuthClientInformationFull
 from mcp.types import INVALID_REQUEST
+from pydantic import AnyUrl
 
 from companion.config import McpServerConfig
 from companion.mcp_manager import McpManager
+from companion.oauth import REDIRECT_URI, FileTokenStorage
 from companion.secret_store import SecretStore
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -38,7 +45,7 @@ def process_exists(pid: int) -> bool:
 
 @pytest.mark.anyio
 async def test_every_listed_tool_is_published_with_server_prefix(tmp_path: Path) -> None:
-    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth")
     await m.start()
     try:
         exposed = {t.exposed_name for t in m.tools()}
@@ -54,7 +61,7 @@ async def test_every_listed_tool_is_published_with_server_prefix(tmp_path: Path)
 @pytest.mark.anyio
 async def test_env_secrets_reach_stdio_server(tmp_path: Path) -> None:
     secrets = SecretStore(tmp_path / "s", environ={"FX_KEY": "k1"})
-    m = McpManager({"fx": stdio_cfg(env={"FX": "${FX_KEY}"})}, secrets)
+    m = McpManager({"fx": stdio_cfg(env={"FX": "${FX_KEY}"})}, secrets, tmp_path / "oauth")
     await m.start()
     try:
         assert await m.call("fx__env_value", {"name": "FX"}) == "k1"
@@ -64,7 +71,7 @@ async def test_env_secrets_reach_stdio_server(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_tool_error_returned_as_text(tmp_path: Path) -> None:
-    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth")
     await m.start()
     try:
         out = await m.call("fx__fail", {})
@@ -76,7 +83,12 @@ async def test_tool_error_returned_as_text(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_call_caps_large_results(tmp_path: Path) -> None:
-    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), result_cap=1000)
+    m = McpManager(
+        {"fx": stdio_cfg()},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+        result_cap=1000,
+    )
     await m.start()
     try:
         out = await m.call("fx__big", {})
@@ -93,7 +105,7 @@ async def test_start_survives_broken_server(tmp_path: Path) -> None:
         "nosecret": stdio_cfg(env={"K": "${MISSING}"}),
         "fx": stdio_cfg(),
     }
-    m = McpManager(servers, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager(servers, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth")
     await m.start()
     try:
         states = {s.name: s for s in m.status()}
@@ -109,7 +121,7 @@ async def test_start_survives_broken_server(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_invalid_exposed_names_are_skipped(tmp_path: Path) -> None:
-    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth")
     await m.start()
     try:
         status = m.status()[0]
@@ -122,7 +134,7 @@ async def test_invalid_exposed_names_are_skipped(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_aclose_stops_subprocess(tmp_path: Path) -> None:
-    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth")
     await m.start()
     try:
         pid = int(await m.call("fx__pid", {}))
@@ -134,7 +146,7 @@ async def test_aclose_stops_subprocess(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_dead_server_reports_error(tmp_path: Path) -> None:
-    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth")
     await m.start()
     try:
         assert await m.call("fx__exit_now", {}) == "Error: server fx is not connected"
@@ -154,13 +166,17 @@ async def test_http_with_bearer_secret(tmp_path: Path, http_mcp_url: str) -> Non
         url=http_mcp_url,
         headers={"Authorization": "Bearer ${T}"},
     )
-    ok = McpManager({"h": cfg}, SecretStore(tmp_path / "s", environ={"T": "fixture-token"}))
+    ok = McpManager(
+        {"h": cfg}, SecretStore(tmp_path / "s", environ={"T": "fixture-token"}), tmp_path / "oauth"
+    )
     await ok.start()
     try:
         assert await ok.call("h__echo", {"text": "yo"}) == "yo"
     finally:
         await ok.aclose()
-    bad = McpManager({"h": cfg}, SecretStore(tmp_path / "s", environ={"T": "wrong"}))
+    bad = McpManager(
+        {"h": cfg}, SecretStore(tmp_path / "s", environ={"T": "wrong"}), tmp_path / "oauth"
+    )
     await bad.start()
     try:
         assert bad.status()[0].state == "error"
@@ -173,6 +189,7 @@ async def test_call_timeout(tmp_path: Path) -> None:
     m = McpManager(
         {"fx": stdio_cfg()},
         SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
         call_timeout=0.5,
     )
     await m.start()
@@ -189,7 +206,12 @@ async def test_connect_timeout(tmp_path: Path) -> None:
         command=sys.executable,
         args=["-c", "import time; time.sleep(30)"],
     )
-    m = McpManager({"mute": cfg}, SecretStore(tmp_path / "s", environ={}), connect_timeout=0.5)
+    m = McpManager(
+        {"mute": cfg},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+        connect_timeout=0.5,
+    )
     await m.start()
     try:
         status = m.status()[0]
@@ -218,6 +240,7 @@ async def test_lost_server_reconnects(tmp_path: Path) -> None:
     m = McpManager(
         {"fx": stdio_cfg()},
         SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
         reconnect_delay=0.05,
     )
     await m.start()
@@ -248,6 +271,7 @@ async def test_dead_transport_or_session_reconnects(tmp_path: Path, error: Excep
     m = McpManager(
         {"fx": stdio_cfg()},
         SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
         reconnect_delay=0.05,
     )
     await m.start()
@@ -267,7 +291,7 @@ async def test_dead_transport_or_session_reconnects(tmp_path: Path, error: Excep
 
 @pytest.mark.anyio
 async def test_ordinary_mcp_error_keeps_connection(tmp_path: Path) -> None:
-    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth")
     await m.start()
     try:
         client = m._servers["fx"].client
@@ -287,7 +311,12 @@ async def test_failed_first_connect_is_retried(tmp_path: Path) -> None:
     cfg = stdio_cfg(
         args=["-c", FAIL_FIRST, str(tmp_path / "marker"), str(FIXTURES / "stdio_server.py")],
     )
-    m = McpManager({"fx": cfg}, SecretStore(tmp_path / "s", environ={}), reconnect_delay=0.05)
+    m = McpManager(
+        {"fx": cfg},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+        reconnect_delay=0.05,
+    )
     await m.start()
     try:
         assert m.status()[0].state == "error"
@@ -300,7 +329,9 @@ async def test_failed_first_connect_is_retried(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_aclose_during_backoff_is_prompt(tmp_path: Path) -> None:
     servers = {"bad": McpServerConfig(type="stdio", command="/nonexistent/cmd")}
-    m = McpManager(servers, SecretStore(tmp_path / "s", environ={}), reconnect_delay=30)
+    m = McpManager(
+        servers, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth", reconnect_delay=30
+    )
     await m.start()
     assert m.status()[0].state == "error"
     started = time.monotonic()
@@ -318,6 +349,7 @@ async def test_aclose_during_reconnect_attempt_is_prompt(tmp_path: Path) -> None
     m = McpManager(
         {"mute": cfg},
         SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
         connect_timeout=0.2,
         reconnect_delay=0.05,
     )
@@ -341,7 +373,7 @@ async def test_http_server_restart_reconnects(tmp_path: Path) -> None:
             url=url,
             headers={"Authorization": "Bearer ${T}"},
         )
-        m = McpManager({"h": cfg}, secrets, reconnect_delay=0.05)
+        m = McpManager({"h": cfg}, secrets, tmp_path / "oauth", reconnect_delay=0.05)
         await m.start()
     try:
         assert await m.call("h__echo", {"text": "x"}) == "Error: server h is not connected"
@@ -355,7 +387,11 @@ async def test_http_server_restart_reconnects(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_disabled_tools_are_hidden_but_listed(tmp_path: Path) -> None:
-    m = McpManager({"x": stdio_cfg(disabled=["add"])}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager(
+        {"x": stdio_cfg(disabled=["add"])},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+    )
     await m.start()
     try:
         exposed = {t.exposed_name for t in m.tools()}
@@ -370,7 +406,11 @@ async def test_disabled_tools_are_hidden_but_listed(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_disabled_tool_call_is_never_dispatched(tmp_path: Path) -> None:
-    m = McpManager({"x": stdio_cfg(disabled=["add"])}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager(
+        {"x": stdio_cfg(disabled=["add"])},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+    )
     await m.start()
     try:
         unknown = await m.call("x__nope", {})
@@ -385,6 +425,7 @@ async def test_unknown_always_and_disabled_names_warn(tmp_path: Path) -> None:
     m = McpManager(
         {"x": stdio_cfg(always=["nope"]), "y": stdio_cfg(disabled=["gone"])},
         SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
     )
     await m.start()
     try:
@@ -397,7 +438,7 @@ async def test_unknown_always_and_disabled_names_warn(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_status_records_attempt_and_since(tmp_path: Path) -> None:
-    m = McpManager({"x": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager({"x": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth")
     await m.start()
     try:
         status = m.status()[0]
@@ -415,7 +456,9 @@ async def test_auth_header_is_reported(tmp_path: Path) -> None:
     cfg = McpServerConfig(
         type="http", url="http://127.0.0.1:1/mcp", headers={"authorization": "Bearer x"}
     )
-    m = McpManager({"x": cfg}, SecretStore(tmp_path / "s", environ={}), reconnect_delay=60)
+    m = McpManager(
+        {"x": cfg}, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth", reconnect_delay=60
+    )
     await m.start()
     try:
         assert m.status()[0].auth == "header"
@@ -425,7 +468,12 @@ async def test_auth_header_is_reported(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_wake_reconnects_now(tmp_path: Path) -> None:
-    m = McpManager({"x": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), reconnect_delay=300)
+    m = McpManager(
+        {"x": stdio_cfg()},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+        reconnect_delay=300,
+    )
     await m.start()
     try:
         assert await m.call("x__exit_now", {}) == "Error: server x is not connected"
@@ -433,5 +481,171 @@ async def test_wake_reconnects_now(tmp_path: Path) -> None:
         m.wake("x")
         await wait_connected(m)
         assert await m.call("x__echo", {"text": "back"}) == "back"
+    finally:
+        await m.aclose()
+
+
+def oauth_cfg(url: str, **kw: Any) -> McpServerConfig:
+    return McpServerConfig(type="http", url=url, **kw)
+
+
+@pytest.mark.anyio
+async def test_oauth_server_without_tokens_needs_login(tmp_path: Path, oauth_mcp: OAuthMcp) -> None:
+    m = McpManager(
+        {"o": oauth_cfg(oauth_mcp.url)},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+        connect_timeout=10,
+        reconnect_delay=0.1,
+    )
+    started = time.monotonic()
+    await m.start()
+    try:
+        assert time.monotonic() - started < 3
+        status = m.status()[0]
+        assert status.state == "needs_login"
+        assert status.auth == "oauth"
+        assert status.error == "Sign-in required. Use Connect on the settings page."
+        first_attempt = status.last_attempt
+        await asyncio.sleep(0.3)
+        assert m.status()[0].last_attempt == first_attempt
+        assert m.tools() == []
+        m.wake("o")
+        await wait_for(lambda: m.status()[0].last_attempt != first_attempt)
+        await wait_for(lambda: m.status()[0].state == "needs_login")
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_oauth_server_with_stored_token_connects(tmp_path: Path, oauth_mcp: OAuthMcp) -> None:
+    await FileTokenStorage(tmp_path / "oauth" / "o.json").set_tokens(oauth_mcp.provider.issue())
+    m = McpManager(
+        {"o": oauth_cfg(oauth_mcp.url)},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+    )
+    assert m.status()[0].auth == "oauth"
+    await m.start()
+    try:
+        status = m.status()[0]
+        assert status.state == "connected"
+        assert status.auth == "oauth"
+        assert "echo" in {t.name for t in status.tools}
+        assert await m.call("o__echo", {"text": "hi"}) == "hi"
+        assert oauth_mcp.provider.hits == []
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_oauth_expired_stored_token_is_refreshed(tmp_path: Path, oauth_mcp: OAuthMcp) -> None:
+    provider = oauth_mcp.provider
+    registered = OAuthClientInformationFull(
+        client_id="seeded", redirect_uris=[AnyUrl(REDIRECT_URI)], token_endpoint_auth_method="none"
+    )
+    provider.clients["seeded"] = registered
+    storage = FileTokenStorage(tmp_path / "oauth" / "o.json")
+    await storage.set_client_info(registered)
+    stale = provider.issue(expires_in=60)
+    await storage.set_tokens(stale)
+    del provider.access_tokens[stale.access_token]
+    data = json.loads(storage.path.read_text())
+    data["obtained_at"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    storage.path.write_text(json.dumps(data))
+    m = McpManager(
+        {"o": oauth_cfg(oauth_mcp.url)},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+    )
+    await m.start()
+    try:
+        assert m.status()[0].state == "connected"
+        assert provider.hits == ["/token"]
+        fresh = await storage.get_tokens()
+        assert fresh is not None and fresh.access_token != stale.access_token
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_oauth_configured_client_id_skips_registration(
+    tmp_path: Path, oauth_mcp: OAuthMcp
+) -> None:
+    cfg = oauth_cfg(oauth_mcp.url, oauth={"clientId": "preset"})
+    m = McpManager(
+        {"o": cfg}, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth", reconnect_delay=60
+    )
+    await m.start()
+    try:
+        assert m.status()[0].state == "needs_login"
+        assert "/register" not in oauth_mcp.provider.hits
+        info = await FileTokenStorage(tmp_path / "oauth" / "o.json").get_client_info()
+        assert info is not None and info.client_id == "preset"
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_header_server_401_is_error_not_login(tmp_path: Path) -> None:
+    seen: list[str] = []
+    with serve_http_mcp(free_port(), seen) as url:
+        cfg = McpServerConfig(type="http", url=url, headers={"Authorization": "Bearer wrong"})
+        m = McpManager(
+            {"h": cfg},
+            SecretStore(tmp_path / "s", environ={}),
+            tmp_path / "oauth",
+            reconnect_delay=60,
+        )
+        await m.start()
+        try:
+            status = m.status()[0]
+            assert status.state == "error"
+            assert status.auth == "header"
+            assert status.error is not None
+            assert status.error.startswith("Server rejected") and "check the token" in status.error
+            assert seen and "/register" not in seen
+        finally:
+            await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_wake_during_connect_does_not_skip_later_backoff(tmp_path: Path) -> None:
+    m = McpManager(
+        {"x": stdio_cfg()},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+        reconnect_delay=300,
+    )
+    starting = asyncio.create_task(m.start())
+    try:
+        await wait_for(lambda: m._servers["x"].connecting, timeout=10)
+        m.wake("x")
+        await starting
+        assert m.status()[0].state == "connected"
+        assert await m.call("x__exit_now", {}) == "Error: server x is not connected"
+        await asyncio.sleep(0.5)
+        assert m.status()[0].state == "error"
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_connected_since_is_cleared_while_reconnecting(tmp_path: Path) -> None:
+    m = McpManager({"x": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}), tmp_path / "oauth")
+    await m.start()
+    try:
+        assert m.status()[0].connected_since is not None
+        blocked = asyncio.Event()
+
+        @asynccontextmanager
+        async def hang(server_id: str, config: McpServerConfig) -> AsyncIterator[Any]:
+            await blocked.wait()
+            yield None
+
+        m._connect = hang  # type: ignore[method-assign]
+        m.wake("x")
+        await wait_for(lambda: m.status()[0].state == "connecting")
+        assert m.status()[0].connected_since is None
     finally:
         await m.aclose()
