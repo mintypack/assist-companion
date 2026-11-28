@@ -1,21 +1,28 @@
+import asyncio
 import json
 import logging
-from datetime import datetime, timedelta
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
-from mcp.client.auth import OAuthClientProvider, TokenStorage
+from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
 from mcp.shared.auth import (
     AuthorizationCodeResult,
     OAuthClientInformationFull,
     OAuthClientMetadata,
     OAuthToken,
 )
-from pydantic import AnyUrl
+from pydantic import AnyUrl, ValidationError
 
 from companion.atomic import write_atomic
 from companion.config import McpServerConfig, OAuthClientConfig
+from companion.mcp_connect import connect_once
 from companion.secret_store import SecretStore
+
+logger = logging.getLogger(__name__)
 
 REDIRECT_URI = "http://localhost:8765/oauth/callback"
 LOGIN_TIMEOUT_S = 600
@@ -26,14 +33,48 @@ class LoginRequired(Exception):
         super().__init__("sign-in required")
 
 
-class _HideLoginRequired(logging.Filter):
-    """Drop the SDK's error log for a connect that stopped because it needs a person to sign in."""
+class _LoginExpired(Exception):
+    def __init__(self) -> None:
+        super().__init__("login expired")
+
+
+class TokenFileError(Exception):
+    """The stored token file cannot be read; its content is never put in the message."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The stored OAuth login for this server is unreadable. Disconnect to remove it."
+        )
+
+
+class OAuthLoginError(Exception):
+    pass
+
+
+_STATE_MISMATCH_PREFIX = "State parameter mismatch"
+
+
+def _is_state_mismatch(exc: BaseException) -> bool:
+    return isinstance(exc, OAuthFlowError) and str(exc).startswith(_STATE_MISMATCH_PREFIX)
+
+
+class _SdkLogFilter(logging.Filter):
+    """Drop the SDK's error log for a flow that stopped on purpose, and keep the state values
+    of a state mismatch out of the log."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return not (record.exc_info and isinstance(record.exc_info[1], LoginRequired))
+        exc = record.exc_info[1] if record.exc_info else None
+        if isinstance(exc, LoginRequired | _LoginExpired):
+            return False
+        if exc is not None and _is_state_mismatch(exc):
+            record.msg = "OAuth flow error: state parameter mismatch"
+            record.args = None
+            record.exc_info = None
+            record.exc_text = None
+        return True
 
 
-logging.getLogger("mcp.client.auth.oauth2").addFilter(_HideLoginRequired())
+logging.getLogger("mcp.client.auth.oauth2").addFilter(_SdkLogFilter())
 
 
 class FileTokenStorage(TokenStorage):
@@ -52,18 +93,40 @@ class FileTokenStorage(TokenStorage):
         self._save(data)
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
-        data = self._load()
-        if data.get("client_info") is None or data.get("redirect_uri") != REDIRECT_URI:
-            return None
-        return OAuthClientInformationFull.model_validate(data["client_info"])
+        return self.client_info()
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
         self.save_client_info(client_info)
 
-    def save_client_info(self, client_info: OAuthClientInformationFull) -> None:
+    def client_info(self) -> OAuthClientInformationFull | None:
+        data = self._load()
+        if data.get("client_info") is None or data.get("redirect_uri") != REDIRECT_URI:
+            return None
+        try:
+            return OAuthClientInformationFull.model_validate(data["client_info"])
+        except ValidationError:
+            raise TokenFileError from None
+
+    def is_seeded(self) -> bool:
+        """Tell whether the stored client came from config rather than from registration."""
+        return self._load().get("client_seeded") is True
+
+    def save_client_info(
+        self, client_info: OAuthClientInformationFull, seeded: bool = False
+    ) -> None:
         data = self._load()
         data["client_info"] = client_info.model_dump(mode="json", exclude_none=True)
         data["redirect_uri"] = REDIRECT_URI
+        if seeded:
+            data["client_seeded"] = True
+        else:
+            data.pop("client_seeded", None)
+        self._save(data)
+
+    def drop_client_info(self) -> None:
+        data = self._load()
+        for key in ("client_info", "redirect_uri", "client_seeded"):
+            data.pop(key, None)
         self._save(data)
 
     def expires_at(self) -> datetime | None:
@@ -90,14 +153,24 @@ class FileTokenStorage(TokenStorage):
             data = self._load()
         if data.get("tokens") is None:
             return None
-        return OAuthToken.model_validate(data["tokens"])
+        try:
+            return OAuthToken.model_validate(data["tokens"])
+        except ValidationError:
+            # The validation message would quote the stored values
+            raise TokenFileError from None
 
     def _load(self) -> dict[str, Any]:
         try:
             text = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
-        return json.loads(text)
+        try:
+            data = json.loads(text)
+        except ValueError:
+            raise TokenFileError from None
+        if not isinstance(data, dict):
+            raise TokenFileError
+        return data
 
     def _save(self, data: dict[str, Any]) -> None:
         write_atomic(self.path, json.dumps(data, indent=2), mode=0o600)
@@ -117,14 +190,18 @@ def client_metadata(oauth: OAuthClientConfig | None) -> OAuthClientMetadata:
 def seed_client_info(
     storage: FileTokenStorage, oauth: OAuthClientConfig | None, secrets: SecretStore
 ) -> None:
-    """Store a configured client id as the registered client, so the SDK skips registration."""
+    """Store a configured client id as the registered client, so the SDK skips registration.
+    Without one, drop a client seeded earlier so the SDK registers its own."""
     if oauth is None:
+        if storage.is_seeded():
+            storage.drop_client_info()
         return
     secret = secrets.resolve(oauth.client_secret) if oauth.client_secret is not None else None
     metadata = client_metadata(oauth).model_dump(exclude_none=True)
-    storage.save_client_info(
-        OAuthClientInformationFull(client_id=oauth.client_id, client_secret=secret, **metadata)
-    )
+    wanted = OAuthClientInformationFull(client_id=oauth.client_id, client_secret=secret, **metadata)
+    if storage.is_seeded() and storage.client_info() == wanted:
+        return
+    storage.save_client_info(wanted, seeded=True)
 
 
 def has_auth_header(config: McpServerConfig) -> bool:
@@ -161,3 +238,191 @@ def background_auth(
     if expires is not None:
         provider.context.token_expiry_time = expires.timestamp()
     return provider
+
+
+class _LoginStorage(FileTokenStorage):
+    """Storage for a login, which starts without the stored tokens so the server asks for one."""
+
+    async def get_tokens(self) -> OAuthToken | None:
+        return None
+
+
+@dataclass(frozen=True)
+class PendingLogin:
+    server_id: str
+    authorization_url: str
+    expires_at: datetime
+
+
+@dataclass
+class _Login:
+    pending: PendingLogin
+    task: asyncio.Task[None]
+    code: asyncio.Future[AuthorizationCodeResult]
+
+
+def _leaves(exc: BaseException) -> list[BaseException]:
+    if isinstance(exc, BaseExceptionGroup):
+        return [leaf for inner in exc.exceptions for leaf in _leaves(inner)]
+    return [exc]
+
+
+def _login_failure(exc: BaseException) -> str:
+    """Text for a failed login. SDK flow errors are shown as they are, except the state
+    mismatch, whose message carries both state values."""
+    leaves = _leaves(exc)
+    for leaf in leaves:
+        if isinstance(leaf, _LoginExpired):
+            return "Login expired. Start again."
+        if _is_state_mismatch(leaf):
+            return "Login failed: the state did not match. Start again."
+        if isinstance(leaf, OAuthFlowError | TokenFileError):
+            return str(leaf)
+    first = leaves[0]
+    text = str(first)
+    return f"{type(first).__name__}: {text}" if text else type(first).__name__
+
+
+def _retrieve(task: asyncio.Task[None]) -> None:
+    # Mark a failure as seen when no finish ever awaits the task
+    if not task.cancelled():
+        task.exception()
+
+
+class OAuthLogins:
+    """Logins in progress, at most one per server, finished by pasting the redirect URL."""
+
+    def __init__(
+        self, oauth_dir: Path, secrets: SecretStore, on_success: Callable[[str], None]
+    ) -> None:
+        self._oauth_dir = oauth_dir
+        self._secrets = secrets
+        self._on_success = on_success
+        self._logins: dict[str, _Login] = {}
+
+    async def start(self, server_id: str, config: McpServerConfig) -> PendingLogin:
+        self.cancel(server_id)
+        loop = asyncio.get_running_loop()
+        published: asyncio.Future[PendingLogin] = loop.create_future()
+        code: asyncio.Future[AuthorizationCodeResult] = loop.create_future()
+        task = asyncio.create_task(
+            self._run(server_id, config, published, code), name=f"oauth-login-{server_id}"
+        )
+        task.add_done_callback(_retrieve)
+        try:
+            await asyncio.wait([published, task], return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        if not published.done():
+            published.cancel()
+            exc = task.exception()
+            if exc is None:
+                raise OAuthLoginError("This server did not ask for a login.")
+            raise OAuthLoginError(_login_failure(exc))
+        pending = published.result()
+        self._logins[server_id] = _Login(pending, task, code)
+        return pending
+
+    async def finish(self, server_id: str, pasted_url: str) -> datetime | None:
+        login = self._logins.get(server_id)
+        if login is None:
+            raise OAuthLoginError("No login in progress. Start again.")
+        if login.task.done():
+            self._forget(server_id, login)
+            exc = None if login.task.cancelled() else login.task.exception()
+            if exc is None:
+                raise OAuthLoginError("No login in progress. Start again.")
+            raise OAuthLoginError(_login_failure(exc))
+        query = parse_qs(urlsplit(pasted_url.strip()).query)
+        if "code" not in query and "error" in query:
+            error = query["error"][0]
+            raise OAuthLoginError(f"The provider refused the login ({error}). Start again.")
+        codes = query.get("code")
+        if not codes or not codes[0]:
+            raise OAuthLoginError("That URL has no code parameter. Copy the whole address bar.")
+        if login.code.done():
+            raise OAuthLoginError("This login is already finishing.")
+        login.code.set_result(
+            AuthorizationCodeResult(
+                code=codes[0],
+                state=query.get("state", [None])[0],
+                iss=query.get("iss", [None])[0],
+            )
+        )
+        try:
+            # A finish request that goes away must not cancel the token exchange
+            await asyncio.shield(login.task)
+        except asyncio.CancelledError:
+            if not login.task.cancelled():
+                raise
+            raise OAuthLoginError("No login in progress. Start again.") from None
+        except Exception as exc:
+            logger.info("OAuth login for %s failed", server_id)
+            raise OAuthLoginError(_login_failure(exc)) from None
+        finally:
+            self._forget(server_id, login)
+        return self._storage(server_id).expires_at()
+
+    def cancel(self, server_id: str) -> None:
+        login = self._logins.pop(server_id, None)
+        if login is not None:
+            login.task.cancel()
+
+    def cancel_all(self) -> None:
+        for server_id in list(self._logins):
+            self.cancel(server_id)
+
+    def pending(self, server_id: str) -> PendingLogin | None:
+        login = self._logins.get(server_id)
+        if login is None or login.task.done():
+            return None
+        return login.pending
+
+    def disconnect(self, server_id: str) -> None:
+        self._storage(server_id).delete()
+        self._on_success(server_id)
+
+    def _storage(self, server_id: str) -> FileTokenStorage:
+        return FileTokenStorage(self._oauth_dir / f"{server_id}.json")
+
+    def _forget(self, server_id: str, login: _Login) -> None:
+        if self._logins.get(server_id) is login:
+            del self._logins[server_id]
+
+    async def _run(
+        self,
+        server_id: str,
+        config: McpServerConfig,
+        published: asyncio.Future[PendingLogin],
+        code: asyncio.Future[AuthorizationCodeResult],
+    ) -> None:
+        assert config.url is not None
+        storage = _LoginStorage(self._oauth_dir / f"{server_id}.json")
+        seed_client_info(storage, config.oauth, self._secrets)
+
+        async def publish(authorization_url: str) -> None:
+            expires_at = datetime.now(UTC) + timedelta(seconds=LOGIN_TIMEOUT_S)
+            if not published.done():
+                published.set_result(PendingLogin(server_id, authorization_url, expires_at))
+
+        async def wait_for_code() -> AuthorizationCodeResult:
+            try:
+                async with asyncio.timeout(LOGIN_TIMEOUT_S):
+                    return await asyncio.shield(code)
+            except TimeoutError:
+                raise _LoginExpired from None
+
+        provider = OAuthClientProvider(
+            server_url=config.url,
+            client_metadata=client_metadata(config.oauth),
+            storage=storage,
+            redirect_handler=publish,
+            callback_handler=wait_for_code,
+        )
+        async with connect_once(server_id, config, self._secrets, provider):
+            pass
+        # Reached without a code only when the server never asked for a login
+        if code.done():
+            logger.info("OAuth login for %s finished", server_id)
+            self._on_success(server_id)

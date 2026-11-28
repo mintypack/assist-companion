@@ -17,6 +17,7 @@ from companion.config import Config, ConfigError, load_config
 from companion.llm import LLMClient, OpenAIChatClient
 from companion.mcp_manager import McpManager
 from companion.memory import MemoryStore
+from companion.oauth import OAuthLogins
 from companion.paths import Paths
 from companion.secret_store import MissingSecretError, SecretStore
 from companion.session_manager import SessionManager
@@ -153,6 +154,7 @@ class Runtime:
         mcp: McpManager | None = None,
         sessions: SessionManager | None = None,
         turns: TurnRunner | None = None,
+        logins: OAuthLogins | None = None,
     ) -> None:
         self.error = error
         self.config = config
@@ -160,6 +162,7 @@ class Runtime:
         self.mcp = mcp
         self.sessions = sessions
         self.turns = turns
+        self.logins = logins
         self._idle_task: asyncio.Task[None] | None = None
         self._stopped = False
 
@@ -202,6 +205,7 @@ class Runtime:
             mcp=mcp,
             sessions=sessions,
             turns=TurnRunner(agent, sessions),
+            logins=OAuthLogins(paths.data / "oauth", secrets, mcp.wake),
         )
         runtime._idle_task = asyncio.create_task(sessions.run_idle_watch(), name="idle-watch")
         return runtime
@@ -210,6 +214,8 @@ class Runtime:
         if self._stopped:
             return
         self._stopped = True
+        if self.logins is not None:
+            self.logins.cancel_all()
         if self.turns is not None:
             self.turns.close()
             await self.turns.cancel()

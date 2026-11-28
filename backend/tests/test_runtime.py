@@ -4,8 +4,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
-from conftest import VALID, wait_for, write_paths
+from conftest import VALID, OAuthMcp, wait_for, write_paths
 from fakes import FakeLLM, Pause
 
 from companion.agent import Agent
@@ -14,6 +15,7 @@ from companion.config import parse_config
 from companion.llm import Completion, TextDelta, ToolCall
 from companion.mcp_manager import McpTool, ServerStatus
 from companion.memory import MemoryStore
+from companion.oauth import OAuthLoginError
 from companion.runtime import Runtime, RuntimeHolder, TurnRunner
 from companion.session_manager import SessionManager
 from companion.sessions import SessionStore
@@ -363,3 +365,63 @@ async def test_holder_reload_swaps_runtime_and_calls_hooks(tmp_path):
     await holder.reload()
     assert len(seen) == 1
     await holder.current.stop()
+
+
+def oauth_config(url: str) -> str:
+    return f"{VALID}mcpServers:\n  o:\n    type: http\n    url: {url}\n"
+
+
+async def follow(authorization_url: str) -> str:
+    async with httpx2.AsyncClient() as http:
+        response = await http.get(authorization_url)
+    return response.headers["location"]
+
+
+@pytest.mark.anyio
+async def test_login_finish_wakes_server_connection(tmp_path, oauth_mcp: OAuthMcp):
+    paths = write_paths(tmp_path, config_text=oauth_config(oauth_mcp.url))
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    try:
+        assert rt.error is None and rt.mcp is not None and rt.logins is not None
+        assert rt.config is not None
+        assert rt.mcp.status()[0].state == "needs_login"
+        pending = await rt.logins.start("o", rt.config.mcp_servers["o"])
+        await rt.logins.finish("o", await follow(pending.authorization_url))
+        await wait_for(lambda: rt.mcp is not None and rt.mcp.status()[0].state == "connected")
+    finally:
+        await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_reload_cancels_pending_login(tmp_path, oauth_mcp: OAuthMcp):
+    paths = write_paths(tmp_path, config_text=oauth_config(oauth_mcp.url))
+    holder = RuntimeHolder(paths, llm_factory=lambda c, s: FakeLLM([]))
+    await holder.start()
+    old = holder.current
+    assert old.logins is not None and old.config is not None
+    pending = await old.logins.start("o", old.config.mcp_servers["o"])
+    location = await follow(pending.authorization_url)
+    await holder.reload()
+    assert old.logins.pending("o") is None
+    new = holder.current
+    assert new.logins is not None and new.logins is not old.logins
+    with pytest.raises(OAuthLoginError) as err:
+        await new.logins.finish("o", location)
+    assert str(err.value) == "No login in progress. Start again."
+    with pytest.raises(OAuthLoginError) as err:
+        await old.logins.finish("o", location)
+    assert str(err.value) == "No login in progress. Start again."
+    await holder.current.stop()
+
+
+@pytest.mark.anyio
+async def test_malformed_token_file_does_not_stop_runtime(tmp_path, oauth_mcp: OAuthMcp):
+    paths = write_paths(tmp_path, config_text=oauth_config(oauth_mcp.url))
+    (paths.data / "oauth").mkdir()
+    (paths.data / "oauth" / "o.json").write_text("{broken")
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    try:
+        assert rt.error is None and rt.mcp is not None
+        assert rt.mcp.status()[0].state == "error"
+    finally:
+        await rt.stop()

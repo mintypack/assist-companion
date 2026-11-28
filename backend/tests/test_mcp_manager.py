@@ -513,6 +513,33 @@ async def test_oauth_server_without_tokens_needs_login(tmp_path: Path, oauth_mcp
         m.wake("o")
         await wait_for(lambda: m.status()[0].last_attempt != first_attempt)
         await wait_for(lambda: m.status()[0].state == "needs_login")
+        assert oauth_mcp.provider.hits.count("/register") <= 1
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_malformed_token_file_is_a_server_error(tmp_path: Path, oauth_mcp: OAuthMcp) -> None:
+    path = tmp_path / "oauth" / "o.json"
+    path.parent.mkdir()
+    path.write_text(
+        json.dumps({"tokens": {"access_token": "leaky-token-value", "expires_in": "x"}})
+    )
+    m = McpManager(
+        {"o": oauth_cfg(oauth_mcp.url), "fx": stdio_cfg()},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+        reconnect_delay=60,
+    )
+    await m.start()
+    try:
+        by_name = {s.name: s for s in m.status()}
+        assert by_name["o"].state == "error"
+        assert by_name["o"].auth == "oauth"
+        assert by_name["o"].error == (
+            "The stored OAuth login for this server is unreadable. Disconnect to remove it."
+        )
+        assert by_name["fx"].state == "connected"
     finally:
         await m.aclose()
 

@@ -11,12 +11,18 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx2
-from mcp import Client, MCPError, StdioServerParameters
-from mcp.client.streamable_http import streamable_http_client
+from mcp import Client, MCPError
 from mcp.types import CONNECTION_CLOSED, INVALID_REQUEST, CallToolResult, TextContent, Tool
 
 from companion.config import McpServerConfig
-from companion.oauth import FileTokenStorage, LoginRequired, background_auth, has_auth_header
+from companion.mcp_connect import HeaderRejected, connect_once
+from companion.oauth import (
+    FileTokenStorage,
+    LoginRequired,
+    TokenFileError,
+    background_auth,
+    has_auth_header,
+)
 from companion.secret_store import MissingSecretError, SecretStore
 
 logger = logging.getLogger(__name__)
@@ -72,21 +78,18 @@ class _Server:
     stopping: bool = False
 
 
-class HeaderRejected(Exception):
-    """The server answered 401 to a request carrying the configured Authorization header."""
-
-    def __init__(self) -> None:
-        super().__init__("Server rejected the Authorization header (HTTP 401); check the token.")
-
-
 def _auth_kind(
     name: str, config: McpServerConfig, oauth_dir: Path
 ) -> Literal["none", "header", "oauth"]:
     if has_auth_header(config):
         return "header"
-    if config.type == "http" and FileTokenStorage(oauth_dir / f"{name}.json").has_tokens():
+    if config.type != "http":
+        return "none"
+    try:
+        has_tokens = FileTokenStorage(oauth_dir / f"{name}.json").has_tokens()
+    except TokenFileError:
         return "oauth"
-    return "none"
+    return "oauth" if has_tokens else "none"
 
 
 def _login_required(exc: BaseException) -> bool:
@@ -101,7 +104,10 @@ def _describe(exc: BaseException) -> str:
     if isinstance(exc, MCPError):
         return exc.message
     text = str(exc)
-    if isinstance(exc, MissingSecretError | TimeoutError | HeaderRejected) and text:
+    if (
+        isinstance(exc, MissingSecretError | TimeoutError | HeaderRejected | TokenFileError)
+        and text
+    ):
         return text
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
@@ -253,39 +259,11 @@ class McpManager:
 
     @asynccontextmanager
     async def _connect(self, server_id: str, config: McpServerConfig) -> AsyncIterator[Client]:
-        if config.type == "stdio":
-            assert config.command is not None
-            env = {key: self._secrets.resolve(value) for key, value in config.env.items()}
-            params = StdioServerParameters(command=config.command, args=config.args, env=env)
-            async with Client(params) as client:
-                yield client
-        else:
-            assert config.url is not None
-            headers = {key: self._secrets.resolve(value) for key, value in config.headers.items()}
+        auth = None
+        if config.type == "http":
             auth = background_auth(server_id, config, self._secrets, self._oauth_dir)
-            timeout = httpx2.Timeout(30, read=300)
-            # The transport reports a 401 only as a generic error, so note it here
-            unauthorized = False
-
-            async def note_status(response: httpx2.Response) -> None:
-                nonlocal unauthorized
-                unauthorized = unauthorized or response.status_code == 401
-
-            try:
-                async with httpx2.AsyncClient(
-                    headers=headers,
-                    timeout=timeout,
-                    auth=auth,
-                    event_hooks={"response": [note_status]},
-                ) as http:
-                    async with Client(
-                        streamable_http_client(config.url, http_client=http)
-                    ) as client:
-                        yield client
-            except Exception as exc:
-                if unauthorized and auth is None:
-                    raise HeaderRejected from exc
-                raise
+        async with connect_once(server_id, config, self._secrets, auth) as client:
+            yield client
 
     def _publish(
         self, server: _Server, client: Client, listed: list[Tool], attempt_start: float
