@@ -17,28 +17,28 @@ def build_prompt_sections(
     deferred_index: str,
     session_note: str,
 ) -> dict[str, str]:
-    """Split the system prompt into persona, memory, and summaries; empty parts are "".
-
-    The summaries part also holds the other-tools index and the session note, which follow
-    the recent conversations in the prompt.
-    """
+    """Split the system prompt into its sections, in prompt order; empty sections are ""."""
     memory = []
     if user_memory.strip():
         memory.append(f"## About the owner\n{user_memory.strip()}")
     if assistant_memory.strip():
         memory.append(f"## Your notes\n{assistant_memory.strip()}")
-    rest = []
+    recent = ""
     if summaries:
         bullets = "\n".join(f"- {s}" for s in summaries)
-        rest.append(f"## Recent conversations\n{bullets}")
+        recent = f"## Recent conversations\n{bullets}"
+    tool_index = ""
     if deferred_index.strip():
-        rest.append(f"## Other tools\n{deferred_index.strip()}\n{_TOOL_SEARCH_HINT}")
+        tool_index = f"## Other tools\n{deferred_index.strip()}\n{_TOOL_SEARCH_HINT}"
+    note = ""
     if session_note.strip():
-        rest.append(f"## Earlier in this session\n{session_note.strip()}")
+        note = f"## Earlier in this session\n{session_note.strip()}"
     return {
         "system": character.persona.strip(),
         "memory": _join(memory),
-        "summaries": _join(rest),
+        "summaries": recent,
+        "tool_index": tool_index,
+        "session_note": note,
     }
 
 

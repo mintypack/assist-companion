@@ -1,5 +1,4 @@
 import asyncio
-import copy
 import logging
 import threading
 import time
@@ -118,6 +117,10 @@ def _redact_nested(value: Any, redactor: Redact) -> Any:
     return value
 
 
+def _join_parts(*texts: str) -> str:
+    return "\n\n".join(text for text in texts if text)
+
+
 def _text_tokens(text: str) -> int:
     return estimate_tokens(text) if text else 0
 
@@ -133,31 +136,57 @@ def _tool_names(tools: list[dict[str, Any]]) -> list[str]:
 
 
 class _Turn:
-    """Recorder for one turn, writing into its entry in the debug log."""
+    """Recorder for one turn, writing into its entry in the debug log.
+
+    The history is stored once per turn. Each round keeps its message count, since the
+    history a round sent is a prefix of the next round's unless compaction replaced it.
+    """
 
     def __init__(self, log: "DebugLog", entry: dict[str, Any]) -> None:
         self._log = log
         self._entry = entry
         self._started = time.monotonic()
+        # The messages already redacted into the entry, compared by identity on the next round
+        self._sent: list[dict[str, Any]] = []
 
     def round(
         self, parts: dict[str, str], history: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> None:
+        summaries = _join_parts(parts.get("summaries", ""), parts.get("session_note", ""))
+        tool_index = parts.get("tool_index", "")
         tokens = {
             "system": _text_tokens(parts.get("system", "")),
             "memory": _text_tokens(parts.get("memory", "")),
-            "summaries": _text_tokens(parts.get("summaries", "")),
-            "tools": estimate_tokens(tools),
+            "summaries": _text_tokens(summaries),
+            "tools": estimate_tokens(tools) + _text_tokens(tool_index),
             "conversation": estimate_tokens(history),
         }
+        texts = {
+            "system": parts.get("system", ""),
+            "memory": parts.get("memory", ""),
+            "summaries": summaries,
+            "tools": tool_index,
+        }
+        extends = len(history) >= len(self._sent) and all(
+            new is old for new, old in zip(history, self._sent, strict=False)
+        )
+        added = history[len(self._sent) :] if extends else history
+        redacted = self._log._redact_value(added)
         entry = {
             "tokens": tokens,
-            "parts": self._log._redact_value(parts),
-            "history": self._log._redact_value(history),
+            "parts": self._log._redact_value(texts),
             "tools": _tool_names(tools),
+            "messages": len(history),
         }
         with self._log._lock:
-            self._entry["rounds"].append(entry)
+            if extends:
+                self._entry["history"] = self._entry["history"] + redacted
+            else:
+                # Earlier rounds sent messages that compaction removed, so their counts are dropped
+                self._entry["history"] = redacted
+                self._entry["rounds"] = [{**r, "messages": None} for r in self._entry["rounds"]]
+            self._entry["rounds"] = [*self._entry["rounds"], entry]
+        self._sent = list(history)
 
     def reply(self, text: str) -> None:
         redacted = self._log._redact_text(text)
@@ -173,7 +202,7 @@ class _Turn:
             "ok": ok,
         }
         with self._log._lock:
-            self._entry["calls"].append(call)
+            self._entry["calls"] = [*self._entry["calls"], call]
 
     def error(self, message: str) -> None:
         redacted = self._log._redact_text(message)
@@ -184,6 +213,7 @@ class _Turn:
         with self._log._lock:
             if self._entry["duration_ms"] is None:
                 self._entry["duration_ms"] = round((time.monotonic() - self._started) * 1000)
+        self._sent = []
 
 
 class _Handler(logging.Handler):
@@ -260,6 +290,7 @@ class DebugLog:
             "duration_ms": None,
             "user": self._redact_text(user_text),
             "budget": budget,
+            "history": [],
             "rounds": [],
             "calls": [],
             "reply": None,
@@ -272,8 +303,13 @@ class DebugLog:
         return _Turn(self, entry)
 
     def turns(self) -> list[dict[str, Any]]:
+        """Return the turns newest first.
+
+        Each entry is a copy, but its lists are shared: they are replaced, never changed in
+        place, so a copy stays consistent without a deep copy under the lock.
+        """
         with self._lock:
-            return [copy.deepcopy(entry) for entry in reversed(self._turns)]
+            return [dict(entry) for entry in reversed(self._turns)]
 
     def handler(self) -> logging.Handler:
         return self._handler

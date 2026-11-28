@@ -32,7 +32,13 @@ class FakeConversation:
         return f"You are a test assistant. Note: {self.note}"
 
     def prompt_parts(self) -> dict[str, str]:
-        return {"system": self.system_prompt(), "memory": "", "summaries": ""}
+        return {
+            "system": self.system_prompt(),
+            "memory": "",
+            "summaries": "",
+            "tool_index": "",
+            "session_note": "",
+        }
 
     def add(self, message: dict[str, Any]) -> None:
         self.history.append(message)

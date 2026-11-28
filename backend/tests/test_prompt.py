@@ -88,7 +88,9 @@ def test_prompt_sections_join_to_same_prompt(
 ):
     ch = Character("c", "Aria", "You are Aria.")
     sections = build_prompt_sections(ch, *inputs)
-    assert list(sections) == ["system", "memory", "summaries"]
+    assert list(sections) == ["system", "memory", "summaries", "tool_index", "session_note"]
     assert sections["system"] == "You are Aria."
+    assert "Other tools" not in sections["summaries"]
+    assert ("Other tools" in sections["tool_index"]) == bool(inputs[3])
     assert "\n\n".join(text for text in sections.values() if text) == expected
     assert build_system_prompt(ch, *inputs) == expected

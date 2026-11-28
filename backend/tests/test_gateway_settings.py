@@ -585,13 +585,17 @@ def test_debug_routes_require_admin_and_return_data(tmp_path, monkeypatch):
         for path in ("turns", "logs", "logs/stream"):
             assert client.get(f"/api/debug/{path}").status_code == 401
         auth = ("x", "pw")
-        [turn] = client.get("/api/debug/turns", auth=auth).json()
+        r = client.get("/api/debug/turns", auth=auth)
+        assert r.headers["content-type"] == "application/json"
+        [turn] = r.json()
         assert turn["user"] == "hello [secret HA_TOKEN]" and turn["reply"] == "Hi"
         assert turn["session_id"] == current(client).sessions.current().id  # type: ignore[union-attr]
         assert turn["budget"] == 100000 and turn["error"] is None
         [round_] = turn["rounds"]
         assert set(round_["tokens"]) == {"system", "memory", "summaries", "tools", "conversation"}
         assert "tool_search" in round_["tools"]
+        assert round_["messages"] == 1
+        assert turn["history"] == [{"role": "user", "content": "hello [secret HA_TOKEN]"}]
         logs = client.get("/api/debug/logs", auth=auth).json()
         [record] = [r for r in logs if r["logger"] == "companion.test"]
         assert record["message"] == "echo HA_TOKEN=[secret HA_TOKEN]"

@@ -48,10 +48,21 @@ def test_turn_buffer_keeps_last_20():
     assert turns[0]["session_id"] == "s1" and isinstance(turns[0]["duration_ms"], int)
 
 
+def sections(**changes: str) -> dict[str, str]:
+    base = {"system": "", "memory": "", "summaries": "", "tool_index": "", "session_note": ""}
+    return base | changes
+
+
 def test_turn_records_rounds_with_token_split():
     debug = DebugLog(same)
     recorder = debug.start_turn("s1", "hi", 5000)
-    parts = {"system": "You are Nova.", "memory": "## About the owner\nlikes tea", "summaries": ""}
+    parts = sections(
+        system="You are Nova.",
+        memory="## About the owner\nlikes tea",
+        summaries="## Recent conversations\n- a",
+        tool_index="## Other tools\n- ha__x: does x",
+        session_note="## Earlier in this session\nnote",
+    )
     history = [{"role": "user", "content": "hi"}]
     tools = [{"type": "function", "function": {"name": "echo", "parameters": {}}}]
     recorder.round(parts, history, tools)
@@ -60,20 +71,77 @@ def test_turn_records_rounds_with_token_split():
     recorder.done()
     [turn] = debug.turns()
     [round_] = turn["rounds"]
+    summaries = parts["summaries"] + "\n\n" + parts["session_note"]
     assert round_["tokens"] == {
         "system": estimate_tokens(parts["system"]),
         "memory": estimate_tokens(parts["memory"]),
-        "summaries": 0,
-        "tools": estimate_tokens(tools),
+        "summaries": estimate_tokens(summaries),
+        "tools": estimate_tokens(tools) + estimate_tokens(parts["tool_index"]),
         "conversation": estimate_tokens(history),
     }
-    assert round_["parts"] == parts
-    assert round_["history"] == history
+    assert round_["parts"] == {
+        "system": parts["system"],
+        "memory": parts["memory"],
+        "summaries": summaries,
+        "tools": parts["tool_index"],
+    }
+    assert round_["messages"] == 1 and turn["history"] == history
     assert round_["tools"] == ["echo"]
     assert turn["calls"] == [
         {"name": "echo", "arguments": "{}", "result": "echoed", "duration_ms": 12, "ok": True}
     ]
     assert turn["error"] == "boom"
+
+
+def test_large_tool_index_counts_as_tools_not_summaries():
+    debug = DebugLog(same)
+    recorder = debug.start_turn("s1", "hi", 5000)
+    small = sections(system="p", summaries="## Recent conversations\n- a")
+    large = small | {"tool_index": "## Other tools\n" + "- ha__x: does x\n" * 500}
+    recorder.round(small, [], [])
+    recorder.round(large, [], [])
+    first, second = (r["tokens"] for r in debug.turns()[0]["rounds"])
+    assert second["summaries"] == first["summaries"]
+    assert second["tools"] > first["tools"] + 1000
+
+
+def test_turn_stores_history_once_with_round_counts():
+    calls: list[str] = []
+
+    def counting(text: str) -> str:
+        calls.append(text)
+        return text
+
+    debug = DebugLog(counting)
+    recorder = debug.start_turn("s1", "go", 5000)
+    history: list[dict] = [{"role": "user", "content": "go"}]
+    recorder.round(sections(), list(history), [])
+    history += [
+        {"role": "assistant", "content": None, "tool_calls": []},
+        {"role": "tool", "tool_call_id": "t", "content": "result one"},
+    ]
+    recorder.round(sections(), list(history), [])
+    history += [{"role": "tool", "tool_call_id": "u", "content": "result two"}]
+    recorder.round(sections(), list(history), [])
+    recorder.done()
+    [turn] = debug.turns()
+    assert [r["messages"] for r in turn["rounds"]] == [1, 3, 4]
+    assert all("history" not in r for r in turn["rounds"])
+    assert turn["history"] == history
+    # Each message is redacted once, not again for every later round
+    assert calls.count("go") == 2 and calls.count("result one") == 1
+
+
+def test_compacted_history_drops_earlier_round_counts():
+    debug = DebugLog(same)
+    recorder = debug.start_turn("s1", "go", 5000)
+    old = [{"role": "user", "content": "old"}, {"role": "user", "content": "go"}]
+    recorder.round(sections(), old, [])
+    compacted = [{"role": "user", "content": "go"}]
+    recorder.round(sections(), compacted, [])
+    [turn] = debug.turns()
+    assert [r["messages"] for r in turn["rounds"]] == [None, 1]
+    assert turn["history"] == compacted
 
 
 def test_turns_returns_copies():

@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import binascii
 import dataclasses
@@ -405,9 +406,11 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
             return error(DISCONNECT_FAILED, 400)
         return Response(status_code=204)
 
-    @router.get("/api/debug/turns")
-    async def debug_turns() -> list[dict[str, Any]]:
-        return holder.debug.turns()
+    @router.get("/api/debug/turns", response_model=None)
+    async def debug_turns() -> Response:
+        # The turns can be large, so they are encoded off the event loop without validation
+        body = await asyncio.to_thread(json.dumps, holder.debug.turns())
+        return Response(body, media_type="application/json")
 
     @router.get("/api/debug/logs")
     async def debug_logs(after: int = 0) -> list[dict[str, Any]]:
