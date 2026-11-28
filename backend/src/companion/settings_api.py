@@ -250,7 +250,7 @@ def settings_state(holder: RuntimeHolder, clients: int) -> dict[str, Any]:
         "config_loaded_at": runtime.config_loaded_at,
         "clients": clients,
         "config": config_file.data,
-        "config_raw": config_file.raw,
+        "config_raw": config_file.raw if config_file.data is None else None,
         "errors": field_errors(config_file.errors),
         "runtime_error": runtime.error,
         "schema": config_schema(),

@@ -76,7 +76,7 @@ def test_get_settings_shape(tmp_path):
             assert stamp.tzinfo is not None and stamp <= datetime.now(UTC)
         assert body["clients"] == 0
         assert body["config"]["session"] == {"idle_timeout_minutes": 25}
-        assert "idle_timeout_minutes: 25" in body["config_raw"]
+        assert body["config_raw"] is None
         assert body["errors"] == [] and body["runtime_error"] is None
         assert "mcpServers" in body["schema"]["properties"]
         assert body["servers"] == []
@@ -460,7 +460,7 @@ def test_raw_save_keeps_comments_and_reloads(tmp_path):
         )
         r = client.put("/api/settings/config/raw", json={"text": new})
         assert r.status_code == 200
-        assert r.json()["config_raw"] == new
+        assert r.json()["config_raw"] is None
         assert paths.config.read_text() == new
         config = current(client).config
         assert config is not None and config.session.idle_timeout_minutes == 5

@@ -2,15 +2,24 @@ import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from companion.atomic import write_atomic
 
 _SERVER_ID_RE = re.compile(r"^[a-z0-9_-]{1,20}$")
+_NOT_IN_HOST_RE = re.compile(r"://|[/@\s]")
 
 
 @dataclass(frozen=True)
@@ -31,6 +40,18 @@ class ConfigError(Exception):
         super().__init__(
             "\n".join(f"{e.path}: {e.message}" if e.path else e.message for e in errors)
         )
+
+
+def _check_host_name(value: str) -> str:
+    if _NOT_IN_HOST_RE.search(value):
+        raise ValueError(
+            f"{value!r} is not a bare host name; "
+            "leave out any scheme, path, user name, or spaces, for example nas.local"
+        )
+    return value
+
+
+HostName = Annotated[str, AfterValidator(_check_host_name)]
 
 
 class _Strict(BaseModel):
@@ -219,7 +240,7 @@ class Config(_Strict):
             "Tools are exposed to the model as <server id>__<tool>."
         ),
     )
-    allowed_hosts: list[str] = Field(
+    allowed_hosts: list[HostName] = Field(
         default_factory=list,
         description=(
             "Host names (besides IP addresses and localhost) the backend answers to, "

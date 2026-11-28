@@ -190,6 +190,17 @@ def test_allowed_hosts_parsed():
     assert cfg.allowed_hosts == ["nas.local", "Companion.Lan"]
 
 
+@pytest.mark.parametrize(
+    "bad", ["http://tablet.lan", "tablet.lan/", "tablet lan", "user@tablet.lan", " nas"]
+)
+def test_allowed_hosts_must_be_bare_host_names(bad):
+    with pytest.raises(ConfigError) as info:
+        parse_config(minimal(extra={"allowed_hosts": ["nas.local", bad]}))
+    [error] = info.value.errors
+    assert error.path == "allowed_hosts.1"
+    assert "host name" in error.message
+
+
 def test_zero_idle_timeout_rejected():
     with pytest.raises(ConfigError, match=r"session\.idle_timeout_minutes: .*greater than 0"):
         parse_config(minimal(extra={"session": {"idle_timeout_minutes": 0}}))
