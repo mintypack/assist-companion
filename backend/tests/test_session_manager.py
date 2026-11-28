@@ -327,6 +327,17 @@ async def test_failed_recovery_summary_is_retried_on_next_start(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_recover_stops_at_first_failed_summary(tmp_path):
+    first = orphan(tmp_path, [{"role": "user", "content": "one"}])
+    second = orphan(tmp_path, [{"role": "user", "content": "two"}])
+    llm = HangingSummaryLLM([])
+    m = manager(tmp_path, llm, summary_timeout=0.05)
+    await m.recover()
+    assert len(llm.complete_calls) == 1
+    assert sorted(m.store.unsummarized()) == sorted([first, second])
+
+
+@pytest.mark.anyio
 async def test_recover_records_tool_usage(tmp_path):
     call = {"id": "c1", "type": "function", "function": {"name": "ha__on", "arguments": "{}"}}
     orphan(

@@ -182,9 +182,14 @@ class SessionManager:
             if session_id == open_id:
                 continue
             try:
-                await self._recover_one(session_id)
+                recovered = await self._recover_one(session_id)
             except Exception:
                 logger.exception("Failed to recover session %s", session_id)
+                continue
+            if not recovered:
+                # Stop after one failed summary so an unreachable LLM costs one timeout per start
+                logger.warning("Summary failed; remaining sessions are retried on next start")
+                break
 
     def tool_states(self) -> list[dict[str, Any]]:
         tools = self.mcp.tools()
@@ -280,18 +285,19 @@ class SessionManager:
         self.store.add_summary(Summary(session.id, session.started, ended, text))
         self.usage.record_session(session.id, ended, session.registry.used())
 
-    async def _recover_one(self, session_id: str) -> None:
+    async def _recover_one(self, session_id: str) -> bool:
         try:
             started, ended = self.store.span(session_id)
         except ValueError:
             # Date the unreadable transcript by its file modification time
             mtime = self.store.mtime(session_id)
             self.store.add_summary(Summary(session_id, mtime, mtime, EMPTY_TRANSCRIPT))
-            return
+            return True
         messages = self.store.read(session_id)
         text = await self._summarize(messages)
         if text is None:
             # Without a stored summary the transcript stays unsummarized and the next start retries
-            return
+            return False
         self.store.add_summary(Summary(session_id, started, ended, text))
         self.usage.record_session(session_id, ended, called_tools(messages))
+        return True
