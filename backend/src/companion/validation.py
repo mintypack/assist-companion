@@ -8,7 +8,7 @@ from companion.character import load_character
 from companion.config import Config, ConfigError, FieldError, McpServerConfig, validate_config_data
 from companion.mcp_connect import connect_once
 from companion.mcp_manager import ToolInfo, describe_error, list_all_tools, login_required
-from companion.oauth import background_auth
+from companion.oauth import FileTokenStorage, TokenFileError, background_auth
 from companion.secret_store import SecretStore
 
 PROBE_TIMEOUT_S = 20
@@ -23,16 +23,36 @@ class ProbeResult:
     tools: list[ToolInfo] = field(default_factory=list)
 
 
-def _redact(text: str, config: McpServerConfig, secrets: SecretStore) -> str:
-    """Replace the values of the secrets this server references with their names."""
+MIN_REDACT_LEN = 8
+
+
+def redact(text: str, secrets: dict[str, str], tokens: list[str]) -> str:
+    """Replace secret values (by name) and OAuth tokens in text; short values are left alone."""
+    pairs = [(value, f"[secret {name}]") for name, value in secrets.items()]
+    pairs += [(token, "[oauth token]") for token in tokens]
+    for value, label in sorted(pairs, key=lambda pair: len(pair[0]), reverse=True):
+        if len(value) >= MIN_REDACT_LEN:
+            text = text.replace(value, label)
+    return text
+
+
+def _server_secrets(config: McpServerConfig, secrets: SecretStore) -> dict[str, str]:
     values = [config.oauth.client_secret] if config.oauth and config.oauth.client_secret else []
     values += list(config.env.values()) + list(config.headers.values())
+    found: dict[str, str] = {}
     for value in values:
         for name in secrets.referenced(value):
             secret = secrets.get(name)
             if secret:
-                text = text.replace(secret, f"[secret {name}]")
-    return text
+                found[name] = secret
+    return found
+
+
+def _stored_tokens(server_id: str, oauth_dir: Path) -> list[str]:
+    try:
+        return FileTokenStorage(oauth_dir / f"{server_id}.json").token_values()
+    except TokenFileError:
+        return []
 
 
 async def probe_server(
@@ -56,7 +76,15 @@ async def probe_server(
     except Exception as exc:
         if login_required(exc):
             return ProbeResult(server_id, "needs_login")
-        return ProbeResult(server_id, "error", _redact(describe_error(exc), config, secrets))
+        return ProbeResult(
+            server_id,
+            "error",
+            redact(
+                describe_error(exc),
+                _server_secrets(config, secrets),
+                _stored_tokens(server_id, oauth_dir),
+            ),
+        )
     disabled = set(config.disabled)
     tools = [
         ToolInfo(

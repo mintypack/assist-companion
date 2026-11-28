@@ -1,14 +1,18 @@
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import EXAMPLES, OAuthMcp
+from conftest import EXAMPLES, OAuthMcp, wait_for
+from mcp.shared.auth import OAuthToken
+from test_mcp_manager import process_exists
 
 from companion.config import McpServerConfig
 from companion.oauth import FileTokenStorage
 from companion.secret_store import SecretStore
-from companion.validation import probe_server, validate
+from companion.validation import probe_server, redact, validate
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LLM = {"base_url": "http://llm.invalid/v1", "model": "m", "api_key": ""}
@@ -117,23 +121,36 @@ async def test_probe_does_not_start_login(tmp_path: Path, oauth_mcp: OAuthMcp) -
 
 
 @pytest.mark.anyio
-async def test_probe_timeout_is_an_error(tmp_path: Path) -> None:
-    config = McpServerConfig(
-        type="stdio", command=sys.executable, args=["-c", "import time; time.sleep(30)"]
-    )
-    result = await probe_server("slow", config, secrets(tmp_path), tmp_path / "oauth", timeout=0.5)
+async def test_probe_timeout_stops_the_child_process(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    code = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+    config = McpServerConfig(type="stdio", command=sys.executable, args=["-c", code])
+    result = await probe_server("slow", config, secrets(tmp_path), tmp_path / "oauth", timeout=1.5)
     assert result.state == "error"
-    assert result.error == "connect timed out after 0.5s"
+    assert result.error == "connect timed out after 1.5s"
+    pid = int(pid_file.read_text())
+    await wait_for(lambda: not process_exists(pid), timeout=5)
+
+
+def test_redact_replaces_secrets_and_tokens_but_not_short_values() -> None:
+    text = "failed with hunter2-long and tok-access-1 and abcd"
+    out = redact(text, {"S": "hunter2-long", "SHORT": "abcd"}, ["tok-access-1"])
+    assert out == "failed with [secret S] and [oauth token] and abcd"
 
 
 @pytest.mark.anyio
-async def test_probe_error_hides_secret_values(tmp_path: Path) -> None:
-    config = McpServerConfig(
-        type="stdio",
-        command=sys.executable,
-        args=["-c", "import sys; sys.exit('boom hunter2')"],
-        env={"K": "${S}"},
-    )
-    result = await probe_server("x", config, secrets(tmp_path, S="hunter2"), tmp_path / "oauth")
-    assert result.state == "error"
-    assert result.error is not None and "hunter2" not in result.error
+async def test_probe_error_hides_secret_and_token_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @asynccontextmanager
+    async def leaking(*_args: Any) -> AsyncIterator[Any]:
+        raise RuntimeError("bad hunter2-long with tok-access-1")
+        yield
+
+    monkeypatch.setattr("companion.validation.connect_once", leaking)
+    oauth_dir = tmp_path / "oauth"
+    storage = FileTokenStorage(oauth_dir / "x.json")
+    await storage.set_tokens(OAuthToken(access_token="tok-access-1", refresh_token="tok-refresh-2"))
+    config = McpServerConfig(type="stdio", command="x", args=[], env={"K": "${S}"})
+    result = await probe_server("x", config, secrets(tmp_path, S="hunter2-long"), oauth_dir)
+    assert result.error == "RuntimeError: bad [secret S] with [oauth token]"
