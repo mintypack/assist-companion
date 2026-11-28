@@ -1,6 +1,6 @@
 # Companion backend configuration.
 # Secrets are referenced as ${NAME} and resolved from data/secrets.yaml or the
-# environment. They are allowed only in llm.api_key and MCP env/headers values.
+# environment. They are allowed only in llm.api_key, MCP env/headers values, and oauth.clientSecret.
 
 llm:
   # Base URL of any OpenAI-compatible chat completions endpoint.
@@ -23,7 +23,7 @@ session:
   # How far back session summaries are included in the prompt.
   summary_window_hours: 36
   # Approximate token budget for the conversation context.
-  context_budget_tokens: 24000
+  context_budget_tokens: 100000
 
 memory:
   # Character caps for USER.md and MEMORY.md.
@@ -44,32 +44,38 @@ allowed_hosts: []
 # allowed_hosts:
 #   - nas.local
 
-# MCP servers. Tools are exposed to the model as <server id>__<tool>.
-# Server ids match [a-z0-9_-]{1,20}.
-mcp_servers:
+# MCP servers, in the same shape as Claude Code's mcpServers. Tools are exposed
+# to the model as <server id>__<tool>. Server ids match [a-z0-9_-]{1,20}.
+# Every tool a server lists is enabled unless it is named in disabled.
+mcpServers:
   home_assistant:
-    transport: http
+    type: http
     url: http://homeassistant.local:8123/api/mcp
     headers:
       Authorization: "Bearer ${HA_TOKEN}"
-    # Required. Only these tools are available; an empty list allows none.
-    allow:
-      - HassTurnOn
-      - HassTurnOff
-      - GetLiveContext
-    # Optional. Tools loaded up front; the rest of allow are deferred.
-    # Omit to load every allowed tool, use [] to defer all of them.
+    # Optional. Tools loaded up front; the rest are deferred.
+    # Omit to load every enabled tool, use [] to defer all of them.
     always:
       - HassTurnOn
       - HassTurnOff
+    # Optional. Tools hidden from the model. A tool cannot be in both always and disabled.
+    # disabled:
+    #   - HassBroadcast
 
   # Example stdio server. The image ships uv but not Node, so launch
   # Python servers with uvx; npx-based servers do not run in the image.
   # fetch:
-  #   transport: stdio
+  #   type: stdio
   #   command: uvx
   #   args: ["mcp-server-fetch"]
   #   env:
   #     EXAMPLE_TOKEN: ${EXAMPLE_TOKEN}
-  #   allow:
-  #     - fetch
+
+  # Example http server that needs OAuth with a pre-registered client. Omit
+  # oauth to register a client dynamically when the server supports it.
+  # calendar:
+  #   type: http
+  #   url: https://example.com/mcp
+  #   oauth:
+  #     clientId: abc123
+  #     clientSecret: ${CALENDAR_CLIENT_SECRET}

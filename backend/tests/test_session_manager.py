@@ -47,8 +47,8 @@ def tool(server: str, name: str) -> McpTool:
     return McpTool(server, name, f"{server}__{name}", f"The {name} tool.", SCHEMA)
 
 
-def server(allow: list[str], always: list[str] | None) -> McpServerConfig:
-    return McpServerConfig(transport="http", url="http://mcp.test", allow=allow, always=always)
+def server(always: list[str] | None) -> McpServerConfig:
+    return McpServerConfig(type="http", url="http://mcp.test", always=always)
 
 
 def manager(
@@ -62,7 +62,7 @@ def manager(
     data = tmp_path / "data"
     config = Config(
         llm=LLMConfig(base_url="http://llm.test", model="m"),
-        mcp_servers=servers if servers is not None else {"ha": server(["on"], None)},
+        mcpServers=servers if servers is not None else {"ha": server(None)},
     )
     return SessionManager(
         config=config,
@@ -135,9 +135,9 @@ def test_loaded_set_always_all_promoted(tmp_path):
             [tool("ha", "on"), tool("ha", "off"), tool("cal", "list"), tool("web", "search")]
         ),
         servers={
-            "ha": server(["on", "off"], ["on"]),
-            "cal": server(["list"], None),
-            "web": server(["search"], []),
+            "ha": server(["on"]),
+            "cal": server(None),
+            "web": server([]),
         },
     )
     for i in range(3):
@@ -169,7 +169,7 @@ def test_promoted_total_is_capped_across_servers(tmp_path):
         tmp_path,
         FakeLLM([]),
         mcp=StubMcp([tool("a", "x"), tool("b", "y")]),
-        servers={"a": server(["x"], []), "b": server(["y"], [])},
+        servers={"a": server([]), "b": server([])},
     )
     m.config.tool_loading.promote_max_tools = 1
     for i in range(3):

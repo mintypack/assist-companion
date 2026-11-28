@@ -192,10 +192,9 @@ def test_empty_tools_table_label_covers_deferred_tools(tmp_path):
 def test_servers_and_tools_are_listed(tmp_path, http_mcp_url):
     text = (
         "llm:\n  base_url: http://llm.invalid/v1\n  model: m\n"
-        "mcp_servers:\n  fix:\n    transport: http\n"
+        "mcpServers:\n  fix:\n    type: http\n"
         f"    url: {http_mcp_url}\n"
         '    headers:\n      Authorization: "Bearer ${FIX_TOKEN}"\n'
-        "    allow: [echo]\n"
     )
     secrets = {"FIX_TOKEN": "fixture-token"}
     with app_client(tmp_path, FakeLLM([]), config_text=text, secrets=secrets) as client:

@@ -21,10 +21,9 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def stdio_cfg(**kw: Any) -> McpServerConfig:
     base = {
-        "transport": "stdio",
+        "type": "stdio",
         "command": sys.executable,
         "args": [str(FIXTURES / "stdio_server.py")],
-        "allow": ["echo", "add", "big", "fail", "env_value"],
     }
     return McpServerConfig(**(base | kw))
 
@@ -38,14 +37,16 @@ def process_exists(pid: int) -> bool:
 
 
 @pytest.mark.anyio
-async def test_allowlist_filters_and_names(tmp_path: Path) -> None:
-    m = McpManager({"fx": stdio_cfg(allow=["echo"])}, SecretStore(tmp_path / "s", environ={}))
+async def test_every_listed_tool_is_published_with_server_prefix(tmp_path: Path) -> None:
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
     await m.start()
     try:
-        assert [t.exposed_name for t in m.tools()] == ["fx__echo"]
-        assert "add" in m.status()[0].discovered
+        exposed = {t.exposed_name for t in m.tools()}
+        assert {"fx__echo", "fx__add"} <= exposed
+        status = m.status()[0]
+        assert exposed == {f"fx__{n}" for n in status.discovered if n not in status.skipped}
         assert await m.call("fx__echo", {"text": "hi"}) == "hi"
-        assert await m.call("fx__add", {"a": 1, "b": 2}) == "Error: unknown tool fx__add"
+        assert await m.call("fx__add", {"a": 1, "b": 2}) == "3"
     finally:
         await m.aclose()
 
@@ -88,9 +89,9 @@ async def test_call_caps_large_results(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_start_survives_broken_server(tmp_path: Path) -> None:
     servers = {
-        "bad": McpServerConfig(transport="stdio", command="/nonexistent/cmd", allow=["x"]),
+        "bad": McpServerConfig(type="stdio", command="/nonexistent/cmd"),
         "nosecret": stdio_cfg(env={"K": "${MISSING}"}),
-        "fx": stdio_cfg(allow=["echo"]),
+        "fx": stdio_cfg(),
     }
     m = McpManager(servers, SecretStore(tmp_path / "s", environ={}))
     await m.start()
@@ -100,7 +101,7 @@ async def test_start_survives_broken_server(tmp_path: Path) -> None:
         assert "MISSING" in (states["nosecret"].error or "")
         assert states["fx"].state == "connected"
         assert await m.call("bad__x", {}) == "Error: server bad is not connected"
-        assert [t.exposed_name for t in m.tools()] == ["fx__echo"]
+        assert "fx__echo" in {t.exposed_name for t in m.tools()}
     finally:
         await m.aclose()
     await m.aclose()
@@ -108,22 +109,20 @@ async def test_start_survives_broken_server(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_invalid_exposed_names_are_skipped(tmp_path: Path) -> None:
-    m = McpManager(
-        {"fx": stdio_cfg(allow=["echo", LONG_TOOL_NAME])}, SecretStore(tmp_path / "s", environ={})
-    )
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
     await m.start()
     try:
         status = m.status()[0]
         assert status.skipped == [LONG_TOOL_NAME]
         assert LONG_TOOL_NAME in status.discovered
-        assert [t.exposed_name for t in m.tools()] == ["fx__echo"]
+        assert "fx__echo" in {t.exposed_name for t in m.tools()}
     finally:
         await m.aclose()
 
 
 @pytest.mark.anyio
 async def test_aclose_stops_subprocess(tmp_path: Path) -> None:
-    m = McpManager({"fx": stdio_cfg(allow=["pid"])}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
     await m.start()
     try:
         pid = int(await m.call("fx__pid", {}))
@@ -135,9 +134,7 @@ async def test_aclose_stops_subprocess(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_dead_server_reports_error(tmp_path: Path) -> None:
-    m = McpManager(
-        {"fx": stdio_cfg(allow=["echo", "exit_now"])}, SecretStore(tmp_path / "s", environ={})
-    )
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
     await m.start()
     try:
         assert await m.call("fx__exit_now", {}) == "Error: server fx is not connected"
@@ -153,10 +150,9 @@ async def test_dead_server_reports_error(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_http_with_bearer_secret(tmp_path: Path, http_mcp_url: str) -> None:
     cfg = McpServerConfig(
-        transport="http",
+        type="http",
         url=http_mcp_url,
         headers={"Authorization": "Bearer ${T}"},
-        allow=["echo"],
     )
     ok = McpManager({"h": cfg}, SecretStore(tmp_path / "s", environ={"T": "fixture-token"}))
     await ok.start()
@@ -175,7 +171,7 @@ async def test_http_with_bearer_secret(tmp_path: Path, http_mcp_url: str) -> Non
 @pytest.mark.anyio
 async def test_call_timeout(tmp_path: Path) -> None:
     m = McpManager(
-        {"fx": stdio_cfg(allow=["slow", "echo"])},
+        {"fx": stdio_cfg()},
         SecretStore(tmp_path / "s", environ={}),
         call_timeout=0.5,
     )
@@ -189,10 +185,9 @@ async def test_call_timeout(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_connect_timeout(tmp_path: Path) -> None:
     cfg = McpServerConfig(
-        transport="stdio",
+        type="stdio",
         command=sys.executable,
         args=["-c", "import time; time.sleep(30)"],
-        allow=["x"],
     )
     m = McpManager({"mute": cfg}, SecretStore(tmp_path / "s", environ={}), connect_timeout=0.5)
     await m.start()
@@ -221,7 +216,7 @@ async def wait_connected(m: McpManager) -> None:
 @pytest.mark.anyio
 async def test_lost_server_reconnects(tmp_path: Path) -> None:
     m = McpManager(
-        {"fx": stdio_cfg(allow=["echo", "exit_now", "pid"])},
+        {"fx": stdio_cfg()},
         SecretStore(tmp_path / "s", environ={}),
         reconnect_delay=0.05,
     )
@@ -235,7 +230,7 @@ async def test_lost_server_reconnects(tmp_path: Path) -> None:
         assert await m.call("fx__echo", {"text": "back"}) == "back"
         second = int(await m.call("fx__pid", {}))
         assert second != first
-        assert sorted(t.exposed_name for t in m.tools()) == ["fx__echo", "fx__exit_now", "fx__pid"]
+        assert {"fx__echo", "fx__exit_now", "fx__pid"} <= {t.exposed_name for t in m.tools()}
     finally:
         await m.aclose()
     assert not process_exists(first) and not process_exists(second)
@@ -251,7 +246,7 @@ async def test_lost_server_reconnects(tmp_path: Path) -> None:
 )
 async def test_dead_transport_or_session_reconnects(tmp_path: Path, error: Exception) -> None:
     m = McpManager(
-        {"fx": stdio_cfg(allow=["echo"])},
+        {"fx": stdio_cfg()},
         SecretStore(tmp_path / "s", environ={}),
         reconnect_delay=0.05,
     )
@@ -272,7 +267,7 @@ async def test_dead_transport_or_session_reconnects(tmp_path: Path, error: Excep
 
 @pytest.mark.anyio
 async def test_ordinary_mcp_error_keeps_connection(tmp_path: Path) -> None:
-    m = McpManager({"fx": stdio_cfg(allow=["echo"])}, SecretStore(tmp_path / "s", environ={}))
+    m = McpManager({"fx": stdio_cfg()}, SecretStore(tmp_path / "s", environ={}))
     await m.start()
     try:
         client = m._servers["fx"].client
@@ -291,7 +286,6 @@ async def test_ordinary_mcp_error_keeps_connection(tmp_path: Path) -> None:
 async def test_failed_first_connect_is_retried(tmp_path: Path) -> None:
     cfg = stdio_cfg(
         args=["-c", FAIL_FIRST, str(tmp_path / "marker"), str(FIXTURES / "stdio_server.py")],
-        allow=["echo"],
     )
     m = McpManager({"fx": cfg}, SecretStore(tmp_path / "s", environ={}), reconnect_delay=0.05)
     await m.start()
@@ -305,7 +299,7 @@ async def test_failed_first_connect_is_retried(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_aclose_during_backoff_is_prompt(tmp_path: Path) -> None:
-    servers = {"bad": McpServerConfig(transport="stdio", command="/nonexistent/cmd", allow=["x"])}
+    servers = {"bad": McpServerConfig(type="stdio", command="/nonexistent/cmd")}
     m = McpManager(servers, SecretStore(tmp_path / "s", environ={}), reconnect_delay=30)
     await m.start()
     assert m.status()[0].state == "error"
@@ -317,10 +311,9 @@ async def test_aclose_during_backoff_is_prompt(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_aclose_during_reconnect_attempt_is_prompt(tmp_path: Path) -> None:
     cfg = McpServerConfig(
-        transport="stdio",
+        type="stdio",
         command=sys.executable,
         args=["-c", "import time; time.sleep(30)"],
-        allow=["x"],
     )
     m = McpManager(
         {"mute": cfg},
@@ -344,10 +337,9 @@ async def test_http_server_restart_reconnects(tmp_path: Path) -> None:
     secrets = SecretStore(tmp_path / "s", environ={"T": "fixture-token"})
     with serve_http_mcp(port) as url:
         cfg = McpServerConfig(
-            transport="http",
+            type="http",
             url=url,
             headers={"Authorization": "Bearer ${T}"},
-            allow=["echo"],
         )
         m = McpManager({"h": cfg}, secrets, reconnect_delay=0.05)
         await m.start()

@@ -5,10 +5,15 @@ import pytest
 import yaml
 
 from companion.config import (
+    Config,
     ConfigError,
+    FieldError,
+    LLMConfig,
     McpServerConfig,
+    config_schema,
     load_config,
     parse_config,
+    write_config_data,
     write_config_text,
 )
 from companion.paths import Paths
@@ -19,7 +24,7 @@ EXAMPLE = Path(__file__).parents[1] / "config.example.yaml"
 def minimal(mcp: dict | None = None, extra: dict | None = None) -> str:
     data: dict = {"llm": {"base_url": "http://llm", "model": "m"}}
     if mcp is not None:
-        data["mcp_servers"] = mcp
+        data["mcpServers"] = mcp
     if extra:
         data.update(extra)
     return yaml.safe_dump(data)
@@ -30,48 +35,138 @@ def test_example_config_is_valid():
     assert cfg.session.idle_timeout_minutes == 25
 
 
-def test_always_must_be_subset_of_allow():
-    with pytest.raises(ConfigError, match="always"):
-        parse_config(
-            minimal(
-                mcp={
-                    "ha": {"transport": "http", "url": "http://x", "allow": ["a"], "always": ["b"]}
-                }
-            )
+def test_mcp_servers_use_claude_code_shape():
+    cfg = parse_config(
+        minimal(
+            mcp={
+                "fetch": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch"]},
+                "ctx": {"type": "http", "url": "https://mcp.context7.com/mcp"},
+            }
         )
+    )
+    assert cfg.mcp_servers["fetch"].type == "stdio"
+    assert cfg.mcp_servers["fetch"].disabled == []
+    assert cfg.mcp_servers["ctx"].url == "https://mcp.context7.com/mcp"
+
+
+def error_paths(text: str) -> list[str]:
+    with pytest.raises(ConfigError) as info:
+        parse_config(text)
+    return [e.path for e in info.value.errors]
+
+
+def test_old_keys_are_rejected():
+    assert error_paths(
+        yaml.safe_dump(
+            {
+                "llm": {"base_url": "http://llm", "model": "m"},
+                "mcp_servers": {"s": {"type": "http", "url": "http://x"}},
+            }
+        )
+    ) == ["mcp_servers"]
+    paths = error_paths(
+        minimal(mcp={"s": {"transport": "http", "url": "http://x", "type": "http"}})
+    )
+    assert paths == ["mcpServers.s.transport"]
+    paths = error_paths(minimal(mcp={"s": {"type": "http", "url": "http://x", "allow": ["a"]}}))
+    assert paths == ["mcpServers.s.allow"]
+
+
+def test_fields_not_for_type_are_rejected():
+    paths = error_paths(
+        minimal(mcp={"fetch": {"type": "stdio", "command": "uvx", "url": "http://x"}})
+    )
+    assert paths == ["mcpServers.fetch.url"]
+    paths = error_paths(minimal(mcp={"ctx": {"type": "http", "url": "http://x", "command": "uvx"}}))
+    assert paths == ["mcpServers.ctx.command"]
 
 
 def test_stdio_requires_command():
-    with pytest.raises(ConfigError, match="command"):
-        parse_config(minimal(mcp={"s": {"transport": "stdio", "allow": []}}))
+    assert error_paths(minimal(mcp={"s": {"type": "stdio"}})) == ["mcpServers.s.command"]
 
 
 def test_http_requires_url():
-    with pytest.raises(ConfigError, match="url"):
-        parse_config(minimal(mcp={"s": {"transport": "http", "allow": []}}))
+    assert error_paths(minimal(mcp={"s": {"type": "http"}})) == ["mcpServers.s.url"]
+
+
+def test_name_in_always_and_disabled_is_error():
+    paths = error_paths(
+        minimal(mcp={"x": {"type": "http", "url": "http://x", "always": ["a"], "disabled": ["a"]}})
+    )
+    assert paths == ["mcpServers.x.disabled"]
+
+
+def test_oauth_only_for_http():
+    assert error_paths(
+        minimal(mcp={"s": {"type": "stdio", "command": "c", "oauth": {"clientId": "abc"}}})
+    ) == ["mcpServers.s.oauth"]
+    cfg = parse_config(
+        minimal(mcp={"s": {"type": "http", "url": "http://x", "oauth": {"clientId": "abc"}}})
+    )
+    oauth = cfg.mcp_servers["s"].oauth
+    assert oauth is not None and oauth.client_id == "abc" and oauth.client_secret is None
+
+
+def test_errors_have_paths():
+    with pytest.raises(ConfigError) as info:
+        parse_config("llm: {}\n")
+    assert FieldError(path="llm.base_url", message="Field required") in info.value.errors
+    assert "llm.base_url: Field required" in str(info.value)
+    with pytest.raises(ConfigError) as info:
+        parse_config("llm: [unclosed\n")
+    assert len(info.value.errors) == 1 and info.value.errors[0].path == ""
+
+
+def test_missing_llm_gives_path_llm():
+    with pytest.raises(ConfigError) as info:
+        parse_config("character: x\n")
+    assert info.value.errors == [FieldError(path="llm", message="Field required")]
+
+
+def test_context_budget_default():
+    assert (
+        Config(llm=LLMConfig(base_url="http://llm", model="m")).session.context_budget_tokens
+        == 100000
+    )
+
+
+def test_schema_has_descriptions_and_aliases():
+    schema = config_schema()
+    assert "mcpServers" in schema["properties"]
+    budget = schema["$defs"]["SessionConfig"]["properties"]["context_budget_tokens"]
+    assert budget["description"]
+
+
+def test_write_config_data_round_trips(tmp_path):
+    path = tmp_path / "config.yaml"
+    data = {
+        "llm": {"base_url": "http://llm", "model": "m"},
+        "mcpServers": {"s": {"type": "http", "url": "http://x", "oauth": {"clientId": "abc"}}},
+    }
+    written = write_config_data(path, data)
+    assert load_config(path) == written
+    before = path.read_text()
+    with pytest.raises(ConfigError):
+        write_config_data(path, {"llm": {}})
+    assert path.read_text() == before
 
 
 def test_bad_server_id_rejected():
     with pytest.raises(ConfigError, match="Bad_Id"):
-        parse_config(minimal(mcp={"Bad_Id": {"transport": "http", "url": "http://x", "allow": []}}))
+        parse_config(minimal(mcp={"Bad_Id": {"type": "http", "url": "http://x"}}))
 
 
 def test_double_underscore_server_id_rejected():
     with pytest.raises(ConfigError, match=r"a__b.*must not contain '__'"):
-        parse_config(minimal(mcp={"a__b": {"transport": "http", "url": "http://x", "allow": []}}))
-
-
-def test_allow_is_required():
-    with pytest.raises(ConfigError, match="allow"):
-        parse_config(minimal(mcp={"s": {"transport": "http", "url": "http://x"}}))
+        parse_config(minimal(mcp={"a__b": {"type": "http", "url": "http://x"}}))
 
 
 def test_always_none_versus_empty_list():
     cfg = parse_config(
         minimal(
             mcp={
-                "a": {"transport": "http", "url": "http://x", "allow": ["t"]},
-                "b": {"transport": "http", "url": "http://x", "allow": ["t"], "always": []},
+                "a": {"type": "http", "url": "http://x"},
+                "b": {"type": "http", "url": "http://x", "always": []},
             }
         )
     )
@@ -81,7 +176,7 @@ def test_always_none_versus_empty_list():
 
 def test_defaults_for_omitted_sections():
     cfg = parse_config(minimal())
-    assert cfg.session.context_budget_tokens == 24000
+    assert cfg.session.context_budget_tokens == 100000
     assert cfg.memory.memory_max_chars == 2500
     assert cfg.tool_loading.promote_max_tools == 10
     assert cfg.mcp_servers == {}
@@ -152,8 +247,8 @@ def test_yaml_syntax_error_is_config_error():
 
 
 def test_mutable_defaults_not_shared():
-    a = McpServerConfig(transport="http", url="http://x", allow=[])
-    b = McpServerConfig(transport="http", url="http://x", allow=[])
+    a = McpServerConfig(type="http", url="http://x")
+    b = McpServerConfig(type="http", url="http://x")
     a.args.append("x")
     assert b.args == []
 

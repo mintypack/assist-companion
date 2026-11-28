@@ -186,7 +186,7 @@ class McpManager:
 
     @asynccontextmanager
     async def _connect(self, config: McpServerConfig) -> AsyncIterator[Client]:
-        if config.transport == "stdio":
+        if config.type == "stdio":
             assert config.command is not None
             env = {key: self._secrets.resolve(value) for key, value in config.env.items()}
             params = StdioServerParameters(command=config.command, args=config.args, env=env)
@@ -201,19 +201,17 @@ class McpManager:
                     yield client
 
     def _publish(self, server: _Server, client: Client, listed: list[Tool]) -> None:
-        allowed: list[McpTool] = []
+        published: list[McpTool] = []
         skipped: list[str] = []
         for tool in listed:
-            if tool.name not in server.config.allow:
-                continue
             exposed = f"{server.name}__{tool.name}"
             if not _EXPOSED_NAME_RE.fullmatch(exposed):
                 skipped.append(tool.name)
                 continue
-            allowed.append(
+            published.append(
                 McpTool(server.name, tool.name, exposed, tool.description or "", tool.input_schema)
             )
-        server.tools = allowed
+        server.tools = published
         server.status = ServerStatus(
             server.name, "connected", None, [tool.name for tool in listed], skipped
         )

@@ -1,19 +1,36 @@
 import re
 import stat
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
 
 from companion.atomic import write_atomic
 
 _SERVER_ID_RE = re.compile(r"^[a-z0-9_-]{1,20}$")
 
 
+@dataclass(frozen=True)
+class FieldError:
+    """One validation problem at a dotted config path (empty for the whole document)."""
+
+    path: str
+    message: str
+
+
 class ConfigError(Exception):
     """Human readable configuration problem, shown on the settings page."""
+
+    def __init__(self, errors: list[FieldError] | str) -> None:
+        if isinstance(errors, str):
+            errors = [FieldError("", errors)]
+        self.errors = errors
+        super().__init__(
+            "\n".join(f"{e.path}: {e.message}" if e.path else e.message for e in errors)
+        )
 
 
 class _Strict(BaseModel):
@@ -21,61 +38,170 @@ class _Strict(BaseModel):
 
 
 class LLMConfig(_Strict):
-    base_url: str
-    model: str
-    api_key: str = ""
-    summary_model: str | None = None
+    base_url: str = Field(
+        description="Base URL of any OpenAI-compatible chat completions endpoint."
+    )
+    model: str = Field(description="Model used for conversation.")
+    api_key: str = Field(
+        default="", description="API key for the endpoint. Use ${NAME} to reference a secret."
+    )
+    summary_model: str | None = Field(
+        default=None, description="Optional cheaper model used for session summaries."
+    )
 
 
 class SessionConfig(_Strict):
-    idle_timeout_minutes: int = Field(default=25, gt=0)
-    summary_window_hours: int = Field(default=36, gt=0)
-    context_budget_tokens: int = Field(default=24000, gt=0)
+    idle_timeout_minutes: int = Field(
+        default=25, gt=0, description="Minutes of silence before a session ends and is summarized."
+    )
+    summary_window_hours: int = Field(
+        default=36, gt=0, description="How far back session summaries are included in the prompt."
+    )
+    context_budget_tokens: int = Field(
+        default=100000, gt=0, description="Approximate token budget for the conversation context."
+    )
 
 
 class MemoryConfig(_Strict):
-    user_max_chars: int = Field(default=1500, gt=0)
-    memory_max_chars: int = Field(default=2500, gt=0)
+    user_max_chars: int = Field(default=1500, gt=0, description="Character cap for USER.md.")
+    memory_max_chars: int = Field(default=2500, gt=0, description="Character cap for MEMORY.md.")
 
 
 class ToolLoadingConfig(_Strict):
-    promote_min_sessions: int = Field(default=3, ge=0)
-    promote_window: int = Field(default=10, ge=0)
-    promote_max_tools: int = Field(default=10, ge=0)
+    promote_min_sessions: int = Field(
+        default=3,
+        ge=0,
+        description=(
+            "A deferred tool is promoted when used in this many of the last "
+            "promote_window sessions."
+        ),
+    )
+    promote_window: int = Field(
+        default=10, ge=0, description="Number of recent sessions considered for promotion."
+    )
+    promote_max_tools: int = Field(default=10, ge=0, description="Upper bound on promoted tools.")
+
+
+class OAuthClientConfig(_Strict):
+    model_config = ConfigDict(
+        extra="forbid", validate_by_name=True, validate_by_alias=True, serialize_by_alias=True
+    )
+
+    client_id: str = Field(
+        alias="clientId",
+        description="OAuth client id, for providers without dynamic client registration.",
+    )
+    client_secret: str | None = Field(
+        default=None,
+        alias="clientSecret",
+        description="Optional OAuth client secret. Use ${NAME} to reference a secret.",
+    )
 
 
 class McpServerConfig(_Strict):
-    transport: Literal["stdio", "http"]
-    command: str | None = None
-    args: list[str] = Field(default_factory=list)
-    env: dict[str, str] = Field(default_factory=dict)
-    url: str | None = None
-    headers: dict[str, str] = Field(default_factory=dict)
-    allow: list[str]
-    always: list[str] | None = None
+    type: Literal["stdio", "http"] = Field(
+        description="stdio launches a local process; http connects to a remote server."
+    )
+    command: str | None = Field(
+        default=None, validate_default=True, description="Executable to launch (stdio only)."
+    )
+    args: list[str] = Field(
+        default_factory=list, description="Arguments for the command (stdio only)."
+    )
+    env: dict[str, str] = Field(
+        default_factory=dict,
+        description="Environment for the process (stdio only). Values may use ${NAME} secrets.",
+    )
+    url: str | None = Field(
+        default=None, validate_default=True, description="Server URL (http only)."
+    )
+    headers: dict[str, str] = Field(
+        default_factory=dict,
+        description="HTTP headers (http only). Values may use ${NAME} secrets.",
+    )
+    always: list[str] | None = Field(
+        default=None,
+        description=(
+            "Tools loaded up front; the rest are deferred. "
+            "Omit to load every enabled tool, use [] to defer all of them."
+        ),
+    )
+    disabled: list[str] = Field(default_factory=list, description="Tools hidden from the model.")
+    oauth: OAuthClientConfig | None = Field(
+        default=None,
+        description="OAuth client settings for providers without dynamic registration (http only).",
+    )
 
-    @model_validator(mode="after")
-    def _check_transport_and_always(self) -> Self:
-        if self.transport == "stdio" and not self.command:
-            raise ValueError("command is required for the stdio transport")
-        if self.transport == "http" and not self.url:
-            raise ValueError("url is required for the http transport")
-        if self.always is not None:
-            missing = [name for name in self.always if name not in self.allow]
-            if missing:
-                raise ValueError(f"always entries must also be in allow: {', '.join(missing)}")
-        return self
+    @field_validator("command")
+    @classmethod
+    def _check_command(cls, value: str | None, info: ValidationInfo) -> str | None:
+        server_type = info.data.get("type")
+        if server_type == "stdio" and not value:
+            raise ValueError("command is required for the stdio type")
+        if server_type == "http" and value is not None:
+            raise ValueError("command is not valid for the http type")
+        return value
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, value: str | None, info: ValidationInfo) -> str | None:
+        server_type = info.data.get("type")
+        if server_type == "http" and not value:
+            raise ValueError("url is required for the http type")
+        if server_type == "stdio" and value is not None:
+            raise ValueError("url is not valid for the stdio type")
+        return value
+
+    @field_validator("oauth")
+    @classmethod
+    def _check_oauth(
+        cls, value: OAuthClientConfig | None, info: ValidationInfo
+    ) -> OAuthClientConfig | None:
+        if value is not None and info.data.get("type") == "stdio":
+            raise ValueError("oauth is not valid for the stdio type")
+        return value
+
+    @field_validator("disabled")
+    @classmethod
+    def _check_disabled(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        always = info.data.get("always") or []
+        both = [name for name in value if name in always]
+        if both:
+            raise ValueError(f"tools cannot be in both always and disabled: {', '.join(both)}")
+        return value
 
 
 class Config(_Strict):
-    llm: LLMConfig
-    character: str = "default"
-    timezone: str = "UTC"
-    session: SessionConfig = Field(default_factory=SessionConfig)
-    memory: MemoryConfig = Field(default_factory=MemoryConfig)
-    tool_loading: ToolLoadingConfig = Field(default_factory=ToolLoadingConfig)
-    mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict)
-    allowed_hosts: list[str] = Field(default_factory=list)
+    model_config = ConfigDict(extra="forbid", validate_by_alias=True, serialize_by_alias=True)
+
+    llm: LLMConfig = Field(description="Language model connection.")
+    character: str = Field(
+        default="default", description="Name of the character pack used for the persona."
+    )
+    timezone: str = Field(
+        default="UTC", description="IANA timezone used for dates given to the model."
+    )
+    session: SessionConfig = Field(default_factory=SessionConfig, description="Session limits.")
+    memory: MemoryConfig = Field(default_factory=MemoryConfig, description="Memory file caps.")
+    tool_loading: ToolLoadingConfig = Field(
+        default_factory=ToolLoadingConfig, description="Rules for promoting deferred tools."
+    )
+    mcp_servers: dict[str, McpServerConfig] = Field(
+        default_factory=dict,
+        alias="mcpServers",
+        description=(
+            "MCP servers keyed by id (matching [a-z0-9_-]{1,20}). "
+            "Tools are exposed to the model as <server id>__<tool>."
+        ),
+    )
+    allowed_hosts: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Host names (besides IP addresses and localhost) the backend answers to, "
+            "for example the NAS name used in the tablet's URL. "
+            "Requests for any other name are rejected, which blocks DNS rebinding attacks."
+        ),
+    )
 
     @field_validator("timezone")
     @classmethod
@@ -100,13 +226,27 @@ class Config(_Strict):
         return value
 
 
-def _format_validation_error(exc: ValidationError) -> str:
-    lines = []
-    for error in exc.errors():
-        location = ".".join(str(part) for part in error["loc"]) or "config"
-        message = error["msg"].removeprefix("Value error, ")
-        lines.append(f"{location}: {message}")
-    return "\n".join(lines)
+def _field_errors(exc: ValidationError) -> list[FieldError]:
+    return [
+        FieldError(
+            ".".join(str(part) for part in error["loc"]),
+            error["msg"].removeprefix("Value error, "),
+        )
+        for error in exc.errors()
+    ]
+
+
+def validate_config_data(data: object) -> tuple[Config | None, list[FieldError]]:
+    if not isinstance(data, dict):
+        return None, [FieldError("", "the document must be a mapping of settings")]
+    try:
+        return Config.model_validate(data), []
+    except ValidationError as exc:
+        return None, _field_errors(exc)
+
+
+def config_schema() -> dict[str, Any]:
+    return Config.model_json_schema(by_alias=True)
 
 
 def parse_config(text: str) -> Config:
@@ -114,12 +254,10 @@ def parse_config(text: str) -> Config:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ConfigError(f"Invalid YAML: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ConfigError("config: the document must be a mapping of settings")
-    try:
-        return Config.model_validate(data)
-    except ValidationError as exc:
-        raise ConfigError(_format_validation_error(exc)) from exc
+    config, errors = validate_config_data(data)
+    if config is None:
+        raise ConfigError(errors)
+    return config
 
 
 def load_config(path: Path) -> Config:
@@ -141,4 +279,20 @@ def write_config_text(path: Path, text: str) -> Config:
     except FileNotFoundError:
         mode = 0o644
     write_atomic(path, text, mode=mode)
+    return config
+
+
+def dump_config(data: dict[str, Any]) -> str:
+    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+
+
+def write_config_data(path: Path, data: dict[str, Any]) -> Config:
+    config, errors = validate_config_data(data)
+    if config is None:
+        raise ConfigError(errors)
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o644
+    write_atomic(path, dump_config(data), mode=mode)
     return config
