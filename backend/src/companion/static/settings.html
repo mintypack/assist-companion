@@ -626,8 +626,15 @@ function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
+// Deep equality where object key order does not matter and array order does.
 function same(a, b) {
-  return JSON.stringify(a) === JSON.stringify(b);
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => same(x, b[i]));
+  }
+  if (!isObject(a) || !isObject(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => k in b && same(a[k], b[k]));
 }
 
 function isObject(value) {
@@ -945,11 +952,12 @@ async function runValidate() {
 
 async function save() {
   const before = state.status;
+  const sent = clone(state.draft);
   state.busy = "saving";
   state.status = "reloading";
   render();
   try {
-    const result = await api("PUT", "/api/settings/config", { config: state.draft });
+    const result = await api("PUT", "/api/settings/config", { config: sent });
     state.busy = "";
     if (result.status === 400 && result.body && Array.isArray(result.body.errors)) {
       state.status = before;
@@ -960,11 +968,17 @@ async function save() {
     } else if (!result.ok) {
       state.status = before;
       flash("Nothing was saved: " + apiError(result));
-    } else {
+    } else if (same(sent, state.draft)) {
       applyState(result.body, true);
       flash(result.body.runtime_error
         ? "Saved, but the backend could not start. See Overview."
         : "Saved. Backend reloaded with the new config.");
+    } else {
+      // Edits made while saving stay in the draft and show as the remaining changes
+      const newer = state.draft;
+      applyState(result.body, true);
+      state.draft = newer;
+      flash("Saved. Changes made while saving are not saved yet.");
     }
   } catch (exc) {
     state.busy = "";
@@ -1252,11 +1266,12 @@ function textValue(path, text) {
   return text;
 }
 
-// Whole numbers are stored as numbers; anything else is kept as typed so the server reports it.
+// Numbers are stored as numbers; anything else is kept as typed so the server reports it.
 function numberValue(path, text) {
   const trimmed = text.trim();
   if (trimmed === "" && !isRequired(path)) return undefined;
-  if (/^-?(0|[1-9]\d*)$/.test(trimmed)) return Number(trimmed);
+  const number = Number(trimmed);
+  if (trimmed !== "" && Number.isFinite(number)) return number;
   return text;
 }
 

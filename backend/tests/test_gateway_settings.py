@@ -541,6 +541,7 @@ def test_settings_page_shell(tmp_path):
             "Validate",
             "Save and apply",
             "Set ADMIN_PASSWORD in the container environment",
+            "Changes made while saving are not saved yet.",
         ):
             assert text in page
 
