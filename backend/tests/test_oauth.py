@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import httpx2
 import pytest
-from conftest import OAuthMcp, free_port
+from conftest import OAuthMcp, free_port, wait_for
 from fixtures import http_server
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
@@ -112,7 +112,10 @@ def test_sdk_error_log_for_login_required_is_hidden(caplog: pytest.LogCaptureFix
             raise exc
         except Exception:
             sdk.exception("OAuth flow error")
-    assert [r.exc_info[1].__class__ for r in caplog.records if r.exc_info] == [ValueError]
+    assert [(r.getMessage(), r.exc_info) for r in caplog.records] == [
+        ("OAuth flow error (ValueError)", None)
+    ]
+    assert "other" not in caplog.text
 
 
 def logins_with(tmp_path: Path) -> tuple[OAuthLogins, list[str]]:
@@ -191,14 +194,103 @@ async def test_finish_rejects_url_without_code(
 
 
 @pytest.mark.anyio
-async def test_finish_reports_provider_error(tmp_path: Path, oauth_mcp: OAuthMcp) -> None:
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        ("access_denied", "The login was denied. Start again."),
+        ("temporarily_unavailable", "The provider is temporarily unavailable. Start again."),
+        ("<b>evil-value</b>", "The provider refused the login. Start again."),
+    ],
+)
+async def test_finish_reports_provider_error(
+    tmp_path: Path, oauth_mcp: OAuthMcp, error: str, message: str
+) -> None:
     logins, _ = logins_with(tmp_path)
     try:
         pending = await logins.start("o", McpServerConfig(type="http", url=oauth_mcp.url))
+        pasted = f"{REDIRECT_URI}?{urlencode({'error': error, 'state': 'x'})}"
         with pytest.raises(OAuthLoginError) as err:
-            await logins.finish("o", f"{REDIRECT_URI}?error=access_denied&state=x")
-        assert str(err.value) == "The provider refused the login (access_denied). Start again."
+            await logins.finish("o", pasted)
+        assert str(err.value) == message
         assert logins.pending("o") == pending
+    finally:
+        logins.cancel_all()
+
+
+def login_tasks() -> list[asyncio.Task[Any]]:
+    return [
+        t for t in asyncio.all_tasks() if t.get_name().startswith("oauth-login-") and not t.done()
+    ]
+
+
+@pytest.mark.anyio
+async def test_concurrent_start_keeps_one_login(tmp_path: Path, oauth_mcp: OAuthMcp) -> None:
+    logins, _ = logins_with(tmp_path)
+    cfg = McpServerConfig(type="http", url=oauth_mcp.url)
+    first, second = await asyncio.gather(
+        logins.start("o", cfg), logins.start("o", cfg), return_exceptions=True
+    )
+    assert isinstance(first, OAuthLoginError)
+    assert str(first) == "Login was cancelled. Start again."
+    assert isinstance(second, oauth.PendingLogin)
+    assert logins.pending("o") == second
+    assert len(login_tasks()) == 1
+    logins.cancel_all()
+    await wait_for(lambda: login_tasks() == [])
+
+
+@pytest.mark.anyio
+async def test_cancel_all_during_start_fails_the_start(
+    tmp_path: Path, oauth_mcp: OAuthMcp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = oauth_mcp.provider
+    register = provider.register_client
+
+    async def slow_register(client_info: OAuthClientInformationFull) -> None:
+        await register(client_info)
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(provider, "register_client", slow_register)
+    logins, _ = logins_with(tmp_path)
+    starting = asyncio.create_task(
+        logins.start("o", McpServerConfig(type="http", url=oauth_mcp.url))
+    )
+    await wait_for(lambda: "/register" in provider.hits)
+    logins.cancel_all()
+    with pytest.raises(OAuthLoginError) as err:
+        await starting
+    assert str(err.value) == "Login was cancelled. Start again."
+    assert logins.pending("o") is None
+    await wait_for(lambda: login_tasks() == [])
+
+
+@pytest.mark.anyio
+# The fixture serializes a token it was given in the wrong shape on purpose
+@pytest.mark.filterwarnings("ignore:Pydantic serializer warnings:UserWarning")
+async def test_malformed_token_response_is_not_echoed(
+    tmp_path: Path,
+    oauth_mcp: OAuthMcp,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def bad_exchange(client: Any, authorization_code: Any) -> OAuthToken:
+        return OAuthToken.model_construct(
+            access_token="leaky-access-token", token_type="Bearer", expires_in="soon"
+        )
+
+    monkeypatch.setattr(oauth_mcp.provider, "exchange_authorization_code", bad_exchange)
+    logins, woken = logins_with(tmp_path)
+    try:
+        pending = await logins.start("o", McpServerConfig(type="http", url=oauth_mcp.url))
+        with caplog.at_level(logging.DEBUG):
+            with pytest.raises(OAuthLoginError) as err:
+                await logins.finish("o", await follow(pending.authorization_url))
+        assert str(err.value) == (
+            "Login failed: the provider's token response was rejected. Start again."
+        )
+        assert "leaky-access-token" not in caplog.text
+        assert woken == []
+        assert not FileTokenStorage(tmp_path / "oauth" / "o.json").has_tokens()
     finally:
         logins.cancel_all()
 

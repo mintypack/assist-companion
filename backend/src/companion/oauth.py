@@ -8,7 +8,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
+from mcp.client.auth import (
+    OAuthClientProvider,
+    OAuthFlowError,
+    OAuthRegistrationError,
+    OAuthTokenError,
+    TokenStorage,
+)
 from mcp.shared.auth import (
     AuthorizationCodeResult,
     OAuthClientInformationFull,
@@ -59,15 +65,16 @@ def _is_state_mismatch(exc: BaseException) -> bool:
 
 
 class _SdkLogFilter(logging.Filter):
-    """Drop the SDK's error log for a flow that stopped on purpose, and keep the state values
-    of a state mismatch out of the log."""
+    """Drop the SDK's error log for a flow that stopped on purpose. Other exception records
+    keep only the exception type, since SDK error text and chained validation errors can
+    quote state values, tokens, or client secrets."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         exc = record.exc_info[1] if record.exc_info else None
         if isinstance(exc, LoginRequired | _LoginExpired):
             return False
-        if exc is not None and _is_state_mismatch(exc):
-            record.msg = "OAuth flow error: state parameter mismatch"
+        if exc is not None:
+            record.msg = f"{record.getMessage()} ({type(exc).__name__})"
             record.args = None
             record.exc_info = None
             record.exc_text = None
@@ -256,9 +263,22 @@ class PendingLogin:
 
 @dataclass
 class _Login:
-    pending: PendingLogin
     task: asyncio.Task[None]
     code: asyncio.Future[AuthorizationCodeResult]
+    # Set once the server has asked for a login and the URL is known
+    pending: PendingLogin | None = None
+
+
+# RFC 6749 section 4.1.2.1 authorization error codes
+_PROVIDER_ERRORS = {
+    "access_denied": "The login was denied.",
+    "invalid_request": "The provider rejected the login request as invalid.",
+    "unauthorized_client": "The provider does not allow this client to log in this way.",
+    "unsupported_response_type": "The provider does not support this kind of login.",
+    "invalid_scope": "The provider rejected the requested scope.",
+    "server_error": "The provider had an internal error.",
+    "temporarily_unavailable": "The provider is temporarily unavailable.",
+}
 
 
 def _leaves(exc: BaseException) -> list[BaseException]:
@@ -276,6 +296,11 @@ def _login_failure(exc: BaseException) -> str:
             return "Login expired. Start again."
         if _is_state_mismatch(leaf):
             return "Login failed: the state did not match. Start again."
+        # These messages can quote the provider's response, which may hold tokens or secrets
+        if isinstance(leaf, OAuthTokenError):
+            return "Login failed: the provider's token response was rejected. Start again."
+        if isinstance(leaf, OAuthRegistrationError):
+            return "Login failed: the provider rejected the client registration. Start again."
         if isinstance(leaf, OAuthFlowError | TokenFileError):
             return str(leaf)
     first = leaves[0]
@@ -309,24 +334,31 @@ class OAuthLogins:
             self._run(server_id, config, published, code), name=f"oauth-login-{server_id}"
         )
         task.add_done_callback(_retrieve)
+        # Tracked before the first await so cancel and cancel_all reach a login still starting
+        login = _Login(task, code)
+        self._logins[server_id] = login
         try:
             await asyncio.wait([published, task], return_when=asyncio.FIRST_COMPLETED)
         except asyncio.CancelledError:
+            self._forget(server_id, login)
             task.cancel()
             raise
+        if self._logins.get(server_id) is not login or task.cancelled():
+            self._forget(server_id, login)
+            task.cancel()
+            raise OAuthLoginError("Login was cancelled. Start again.")
         if not published.done():
-            published.cancel()
+            self._forget(server_id, login)
             exc = task.exception()
             if exc is None:
                 raise OAuthLoginError("This server did not ask for a login.")
             raise OAuthLoginError(_login_failure(exc))
-        pending = published.result()
-        self._logins[server_id] = _Login(pending, task, code)
-        return pending
+        login.pending = published.result()
+        return login.pending
 
     async def finish(self, server_id: str, pasted_url: str) -> datetime | None:
         login = self._logins.get(server_id)
-        if login is None:
+        if login is None or login.pending is None:
             raise OAuthLoginError("No login in progress. Start again.")
         if login.task.done():
             self._forget(server_id, login)
@@ -336,8 +368,8 @@ class OAuthLogins:
             raise OAuthLoginError(_login_failure(exc))
         query = parse_qs(urlsplit(pasted_url.strip()).query)
         if "code" not in query and "error" in query:
-            error = query["error"][0]
-            raise OAuthLoginError(f"The provider refused the login ({error}). Start again.")
+            reason = _PROVIDER_ERRORS.get(query["error"][0], "The provider refused the login.")
+            raise OAuthLoginError(f"{reason} Start again.")
         codes = query.get("code")
         if not codes or not codes[0]:
             raise OAuthLoginError("That URL has no code parameter. Copy the whole address bar.")
