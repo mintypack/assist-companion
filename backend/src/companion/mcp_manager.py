@@ -92,13 +92,13 @@ def _auth_kind(
     return "oauth" if has_tokens else "none"
 
 
-def _login_required(exc: BaseException) -> bool:
+def login_required(exc: BaseException) -> bool:
     if isinstance(exc, BaseExceptionGroup):
         return exc.subgroup(LoginRequired) is not None
     return isinstance(exc, LoginRequired)
 
 
-def _describe(exc: BaseException) -> str:
+def describe_error(exc: BaseException) -> str:
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
         exc = exc.exceptions[0]
     if isinstance(exc, MCPError):
@@ -121,7 +121,7 @@ def _connection_lost(exc: Exception) -> bool:
     return isinstance(exc, httpx2.HTTPError)
 
 
-async def _list_all_tools(client: Client) -> list[Tool]:
+async def list_all_tools(client: Client) -> list[Tool]:
     tools: list[Tool] = []
     cursor: str | None = None
     while True:
@@ -208,9 +208,9 @@ class McpManager:
             return f"Error: tool timed out after {self._call_timeout:g}s"
         except Exception as exc:
             if _connection_lost(exc):
-                self._lose(server, client, _describe(exc))
+                self._lose(server, client, describe_error(exc))
                 return f"Error: server {server.name} is not connected"
-            return f"Error: {_describe(exc)}"
+            return f"Error: {describe_error(exc)}"
         return self._format(result)
 
     async def aclose(self) -> None:
@@ -347,7 +347,7 @@ class McpManager:
                         client = await stack.enter_async_context(
                             self._connect(server.name, server.config)
                         )
-                        listed = await _list_all_tools(client)
+                        listed = await list_all_tools(client)
                 except TimeoutError:
                     raise TimeoutError(
                         f"connect timed out after {self._connect_timeout:g}s"
@@ -372,13 +372,13 @@ class McpManager:
             # A connection already marked lost keeps the error that ended it
             if server.stopping or (connected and server.status.state != "connected"):
                 return connected
-            if _login_required(exc):
+            if login_required(exc):
                 server.status.state = "needs_login"
                 server.status.auth = "oauth"
                 server.status.error = NEEDS_LOGIN_ERROR
                 logger.info("MCP server %s needs sign-in", server.name)
             else:
                 server.status.state = "error"
-                server.status.error = _describe(exc)
+                server.status.error = describe_error(exc)
                 logger.warning("MCP server %s failed: %s", server.name, server.status.error)
         return connected

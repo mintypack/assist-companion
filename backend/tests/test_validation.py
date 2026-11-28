@@ -1,0 +1,139 @@
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import EXAMPLES, OAuthMcp
+
+from companion.config import McpServerConfig
+from companion.oauth import FileTokenStorage
+from companion.secret_store import SecretStore
+from companion.validation import probe_server, validate
+
+FIXTURES = Path(__file__).parent / "fixtures"
+LLM = {"base_url": "http://llm.invalid/v1", "model": "m", "api_key": ""}
+
+
+def stdio(**kw: Any) -> dict[str, Any]:
+    base = {
+        "type": "stdio",
+        "command": sys.executable,
+        "args": [str(FIXTURES / "stdio_server.py")],
+    }
+    return base | kw
+
+
+def secrets(tmp_path: Path, **env: str) -> SecretStore:
+    return SecretStore(tmp_path / "s", environ=env)
+
+
+async def run(tmp_path: Path, data: object, store: SecretStore, probe: bool = True) -> Any:
+    return await validate(data, store, EXAMPLES / "characters", tmp_path / "oauth", probe)
+
+
+@pytest.mark.anyio
+async def test_validate_reports_field_errors_without_probing(tmp_path: Path) -> None:
+    data = {"llm": LLM, "mcpServers": {"fx": stdio(), "bad": {"type": "stdio"}}}
+    result = await run(tmp_path, data, secrets(tmp_path))
+    assert result["servers"] == []
+    assert any(e["path"].startswith("mcpServers.bad") for e in result["errors"])
+
+
+@pytest.mark.anyio
+async def test_validate_reports_unknown_character_and_missing_secret(tmp_path: Path) -> None:
+    data = {"llm": LLM | {"api_key": "${KEY}"}, "character": "nobody"}
+    result = await run(tmp_path, data, secrets(tmp_path))
+    paths = {e["path"]: e["message"] for e in result["errors"]}
+    assert "character" in paths
+    assert paths["llm.api_key"] == "secret KEY is not set"
+
+
+@pytest.mark.anyio
+async def test_validate_reports_missing_secrets_at_exact_paths(tmp_path: Path) -> None:
+    data = {
+        "llm": LLM,
+        "mcpServers": {
+            "a": stdio(env={"TOKEN": "${T1}"}),
+            "ha": {
+                "type": "http",
+                "url": "http://x.invalid/mcp",
+                "headers": {"Authorization": "${T2}"},
+            },
+            "g": {
+                "type": "http",
+                "url": "http://x.invalid/mcp",
+                "oauth": {"clientId": "id", "clientSecret": "${T3}"},
+            },
+        },
+    }
+    result = await run(tmp_path, data, secrets(tmp_path))
+    paths = {e["path"] for e in result["errors"]}
+    assert paths == {
+        "mcpServers.a.env.TOKEN",
+        "mcpServers.ha.headers.Authorization",
+        "mcpServers.g.oauth.clientSecret",
+    }
+    assert result["servers"] == []
+
+
+@pytest.mark.anyio
+async def test_validate_probes_servers(tmp_path: Path, oauth_mcp: OAuthMcp) -> None:
+    data = {
+        "llm": LLM,
+        "mcpServers": {
+            "fx": stdio(disabled=["add"]),
+            "broken": stdio(command="/nonexistent/command", args=[]),
+            "o": {"type": "http", "url": oauth_mcp.url},
+        },
+    }
+    result = await run(tmp_path, data, secrets(tmp_path))
+    assert result["errors"] == []
+    by_id = {s["id"]: s for s in result["servers"]}
+    assert by_id["fx"]["state"] == "ok"
+    assert by_id["fx"]["connect_ms"] is not None
+    tools = {t["name"]: t for t in by_id["fx"]["tools"]}
+    assert tools["echo"]["exposed_name"] == "fx__echo"
+    assert tools["add"]["disabled"] is True
+    assert by_id["broken"]["state"] == "error"
+    assert by_id["broken"]["error"]
+    assert by_id["o"]["state"] == "needs_login"
+
+
+@pytest.mark.anyio
+async def test_validate_without_probe_skips_servers(tmp_path: Path) -> None:
+    result = await run(
+        tmp_path, {"llm": LLM, "mcpServers": {"fx": stdio()}}, secrets(tmp_path), False
+    )
+    assert result == {"errors": [], "servers": []}
+
+
+@pytest.mark.anyio
+async def test_probe_does_not_start_login(tmp_path: Path, oauth_mcp: OAuthMcp) -> None:
+    config = McpServerConfig(type="http", url=oauth_mcp.url)
+    result = await probe_server("o", config, secrets(tmp_path), tmp_path / "oauth")
+    assert result.state == "needs_login"
+    assert "/authorize" not in oauth_mcp.provider.hits
+    assert not FileTokenStorage(tmp_path / "oauth" / "o.json").has_tokens()
+
+
+@pytest.mark.anyio
+async def test_probe_timeout_is_an_error(tmp_path: Path) -> None:
+    config = McpServerConfig(
+        type="stdio", command=sys.executable, args=["-c", "import time; time.sleep(30)"]
+    )
+    result = await probe_server("slow", config, secrets(tmp_path), tmp_path / "oauth", timeout=0.5)
+    assert result.state == "error"
+    assert result.error == "connect timed out after 0.5s"
+
+
+@pytest.mark.anyio
+async def test_probe_error_hides_secret_values(tmp_path: Path) -> None:
+    config = McpServerConfig(
+        type="stdio",
+        command=sys.executable,
+        args=["-c", "import sys; sys.exit('boom hunter2')"],
+        env={"K": "${S}"},
+    )
+    result = await probe_server("x", config, secrets(tmp_path, S="hunter2"), tmp_path / "oauth")
+    assert result.state == "error"
+    assert result.error is not None and "hunter2" not in result.error
