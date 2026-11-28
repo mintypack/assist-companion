@@ -55,13 +55,7 @@ class ConfigBody(BaseModel):
 
 
 class ValidateBody(BaseModel):
-    """Either `config` (the parsed document) or `text` (YAML, parsed here) must be given.
-
-    `text` exists for the stopgap settings page, which has no YAML parser.
-    """
-
-    config: Any = None
-    text: str | None = None
+    config: Any
     probe: bool = False
 
 
@@ -298,22 +292,11 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
     async def get_settings(request: Request) -> dict[str, Any]:
         return settings_state(holder, client_count(request))
 
-    @router.post("/api/settings/validate", response_model=None)
-    async def validate_config(body: ValidateBody) -> dict[str, Any] | JSONResponse:
-        data = body.config
-        if body.text is not None:
-            try:
-                data = load_yaml(body.text)
-            except ConfigError as exc:
-                return {"errors": field_errors(exc.errors), "servers": []}
-        elif "config" not in body.model_fields_set:
-            return JSONResponse(
-                {"detail": [{"loc": ["body"], "msg": "config or text is required"}]},
-                status_code=422,
-            )
+    @router.post("/api/settings/validate")
+    async def validate_config(body: ValidateBody) -> dict[str, Any]:
         paths = holder.paths
         return await validate(
-            data, holder.current.secrets, paths.characters, paths.data / "oauth", body.probe
+            body.config, holder.current.secrets, paths.characters, paths.data / "oauth", body.probe
         )
 
     @router.put("/api/settings/config", response_model=None)

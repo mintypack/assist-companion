@@ -193,14 +193,11 @@ def test_validate_does_not_write(tmp_path):
         assert current(client) is before
 
 
-def test_validate_accepts_yaml_text(tmp_path):
+def test_validate_requires_config(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
-        r = client.post("/api/settings/validate", json={"text": VALID, "probe": True})
-        assert r.json() == {"errors": [], "servers": []}
-        r = client.post("/api/settings/validate", json={"text": "llm: [\n"})
-        [error] = r.json()["errors"]
-        assert error["path"] == "" and "YAML" in error["message"]
         r = client.post("/api/settings/validate", json={"probe": True})
+        assert r.status_code == 422
+        r = client.post("/api/settings/validate", json={"text": VALID, "probe": True})
         assert r.status_code == 422
 
 
@@ -535,17 +532,37 @@ def test_same_origin_writes_work(tmp_path):
         assert r.status_code == 204
 
 
-def test_settings_page_shows_warning_text(tmp_path):
+def test_settings_page_shell(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
         page = client.get("/settings").text
-        assert "Set ADMIN_PASSWORD to protect this page." in page
+        assert 'id="nav"' in page
+        for text in (
+            "Unsaved changes",
+            "Validate",
+            "Save and apply",
+            "Set ADMIN_PASSWORD in the container environment",
+        ):
+            assert text in page
 
 
-def test_settings_page_uses_new_routes(tmp_path):
+def test_settings_page_has_no_svg_fonts_or_inner_html(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
         page = client.get("/settings").text
-        assert "/api/settings/config/raw" in page and "/api/settings/validate" in page
-        assert "config_raw" in page and "config_text" not in page
+        assert "<svg" not in page
+        assert "fonts.googleapis" not in page
+        assert "innerHTML" not in page
+
+
+def test_settings_page_uses_settings_routes(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        for route in (
+            "/api/settings/validate",
+            "/api/settings/config",
+            "/api/settings/config/raw",
+            "/api/settings/secrets/",
+        ):
+            assert route in page
 
 
 def test_unreadable_secrets_file_keeps_settings_usable(tmp_path):
@@ -559,12 +576,6 @@ def test_unreadable_secrets_file_keeps_settings_usable(tmp_path):
         r = client.put("/api/settings/secrets/NEW_KEY", json={"value": "v-secret"})
         assert r.status_code == 400 and "v-secret" not in r.text
         assert client.delete("/api/settings/secrets/NEW_KEY").status_code == 400
-
-
-def test_empty_tools_table_label_covers_deferred_tools(tmp_path):
-    with app_client(tmp_path, FakeLLM([])) as client:
-        page = client.get("/settings").text
-        assert '"No MCP tools"' in page and "No tools loaded" not in page
 
 
 def run_turn(client: TestClient, text: str) -> None:
@@ -664,8 +675,6 @@ def test_deeply_nested_yaml_is_an_error_not_a_crash(tmp_path):
         r = client.put("/api/settings/config/raw", json={"text": DEEP_YAML})
         assert r.status_code == 400
         assert r.json() == {"error": "Invalid YAML: nested too deeply"}
-        r = client.post("/api/settings/validate", json={"text": DEEP_YAML})
-        assert r.json()["errors"] == [{"path": "", "message": "Invalid YAML: nested too deeply"}]
         paths.config.write_text(DEEP_YAML)
         body = client.get("/api/settings").json()
         assert body["errors"] == [{"path": "", "message": "Invalid YAML: nested too deeply"}]

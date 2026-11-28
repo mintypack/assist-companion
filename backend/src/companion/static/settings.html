@@ -3,305 +3,1746 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Companion settings</title>
+<title>Companion admin</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 0; background: #f6f6f6; color: #222; }
-  main { max-width: 960px; margin: 0 auto; padding: 16px; }
-  header { display: flex; justify-content: space-between; align-items: baseline; }
-  h1 { font-size: 1.2rem; margin: 0 0 8px; }
-  h2 { font-size: 1rem; margin: 20px 0 8px; }
-  section { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 12px; margin-bottom: 12px; }
-  textarea { width: 100%; box-sizing: border-box; min-height: 360px; font-family: ui-monospace, monospace; font-size: 0.9rem; }
-  table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
-  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #eee; vertical-align: top; }
-  button { padding: 4px 10px; }
-  .warning { background: #fff3cd; border: 1px solid #e0c060; border-radius: 6px; padding: 10px; margin-bottom: 12px; }
-  .note { font-size: 0.8rem; color: #666; margin: 0 0 12px; }
-  .error { color: #a01010; white-space: pre-wrap; }
-  .ok { color: #1a6b1a; white-space: pre-wrap; }
-  .muted { color: #888; }
-  .hidden { display: none; }
+.app{
+  --bg:#f6f6f7;--panel:#ffffff;--panel-2:#f1f1f3;--hover:#ececef;
+  --border:#e3e3e7;--border-strong:#d2d2d8;
+  --text:#18181b;--muted:#5d5f67;--faint:#6e7179;
+  --accent:#4c4fd0;--accent-hover:#3f42bb;--accent-soft:#ecedff;--accent-text:#3a3db3;--on-accent:#ffffff;
+  --ok:#157a3a;--ok-soft:#e6f5eb;--ok-dot:#22a355;
+  --warn:#965400;--warn-soft:#fdf2dd;--warn-dot:#e29a1a;
+  --err:#c02626;--err-soft:#fdeceb;--err-dot:#e0443e;
+  --info:#3a3db3;--info-soft:#ecedff;
+  --shadow:0 1px 2px rgba(16,16,20,.05),0 1px 1px rgba(16,16,20,.03);
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono","Cascadia Mono",Menlo,Consolas,monospace;
+  font-family:var(--sans);font-size:14px;line-height:1.45;color:var(--text);background:var(--bg);
+  -webkit-font-smoothing:antialiased;min-height:100%;position:relative;
+  container-type:inline-size;
+}
+.app.dark{
+  --bg:#0c0d0f;--panel:#141518;--panel-2:#1a1b1f;--hover:#212227;
+  --border:#25272c;--border-strong:#33353c;
+  --text:#ececef;--muted:#a3a5ad;--faint:#8f929a;
+  --accent:#8e91f7;--accent-hover:#a3a6ff;--accent-soft:#23244a;--accent-text:#b7b9ff;--on-accent:#0c0d0f;
+  --ok:#5fd88a;--ok-soft:#10291a;--ok-dot:#3fc46f;
+  --warn:#f4b851;--warn-soft:#302410;--warn-dot:#e6a33a;
+  --err:#ff8a84;--err-soft:#371618;--err-dot:#f0605a;
+  --info:#b7b9ff;--info-soft:#23244a;
+  --shadow:none;
+  color-scheme:dark;
+}
+.app *{box-sizing:border-box}
+.app h1,.app h2,.app h3,.app p{margin:0}
+.app .mono,.app code,.app pre{font-family:var(--mono);font-size:12.5px}
+.app a{color:var(--accent-text)}
+.app button{font:inherit;color:inherit}
+
+/* Header */
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:5}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{width:22px;height:22px;border-radius:7px;background:var(--accent);position:relative;flex:none}
+.logo::after{content:"";position:absolute;left:6px;top:7px;width:10px;height:5px;border-radius:0 0 6px 6px;background:var(--on-accent)}
+.brand-name{font-weight:650;letter-spacing:-.01em}
+.brand-sub{color:var(--muted);font-size:13px;padding-left:10px;border-left:1px solid var(--border)}
+.top-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.top-meta{color:var(--muted);font-size:12px}
+
+/* Status pill + dots */
+.pill{display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 10px;border-radius:999px;font-size:12.5px;font-weight:550;
+  border:1px solid var(--border);background:var(--panel-2);color:var(--text);white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+.pill.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+.pill.ok .dot{background:var(--ok-dot)}
+.pill.err{background:var(--err-soft);border-color:transparent;color:var(--err)}
+.pill.err .dot{background:var(--err-dot)}
+.pill.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.pill.warn .dot{background:var(--warn-dot)}
+.pill.busy .dot{background:var(--accent);animation:pulse 1s ease-in-out infinite}
+.pill.busy{background:var(--accent-soft);border-color:transparent;color:var(--accent-text)}
+@keyframes pulse{50%{opacity:.25}}
+
+/* Badges */
+.badge{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:550;
+  background:var(--panel-2);color:var(--muted);white-space:nowrap;border:1px solid var(--border)}
+.badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.9}
+.badge.plain::before{display:none}
+.badge.ok{background:var(--ok-soft);color:var(--ok);border-color:transparent}
+.badge.warn{background:var(--warn-soft);color:var(--warn);border-color:transparent}
+.badge.err{background:var(--err-soft);color:var(--err);border-color:transparent}
+.badge.info{background:var(--info-soft);color:var(--info);border-color:transparent}
+.badge.busy::before{animation:pulse 1s ease-in-out infinite}
+.tag{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:5px;font-family:var(--mono);font-size:11.5px;
+  background:var(--panel-2);border:1px solid var(--border);color:var(--muted)}
+
+/* Shell */
+.shell{display:flex;flex-wrap:wrap;align-items:stretch;min-height:calc(100vh - 51px)}
+.side{flex:1 1 220px;max-width:232px;padding:16px 10px;border-right:1px solid var(--border);background:var(--panel);
+  display:flex;flex-direction:column;gap:16px}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:36px;padding:0 10px;border:0;border-radius:8px;
+  background:transparent;color:var(--muted);text-align:left;cursor:pointer;font-weight:500;white-space:nowrap}
+.nav-item:hover{background:var(--hover);color:var(--text)}
+.nav-item.active{background:var(--accent-soft);color:var(--accent-text);font-weight:600}
+.count{min-width:20px;height:20px;padding:0 6px;border-radius:999px;font-size:11.5px;font-weight:650;display:inline-flex;align-items:center;justify-content:center}
+.count.err{background:var(--err-dot);color:#fff}
+.count.warn{background:var(--warn-soft);color:var(--warn)}
+.side-foot{margin-top:auto;padding:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+.main{flex:999 1 560px;min-width:0;display:flex;flex-direction:column}
+.content{padding:24px 28px 32px;display:flex;flex-direction:column;gap:16px;max-width:1080px;width:100%}
+
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:4px}
+.page-head h1{font-size:20px;font-weight:650;letter-spacing:-.015em}
+.sub{color:var(--muted);margin-top:2px}
+.crumbs{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;margin-bottom:4px}
+.crumbs button{border:0;background:none;padding:0;color:var(--accent-text);cursor:pointer}
+
+/* Cards */
+.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 18px;border-bottom:1px solid var(--border)}
+.card-head h2{font-size:14px;font-weight:650}
+.card-hint{color:var(--muted);font-size:13px}
+.card-body{padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+.card-note{padding:10px 18px;background:var(--panel-2);color:var(--muted);font-size:13px;border-top:1px solid var(--border)}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.stat{padding:14px 16px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.stat-label{font-size:12px;color:var(--muted);font-weight:550}
+.stat-value{font-size:18px;font-weight:650;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat-value.mono{font-size:14px;font-weight:600;padding-top:3px}
+.stat-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dots{display:flex;gap:4px;padding-top:2px}
+.dots span{width:10px;height:10px;border-radius:3px;background:var(--border-strong)}
+.dots .ok{background:var(--ok-dot)}.dots .warn{background:var(--warn-dot)}.dots .err{background:var(--err-dot)}.dots .busy{background:var(--accent)}
+.kv{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0;padding:16px 18px}
+.kv div{min-width:0}
+.kv dt{font-size:12px;color:var(--muted);margin-bottom:2px}
+.kv dd{margin:0;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Banner */
+.banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;background:var(--warn-soft);color:var(--text)}
+.banner-mark{width:18px;height:18px;flex:none;background:var(--warn-dot);clip-path:polygon(50% 4%,98% 94%,2% 94%)}
+.banner-body{flex:1 1 320px}
+.banner strong{font-weight:650}
+.banner.err{background:var(--err-soft)}
+
+.errbox{margin:0;padding:12px 14px;border-radius:8px;background:var(--err-soft);color:var(--err);white-space:pre-wrap;word-break:break-word;line-height:1.55}
+.warnbox{padding:12px 14px;border-radius:8px;background:var(--warn-soft);color:var(--warn)}
+.okbox{padding:12px 14px;border-radius:8px;background:var(--ok-soft);color:var(--ok)}
+.muted{color:var(--muted)}
+
+/* Attention list */
+.rows{display:flex;flex-direction:column}
+.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 18px;border-top:1px solid var(--border)}
+.row:first-child{border-top:0}
+.row-main{flex:1 1 280px;min-width:0;display:flex;flex-direction:column;gap:2px}
+.row-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600}
+.row-sub{color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis}
+
+/* Buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 12px;border-radius:8px;
+  border:1px solid var(--border-strong);background:var(--panel);color:var(--text);font-weight:550;font-size:13px;cursor:pointer;text-decoration:none;white-space:nowrap}
+.app a.btn{color:var(--text)}
+.btn:hover{background:var(--hover)}
+.btn.sm{height:28px;padding:0 10px;font-size:12.5px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.primary:hover{background:var(--accent-hover)}
+.btn.ghost{border-color:transparent;background:transparent}
+.btn.ghost:hover{background:var(--hover)}
+.btn.danger{color:var(--err);border-color:var(--border-strong)}
+.btn.danger-solid{background:var(--err-dot);border-color:var(--err-dot);color:#fff}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+.btn:focus-visible,.nav-item:focus-visible,.input:focus-visible,.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.link{border:0;background:none;padding:0;color:var(--accent-text);cursor:pointer;font-size:12.5px;font-weight:550}
+.actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+
+/* Forms */
+.field{display:grid;grid-template-columns:minmax(0,280px) minmax(0,1fr);gap:8px 28px;padding:14px 18px;border-top:1px solid var(--border)}
+.card-head + .field{border-top:0}
+.field.has-err{background:linear-gradient(var(--err-soft),var(--err-soft)) left/3px 100% no-repeat}
+.field-label label,.field-label .lbl-text{font-weight:600;display:inline}
+.mod{display:inline-flex;align-items:center;gap:5px;margin-left:8px;font-size:11.5px;color:var(--accent-text);font-weight:600}
+.mod::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.desc{color:var(--muted);font-size:13px;margin-top:2px}
+.field-ctl{display:flex;flex-direction:column;gap:6px;min-width:0}
+.def{font-size:12px;color:var(--faint)}
+.def .mono{font-size:11.5px}
+.input,.select{width:100%;height:34px;padding:0 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--panel);color:var(--text);font:inherit;font-size:13.5px}
+.input.mono{font-family:var(--mono);font-size:12.5px}
+.input::placeholder{color:var(--faint)}
+.input:focus,.select:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
+.input.invalid,.select.invalid{border-color:var(--err-dot);box-shadow:0 0 0 3px var(--err-soft)}
+.err-msg{color:var(--err);font-size:12.5px;font-weight:550;display:flex;gap:6px;align-items:flex-start}
+.err-msg::before{content:"";width:6px;height:6px;margin-top:6px;border-radius:50%;background:var(--err-dot);flex:none}
+.with-suffix{display:flex;align-items:center;max-width:260px}
+.with-suffix .input{border-radius:8px 0 0 8px}
+.suffix{height:34px;display:flex;align-items:center;padding:0 10px;border:1px solid var(--border-strong);border-left:0;border-radius:0 8px 8px 0;background:var(--panel-2);color:var(--muted);font-size:12.5px;white-space:nowrap}
+.seg{display:inline-flex;padding:3px;border-radius:9px;background:var(--panel-2);border:1px solid var(--border);gap:2px;flex-wrap:wrap}
+.seg button{height:28px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;font-weight:550;font-size:13px}
+.seg button.on{background:var(--panel);color:var(--text);box-shadow:0 0 0 1px var(--border-strong)}
+.combo{position:relative}
+.combo-list{position:absolute;left:0;right:0;top:38px;z-index:4;max-height:240px;overflow:auto;background:var(--panel);border:1px solid var(--border-strong);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:4px}
+.combo-opt{display:flex;justify-content:space-between;width:100%;padding:7px 9px;border:0;border-radius:6px;background:none;text-align:left;cursor:pointer;font-family:var(--mono);font-size:12.5px}
+.combo-opt:hover,.combo-opt.on,.combo-opt.active{background:var(--accent-soft);color:var(--accent-text)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 4px 0 10px;border-radius:7px;background:var(--panel-2);border:1px solid var(--border);font-family:var(--mono);font-size:12.5px}
+.chip.bad{background:var(--err-soft);border-color:var(--err-dot);color:var(--err)}
+.chip button{width:22px;height:22px;border:0;border-radius:5px;background:transparent;color:inherit;cursor:pointer;font-size:15px;line-height:1}
+.chip button:hover{background:var(--hover)}
+.inline-add{display:flex;gap:6px;max-width:420px}
+.kvrow{display:grid;grid-template-columns:minmax(0,1fr) 112px minmax(0,1.4fr) 34px;gap:6px;align-items:center}
+.kvrow.args{grid-template-columns:minmax(0,1fr) 34px}
+.icon-btn{width:34px;height:34px;border:1px solid var(--border-strong);border-radius:8px;background:var(--panel);cursor:pointer;color:var(--muted);font-size:16px}
+.icon-btn:hover{background:var(--hover);color:var(--text)}
+.kvhead{display:grid;grid-template-columns:minmax(0,1fr) 112px minmax(0,1.4fr) 34px;gap:6px;font-size:11.5px;color:var(--faint);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.form-foot{display:flex;justify-content:flex-end;gap:8px;padding:14px 18px;border-top:1px solid var(--border);background:var(--panel-2)}
+
+/* Switch */
+.switch{position:relative;display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--muted);white-space:nowrap}
+.switch input{position:absolute;opacity:0;width:1px;height:1px}
+.track{width:32px;height:18px;border-radius:999px;background:var(--border-strong);position:relative;flex:none;transition:background .15s}
+.track::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.switch input:checked + .track{background:var(--accent)}
+.switch input:checked + .track::after{transform:translateX(14px)}
+.switch input:focus-visible + .track{outline:2px solid var(--accent);outline-offset:2px}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)}
+
+/* MCP */
+.srv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.srv{display:flex;flex-direction:column}
+.srv-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:14px 16px 10px}
+.srv-name{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.srv-name .mono{font-size:14px;font-weight:650}
+.srv-target{padding:0 16px 12px;color:var(--muted);font-family:var(--mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srv-msg{margin:0 16px 12px}
+.srv-msg.errbox,.srv-msg.warnbox{font-size:12.5px;padding:9px 11px}
+.srv-foot{margin-top:auto;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--border);background:var(--panel-2)}
+.srv-foot .muted{font-size:12.5px}
+.conn{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap}
+.conn-main{flex:1 1 300px;display:flex;flex-direction:column;gap:6px}
+.conn-title{font-weight:650;font-size:15px}
+.tool-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px 18px;align-items:center;padding:12px 18px;border-top:1px solid var(--border)}
+.tool-row:first-child{border-top:0}
+.tool-name{font-family:var(--mono);font-size:13px;font-weight:600}
+.tool-desc{color:var(--muted);font-size:13px}
+.uses{font-size:12.5px;color:var(--muted);white-space:nowrap;text-align:right}
+.confirm{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:10px;background:var(--err-soft);color:var(--text)}
+.confirm-text{flex:1 1 300px}
+
+/* Tables */
+.table-wrap{overflow-x:auto}
+table.t{width:100%;border-collapse:collapse;font-size:13.5px}
+.t th{text-align:left;font-size:12px;font-weight:600;color:var(--muted);padding:10px 18px;border-bottom:1px solid var(--border);background:var(--panel-2);white-space:nowrap}
+.t td{padding:11px 18px;border-bottom:1px solid var(--border);vertical-align:middle}
+.t tr:last-child td{border-bottom:0}
+.t td.num{text-align:right;font-variant-numeric:tabular-nums}
+.t th.num{text-align:right}
+.edit-row td{background:var(--panel-2)}
+.usebar{display:inline-flex;align-items:center;gap:8px;justify-content:flex-end}
+.usebar .bar{width:72px;height:6px;border-radius:999px;background:var(--panel-2);border:1px solid var(--border);overflow:hidden}
+.usebar .bar span{display:block;height:100%;background:var(--accent)}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 18px;border-bottom:1px solid var(--border)}
+.toolbar .input{width:auto;flex:1 1 200px;max-width:320px}
+.toolbar .select{width:auto}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+/* Debug */
+.turn{border-top:1px solid var(--border)}
+.turn:first-of-type{border-top:0}
+.turn > summary{list-style:none;display:flex;align-items:center;gap:12px;padding:12px 18px;cursor:pointer;flex-wrap:wrap}
+.turn > summary::-webkit-details-marker{display:none}
+.turn > summary::before{content:"";width:0;height:0;border-left:6px solid var(--muted);border-top:5px solid transparent;border-bottom:5px solid transparent;transition:transform .15s}
+.turn[open] > summary::before{transform:rotate(90deg)}
+.turn > summary:hover{background:var(--hover)}
+.turn-id{font-weight:650}
+.turn-time{color:var(--muted)}
+.turn-user{flex:1 1 280px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.turn-meta{color:var(--muted);font-size:12.5px;white-space:nowrap}
+.turn-body{padding:4px 18px 18px 36px;display:flex;flex-direction:column;gap:12px}
+.turn-body h3{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:650;margin-top:6px}
+.part{border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.part > summary{display:flex;justify-content:space-between;gap:12px;padding:8px 12px;cursor:pointer;font-weight:550;font-size:13px;background:var(--panel-2)}
+.part > summary .mono{font-size:12px}
+.code{margin:0;padding:10px 12px;background:var(--panel-2);border-radius:6px;white-space:pre-wrap;word-break:break-word;line-height:1.55;font-size:12px;color:var(--text)}
+.part .code{border-radius:0;background:var(--panel);border-top:1px solid var(--border);max-height:220px;overflow:auto}
+.call{border:1px solid var(--border);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.call.failed{border-color:var(--err-dot)}
+.call-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.call-head .mono{font-weight:650}
+.call-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:10px}
+.lbl{font-size:11.5px;color:var(--faint);font-weight:600;text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px}
+.reply{padding:10px 12px;border-radius:8px;background:var(--accent-soft);color:var(--text)}
+.tokbar{display:flex;height:10px;border-radius:999px;background:var(--panel-2);border:1px solid var(--border);overflow:hidden}
+.tokbar span{display:block;height:100%}
+.s1{background:var(--accent)}.s2{background:var(--accent);opacity:.78}.s3{background:var(--accent);opacity:.56}.s4{background:var(--accent);opacity:.38}.s5{background:var(--accent);opacity:.22}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:9px;height:9px;border-radius:2px;display:inline-block}
+.tok-rows{display:flex;flex-direction:column;gap:8px;padding:14px 18px}
+.tok-row{display:grid;grid-template-columns:48px minmax(0,1fr) 150px;gap:12px;align-items:center;font-size:12.5px}
+.tok-track{position:relative;height:12px;border-radius:4px;background:var(--panel-2);border:1px solid var(--border);overflow:hidden}
+.tok-fill{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:3px}
+.tok-fill.high{background:var(--warn-dot)}
+.tok-val{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.log{height:340px;overflow:auto;background:var(--panel-2);font-family:var(--mono);font-size:12px;line-height:1.6;padding:8px 0}
+.log-line{display:grid;grid-template-columns:96px 52px 150px minmax(0,1fr);gap:10px;padding:0 18px;white-space:pre-wrap;word-break:break-word}
+.log-line:hover{background:var(--hover)}
+.lt{color:var(--faint)}
+.ll{font-weight:700}
+.log-line.debug .ll{color:var(--faint)}
+.log-line.info .ll{color:var(--accent-text)}
+.log-line.warn .ll{color:var(--warn)}
+.log-line.error{background:var(--err-soft)}
+.log-line.error .ll,.log-line.error .lm{color:var(--err)}
+.ls{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.log-foot{display:flex;justify-content:space-between;gap:8px;padding:8px 18px;font-size:12px;color:var(--muted);border-top:1px solid var(--border)}
+
+/* Save bar */
+.savebar{position:sticky;bottom:0;z-index:6;margin:0 28px 20px;max-width:1024px;border-radius:12px;background:var(--panel);border:1px solid var(--border-strong);
+  box-shadow:0 10px 30px rgba(10,10,20,.14),0 2px 6px rgba(10,10,20,.06);overflow:hidden}
+.app.dark .savebar{box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.savebar.has-err{border-color:var(--err-dot)}
+.savebar-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px 10px 16px}
+.savebar-msg{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.savebar-msg .dot{background:var(--warn-dot)}
+.savebar-detail{border-top:1px solid var(--border);display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.savebar-col{padding:10px 16px 12px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.savebar-col + .savebar-col{border-left:1px solid var(--border)}
+.savebar-col h3{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:650}
+.vline{display:flex;align-items:baseline;gap:8px;font-size:12.5px;min-width:0}
+.vline .mono{font-weight:600;flex:none}
+.vline .muted{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vline button{border:0;background:none;padding:0;color:var(--err);cursor:pointer;text-align:left;font-size:12.5px;text-decoration:underline;text-underline-offset:2px}
+.toast{position:fixed;right:24px;top:62px;z-index:9;padding:10px 14px;border-radius:10px;background:var(--text);color:var(--bg);font-size:13px;font-weight:550;box-shadow:0 8px 24px rgba(0,0,0,.2);max-width:360px}
+
+.theme-btn{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
+.theme-btn:hover{background:var(--hover);color:var(--text)}
+.theme-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.ic-moon{width:14px;height:14px;border-radius:50%;box-shadow:inset 5px -3px 0 0 currentColor;transform:rotate(-20deg)}
+.ic-sun{width:8px;height:8px;border-radius:50%;background:currentColor;
+  box-shadow:0 -6px 0 -2.5px currentColor,0 6px 0 -2.5px currentColor,6px 0 0 -2.5px currentColor,-6px 0 0 -2.5px currentColor,
+  4.3px 4.3px 0 -2.5px currentColor,-4.3px 4.3px 0 -2.5px currentColor,4.3px -4.3px 0 -2.5px currentColor,-4.3px -4.3px 0 -2.5px currentColor}
+
+/* OAuth paste-back flow */
+.flow{display:flex;flex-direction:column;gap:8px}
+.flow.in-card{margin:0 16px 12px;padding:12px;border-radius:10px;border:1px solid var(--warn-dot);background:var(--warn-soft)}
+.flow.in-body{padding:14px;border-radius:10px;border:1px solid var(--border-strong);background:var(--panel-2)}
+.flow-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.flow-help{color:var(--text);font-size:13px}
+.flow .okbox,.flow .errbox{margin:0;font-family:var(--sans);font-size:13px}
+.flow .input{background:var(--panel)}
+.flow .input[disabled]{opacity:.7}
+.countdown{font-family:var(--mono);font-size:12px;font-weight:600;padding:2px 8px;border-radius:6px;background:var(--panel);border:1px solid var(--border-strong);color:var(--muted);font-variant-numeric:tabular-nums}
+.countdown.low{color:var(--err);border-color:var(--err-dot)}
+
+.banner-hint{font-size:13px;color:var(--warn);font-weight:600}
+.banner-hint .mono{font-size:12.5px}
+.tool-switches{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.tool-row.dim .tool-name,.tool-row.dim .tool-desc,.tool-row.dim .uses,.tool-row.dim .badge{opacity:.5}
+.t tr.dim td:not(.sw){opacity:.5}
+.switch.dim{opacity:.45;cursor:not-allowed}
+.switch input:disabled + .track{cursor:not-allowed}
+.disclosure{margin-top:6px;border:1px solid var(--border);border-radius:8px;padding:0 12px;max-width:600px}
+.disclosure > summary{cursor:pointer;padding:9px 0;font-weight:600;font-size:13px}
+.disclosure[open]{padding-bottom:12px}
+.disclosure[open] > summary{margin-bottom:4px}
+
+/* Phone: sidebar becomes a top menu */
+@container (max-width: 760px){
+  .top{padding:10px 14px}
+  .brand-sub,.top-meta,.hide-sm{display:none}
+  .side{max-width:none;min-width:0;flex-basis:100%;border-right:0;border-bottom:1px solid var(--border);padding:6px 8px}
+  .nav{flex-direction:row;overflow-x:auto;gap:4px}
+  .nav-item{width:auto;flex:none;height:34px}
+  .side-foot{display:none}
+  .content{padding:16px 14px 24px}
+  .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kv{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .field{grid-template-columns:minmax(0,1fr);padding:14px}
+  .srv-grid,.call-grid,.savebar-detail{grid-template-columns:minmax(0,1fr)}
+  .savebar-col + .savebar-col{border-left:0;border-top:1px solid var(--border)}
+  .savebar{margin:0 10px 10px}
+  .tool-row{grid-template-columns:minmax(0,1fr) auto}
+  .tool-row .uses{text-align:left;grid-column:1}
+  .tok-row{grid-template-columns:40px minmax(0,1fr)}
+  .tok-val{grid-column:2;text-align:left}
+  .log-line{grid-template-columns:76px 46px minmax(0,1fr)}
+  .log-line .ls{display:none}
+  .turn-body{padding-left:18px}
+}
+@container (min-width: 761px) and (max-width: 1180px){
+  .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kv{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+
+/* Page additions */
+html{height:100%}
+body{margin:0}
+.app{min-height:100vh}
+[hidden]{display:none !important}
+.textarea{width:100%;min-height:360px;padding:10px 12px;border-radius:8px;border:1px solid var(--border-strong);background:var(--panel);color:var(--text);
+  font-family:var(--mono);font-size:12.5px;line-height:1.5;resize:vertical}
+.textarea:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
+.combo-opt.active{outline:1px solid var(--accent)}
+.app .link{color:var(--accent-text)}
+.errlist{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+.errlist li{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
 </style>
 </head>
-<body>
-<main>
-  <header>
-    <h1>Companion settings</h1>
-    <a href="/">Chat</a>
-  </header>
-  <div id="warning" class="warning hidden">No admin password is set. Anyone on your network can change these settings, including adding MCP servers that run commands on this machine. Set ADMIN_PASSWORD to protect this page.</div>
-  <p id="auth-note" class="note hidden">This page uses HTTP Basic auth. Over plain HTTP the password is sent in clear, so on a local network it only protects against casual access.</p>
-  <div id="load-error" class="error"></div>
+<body class="app">
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true"></span>
+    <span class="brand-name">Companion</span>
+    <span class="brand-sub">Admin</span>
+  </div>
+  <div class="top-right">
+    <span id="status-pill" class="pill" role="status"><span class="dot"></span><span id="status-label">Loading</span></span>
+    <span id="top-host" class="top-meta mono"></span>
+    <button type="button" id="theme-btn" class="theme-btn"><span id="theme-icon" aria-hidden="true"></span></button>
+    <a class="btn sm" href="/">Open chat</a>
+  </div>
+</header>
 
-  <section>
-    <h2>Runtime</h2>
-    <div id="runtime-status"></div>
-  </section>
+<div class="shell">
+  <nav class="side" aria-label="Sections">
+    <div class="nav" id="nav"></div>
+    <div class="side-foot">
+      <span id="side-version">Companion</span>
+    </div>
+  </nav>
 
-  <section>
-    <h2>Config (config.yaml)</h2>
-    <textarea id="config" spellcheck="false"></textarea>
-    <p><button id="save">Save</button> <button id="validate">Validate</button> <span id="save-result"></span></p>
-    <div id="validate-result"></div>
-  </section>
+  <main class="main">
+    <div class="content" id="content"></div>
+    <div id="savebar-slot"></div>
+  </main>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <section>
-    <h2>Secrets (data/secrets.yaml)</h2>
-    <p class="note">Values are write-only. A secret set in the environment overrides the file.</p>
-    <table>
-      <thead><tr><th>Name</th><th>Source</th><th>Value</th><th></th></tr></thead>
-      <tbody id="secrets"></tbody>
-    </table>
-    <p>
-      <input id="new-name" placeholder="NEW_SECRET_NAME" autocomplete="off">
-      <input id="new-value" type="password" placeholder="value" autocomplete="new-password">
-      <button id="add-secret">Set</button>
-    </p>
-    <div id="secret-result"></div>
-  </section>
-
-  <section>
-    <h2>MCP servers</h2>
-    <table>
-      <thead><tr><th>Name</th><th>State</th><th>Error</th><th>Discovered tools</th></tr></thead>
-      <tbody id="servers"></tbody>
-    </table>
-  </section>
-
-  <section>
-    <h2>Tools</h2>
-    <table>
-      <thead><tr><th>Name</th><th>Server</th><th>State</th><th>Uses</th></tr></thead>
-      <tbody id="tools"></tbody>
-    </table>
-  </section>
-</main>
 <script>
-  const configBox = document.getElementById("config");
-  const saveResult = document.getElementById("save-result");
-  const secretResult = document.getElementById("secret-result");
+"use strict";
 
-  function cell(row, text, cls) {
-    const td = document.createElement("td");
-    td.textContent = text;
-    if (cls) td.className = cls;
-    row.appendChild(td);
-    return td;
+const THEME_KEY = "companion-settings-theme";
+const POLL_MS = 10000;
+const TOAST_MS = 3600;
+
+const SECTIONS = [
+  ["overview", "Overview"],
+  ["general", "General"],
+  ["mcp", "MCP servers"],
+  ["secrets", "Secrets"],
+  ["tools", "Tools"],
+  ["debug", "Debug"],
+];
+
+// Layout of the General form. Fields inside each prefix come from the schema, so new
+// settings appear without changes here. mcpServers is edited in its own section.
+const GROUPS = [
+  { title: "LLM", hint: "Any OpenAI-compatible endpoint", prefix: "llm" },
+  { title: "Character and time", keys: ["character", "timezone"] },
+  { title: "Session", prefix: "session" },
+  { title: "Memory", prefix: "memory" },
+  { title: "Tool loading", hint: "Deferred tools load on demand; often-used ones are promoted", prefix: "tool_loading", note: toolLoadingNote },
+  { title: "Network", keys: ["allowed_hosts"] },
+];
+const FORM_SKIP = ["mcpServers"];
+
+const LABELS = {
+  "": "config.yaml",
+  "llm": "LLM",
+  "llm.base_url": "Base URL",
+  "llm.model": "Model",
+  "llm.api_key": "API key",
+  "llm.summary_model": "Summary model",
+  "character": "Character",
+  "timezone": "Timezone",
+  "session.idle_timeout_minutes": "Idle timeout",
+  "session.summary_window_hours": "Summary window",
+  "session.context_budget_tokens": "Context budget",
+  "memory.user_max_chars": "User memory",
+  "memory.memory_max_chars": "Assistant memory",
+  "tool_loading.promote_min_sessions": "Promote after",
+  "tool_loading.promote_window": "Promotion window",
+  "tool_loading.promote_max_tools": "Max promoted tools",
+  "allowed_hosts": "Allowed hosts",
+};
+const DESCRIPTIONS = {
+  "llm.api_key": "Secret sent as the bearer token. Its value is never shown here.",
+};
+const SUFFIXES = {
+  "session.idle_timeout_minutes": "minutes",
+  "session.summary_window_hours": "hours",
+  "session.context_budget_tokens": "tokens",
+  "memory.user_max_chars": "chars",
+  "memory.memory_max_chars": "chars",
+  "tool_loading.promote_min_sessions": "sessions",
+  "tool_loading.promote_window": "sessions",
+  "tool_loading.promote_max_tools": "tools",
+};
+const PLACEHOLDERS = {
+  "llm.base_url": "https://openrouter.ai/api/v1",
+  "llm.summary_model": "uses the main model",
+  "allowed_hosts": "e.g. companion.lan",
+};
+const DEFAULT_LABELS = {
+  "llm.api_key": "no key",
+  "llm.summary_model": "same as Model",
+};
+const WIDGETS = {
+  "character": "character",
+  "timezone": "timezone",
+  "llm.api_key": "secret",
+};
+
+const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+const SECRET_REF_RE = /^\$\{([A-Z][A-Z0-9_]*)\}$/;
+const LITERAL_KEY = "__literal__";
+const ADMIN_HINT = "Set ADMIN_PASSWORD in the container environment";
+
+// All page state. render() draws the whole page from it.
+const state = {
+  data: null,           // last GET /api/settings body
+  loadError: "",
+  saved: null,          // config as it is on disk
+  draft: null,          // edited copy, sent whole to /validate and PUT /config
+  section: "overview",
+  selectedServer: "",   // server to open in the MCP section
+  theme: "light",
+  status: "loading",    // loading | running | error | reloading
+  errors: [],           // field errors {path, message} currently shown
+  probe: null,          // MCP test-connect results from the last Validate, or null
+  checked: false,       // whether the save bar shows its detail panel
+  validOk: false,
+  busy: "",             // validating | saving | secret | raw
+  toast: "",
+  general: { tzOpen: false, tzQuery: "", tzIndex: 0, listDrafts: {}, rawText: null, rawBase: null, rawError: "" },
+  secrets: { addOpen: false, name: "", value: "", touched: false, error: "", editing: "", deleting: "", editValue: "", rowError: "" },
+};
+
+let rendering = false;
+let toastTimer = 0;
+let focusAfterRender = "";
+
+/* ---------- DOM helpers ---------- */
+
+function el(tag, props, ...children) {
+  const node = document.createElement(tag);
+  let value;
+  for (const [key, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (key === "class") node.className = v;
+    else if (key === "text") node.textContent = String(v);
+    else if (key === "value") value = v;
+    else if (key === "checked" || key === "disabled") node[key] = true;
+    else if (key.startsWith("on") && typeof v === "function") {
+      // Events fired while the page is being redrawn (focus restore, removal blur) are ignored
+      node.addEventListener(key.slice(2), (event) => { if (!rendering) v(event); });
+    } else node.setAttribute(key, v === true ? "" : String(v));
   }
+  appendAll(node, children);
+  if (value !== undefined) node.value = value;
+  return node;
+}
 
-  function emptyRow(body, columns, text) {
-    const row = document.createElement("tr");
-    const td = cell(row, text, "muted");
-    td.colSpan = columns;
-    body.appendChild(row);
+function appendAll(node, children) {
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(typeof child === "object" ? child : String(child));
   }
+}
 
-  function showMessage(target, text, ok) {
-    target.textContent = text;
-    target.className = ok ? "ok" : "error";
+function badge(cls, text) {
+  return el("span", { class: "badge " + cls, text });
+}
+
+function pill(cls, text) {
+  return el("span", { class: "pill " + cls }, el("span", { class: "dot" }), text);
+}
+
+function button(label, onclick, props) {
+  return el("button", Object.assign({ type: "button", class: "btn", onclick }, props || {}), label);
+}
+
+function pageHead(title, sub, ...actions) {
+  return el("div", { class: "page-head" },
+    el("div", null, el("h1", { text: title }), sub ? el("p", { class: "sub", text: sub }) : null),
+    actions);
+}
+
+function cardHead(title, hint, ...extra) {
+  return el("div", { class: "card-head" },
+    el("h2", { text: title }),
+    hint ? el("span", { class: "card-hint", text: hint }) : null,
+    extra);
+}
+
+function errMsg(text) {
+  return el("p", { class: "err-msg", role: "alert", text });
+}
+
+// One labelled form row as in the design: label, Modified mark, description, control, error, default.
+function fieldRow({ id, label, desc, changed, error, def, control }) {
+  return el("div", { class: "field" + (error ? " has-err" : "") },
+    el("div", { class: "field-label" },
+      el("label", { for: id, text: label }),
+      changed ? el("span", { class: "mod", text: "Modified" }) : null,
+      desc ? el("p", { class: "desc", text: desc }) : null),
+    el("div", { class: "field-ctl" },
+      control,
+      error ? errMsg(error) : null,
+      def !== undefined ? el("span", { class: "def" }, "Default: ", el("span", { class: "mono", text: def })) : null));
+}
+
+function plural(n, one, many) {
+  return n + " " + (n === 1 ? one : many || one + "s");
+}
+
+function fmtDate(iso) {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (isNaN(date)) return "";
+  return date.toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function fmtUptime(iso) {
+  const start = new Date(iso);
+  if (!iso || isNaN(start)) return "";
+  const minutes = Math.max(0, Math.floor((Date.now() - start) / 60000));
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  if (days) return plural(days, "day") + ", " + hours + " h";
+  if (hours) return hours + " h " + (minutes % 60) + " min";
+  return (minutes % 60) + " min";
+}
+
+function firstLine(text) {
+  return String(text || "").split("\n")[0];
+}
+
+/* ---------- data helpers ---------- */
+
+function clone(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function same(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function getAt(obj, path) {
+  if (path === "") return obj;
+  let node = obj;
+  for (const key of path.split(".")) {
+    if (!isObject(node) && !Array.isArray(node)) return undefined;
+    node = node[key];
   }
+  return node;
+}
 
-  async function errorText(response) {
-    try {
-      const body = await response.json();
-      if (typeof body.error === "string") return body.error;
-    } catch (err) {
-      // The body is not JSON
+function setAt(obj, path, value) {
+  const keys = path.split(".");
+  let node = obj;
+  for (const key of keys.slice(0, -1)) {
+    if (!isObject(node[key])) node[key] = {};
+    node = node[key];
+  }
+  node[keys[keys.length - 1]] = value;
+}
+
+// Remove a key, and parents left empty that the saved config does not have either.
+function deleteAt(obj, path, saved) {
+  const keys = path.split(".");
+  for (let depth = keys.length; depth > 0; depth--) {
+    const parentPath = keys.slice(0, depth - 1).join(".");
+    const parent = getAt(obj, parentPath);
+    if (!isObject(parent)) return;
+    delete parent[keys[depth - 1]];
+    if (depth === 1 || Object.keys(parent).length > 0 || getAt(saved, parentPath) !== undefined) return;
+  }
+}
+
+// Number of leaf values that differ between two configs.
+function countChanges(a, b) {
+  if (isObject(a) && isObject(b)) {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    let n = 0;
+    for (const key of keys) n += countChanges(a[key], b[key]);
+    return n;
+  }
+  if (isObject(a)) return countChanges(a, {});
+  if (isObject(b)) return countChanges({}, b);
+  return same(a, b) ? 0 : 1;
+}
+
+function isDirty() {
+  return state.saved !== null && state.draft !== null && !same(state.saved, state.draft);
+}
+
+function editDraft(path, value) {
+  if (value === undefined) deleteAt(state.draft, path, state.saved);
+  else setAt(state.draft, path, value);
+  // An edited field's old errors no longer describe it
+  state.errors = state.errors.filter((e) => !ownsPath(path, e.path));
+  state.validOk = false;
+  render();
+}
+
+function ownsPath(fieldPath, errorPath) {
+  return errorPath === fieldPath || errorPath.startsWith(fieldPath + ".");
+}
+
+function isMcpPath(path) {
+  return path === "mcpServers" || path.startsWith("mcpServers.");
+}
+
+/* ---------- schema helpers ---------- */
+
+function schemaDefs() {
+  return (state.data && state.data.schema && state.data.schema.$defs) || {};
+}
+
+// Follow $ref and unwrap "X or null" so a node shows its real type; keeps the outer description and default.
+function resolve(node) {
+  if (!node) return null;
+  if (node.$ref) {
+    const { $ref, ...rest } = node;
+    return Object.assign({}, resolve(schemaDefs()[$ref.split("/").pop()]), rest);
+  }
+  if (Array.isArray(node.anyOf)) {
+    const { anyOf, ...rest } = node;
+    const options = anyOf.filter((o) => o.type !== "null");
+    if (options.length === 1) return Object.assign({}, resolve(options[0]), rest, { nullable: options.length < anyOf.length });
+  }
+  return node;
+}
+
+function rootSchema() {
+  return resolve(state.data && state.data.schema) || {};
+}
+
+function schemaAt(path) {
+  let node = rootSchema();
+  for (const key of path.split(".")) {
+    if (!node) return null;
+    if (node.properties && key in node.properties) node = resolve(node.properties[key]);
+    else if (isObject(node.additionalProperties)) node = resolve(node.additionalProperties);
+    else if (node.items && /^\d+$/.test(key)) node = resolve(node.items);
+    else return null;
+  }
+  return node;
+}
+
+function isRequired(path) {
+  const keys = path.split(".");
+  const parent = keys.length === 1 ? rootSchema() : schemaAt(keys.slice(0, -1).join("."));
+  return Boolean(parent && Array.isArray(parent.required) && parent.required.includes(keys[keys.length - 1]));
+}
+
+function fieldKind(path, node) {
+  if (WIDGETS[path]) return WIDGETS[path];
+  if (node.type === "integer" || node.type === "number") return "number";
+  if (node.type === "array" && node.items && node.items.type === "string") return "list";
+  if (node.type === "string") return "text";
+  return null;
+}
+
+function defaultLabel(path, node) {
+  if (DEFAULT_LABELS[path]) return DEFAULT_LABELS[path];
+  if (!("default" in node)) return isRequired(path) ? "none (required)" : "none";
+  const value = node.default;
+  if (value === null || value === "" || (Array.isArray(value) && value.length === 0)) return "none";
+  return Array.isArray(value) ? value.join(", ") : String(value);
+}
+
+// The General form's groups, each with the dotted paths of its fields.
+function formGroups() {
+  const props = rootSchema().properties || {};
+  const used = new Set(FORM_SKIP);
+  const groups = [];
+  const fieldsOf = (paths) => paths.filter((p) => {
+    const node = schemaAt(p);
+    return node && fieldKind(p, node);
+  });
+  for (const group of GROUPS) {
+    let paths = [];
+    if (group.prefix && props[group.prefix]) {
+      used.add(group.prefix);
+      paths = Object.keys(resolve(props[group.prefix]).properties || {}).map((k) => group.prefix + "." + k);
+    } else if (group.keys) {
+      group.keys.forEach((k) => used.add(k));
+      paths = group.keys.filter((k) => k in props);
     }
-    return "Request failed with status " + response.status;
+    paths = fieldsOf(paths);
+    if (paths.length) groups.push(Object.assign({}, group, { paths }));
   }
+  const loose = [];
+  for (const key of Object.keys(props)) {
+    if (used.has(key)) continue;
+    const node = resolve(props[key]);
+    if (node.properties) {
+      const paths = fieldsOf(Object.keys(node.properties).map((k) => key + "." + k));
+      if (paths.length) groups.push({ title: node.title || key, paths });
+    } else loose.push(key);
+  }
+  const otherPaths = fieldsOf(loose);
+  if (otherPaths.length) groups.push({ title: "Other", paths: otherPaths });
+  return groups;
+}
 
-  function renderSecrets(secrets) {
-    const body = document.getElementById("secrets");
-    body.replaceChildren();
-    if (secrets.length === 0) emptyRow(body, 4, "No secrets");
-    for (const secret of secrets) {
-      const row = document.createElement("tr");
-      cell(row, secret.name);
-      cell(row, secret.source);
-      const valueCell = cell(row, "");
-      const input = document.createElement("input");
-      input.type = "password";
-      input.autocomplete = "new-password";
-      input.placeholder = secret.source === "none" ? "not set" : "set, hidden";
-      valueCell.appendChild(input);
-      const actions = cell(row, "");
-      const setButton = document.createElement("button");
-      setButton.textContent = "Set";
-      setButton.addEventListener("click", () => setSecret(secret.name, input));
-      const removeButton = document.createElement("button");
-      removeButton.textContent = "Remove";
-      removeButton.disabled = secret.source !== "file";
-      removeButton.addEventListener("click", () => removeSecret(secret.name));
-      actions.append(setButton, " ", removeButton);
-      body.appendChild(row);
+function formFieldPaths() {
+  return formGroups().flatMap((g) => g.paths);
+}
+
+// The form field that shows an error, or "" when no field owns its path.
+function fieldForError(path) {
+  return formFieldPaths().find((f) => ownsPath(f, path)) || "";
+}
+
+function fieldId(path) {
+  return "f-" + path;
+}
+
+function labelFor(path) {
+  if (path in LABELS) return LABELS[path];
+  const node = schemaAt(path);
+  return (node && node.title) || path;
+}
+
+/* ---------- API ---------- */
+
+async function api(method, path, body) {
+  const options = { method, headers: { Accept: "application/json" } };
+  if (body !== undefined) {
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  let data = null;
+  if ((response.headers.get("content-type") || "").includes("application/json")) {
+    try { data = await response.json(); } catch (e) { data = null; }
+  }
+  return { ok: response.ok, status: response.status, body: data };
+}
+
+// A readable message for a failed API call.
+function apiError(result) {
+  const body = result.body;
+  if (body && typeof body.error === "string") return body.error;
+  if (body && Array.isArray(body.errors) && body.errors.length) return body.errors.map((e) => e.message).join("; ");
+  return "Request failed (HTTP " + result.status + ").";
+}
+
+function applyState(body, resetDraft) {
+  state.data = body;
+  state.loadError = "";
+  if (state.busy !== "saving") state.status = body.runtime_error ? "error" : "running";
+  if (resetDraft || !isDirty()) {
+    state.saved = clone(body.config);
+    state.draft = clone(body.config);
+    state.errors = body.errors || [];
+    if (resetDraft) {
+      state.probe = null;
+      state.checked = false;
+      state.validOk = false;
     }
   }
+  const g = state.general;
+  if (body.config === null) {
+    // Keep text the user is editing unless the file itself changed or a reset was asked for
+    if (resetDraft || g.rawText === null || g.rawText === g.rawBase) g.rawText = body.config_raw || "";
+    g.rawBase = body.config_raw || "";
+  } else {
+    g.rawText = null;
+    g.rawBase = null;
+  }
+}
 
-  function renderServers(servers, tools) {
-    const body = document.getElementById("servers");
-    body.replaceChildren();
-    if (servers.length === 0) emptyRow(body, 4, "No MCP servers configured");
-    const exposed = new Set(tools.map((t) => t.name));
-    for (const server of servers) {
-      const row = document.createElement("tr");
-      cell(row, server.name);
-      cell(row, server.state, server.state === "error" ? "error" : "ok");
-      cell(row, server.error || "", "error");
-      const names = server.tools.map((tool) => {
-        if (exposed.has(tool.exposed_name)) return tool.name + " (allowed)";
-        return tool.name + " (disabled)";
-      });
-      for (const name of server.skipped) names.push(name + " (skipped, invalid name)");
-      cell(row, names.join(", "));
-      body.appendChild(row);
+async function load(resetDraft) {
+  try {
+    const result = await api("GET", "/api/settings");
+    if (!result.ok) throw new Error(apiError(result));
+    applyState(result.body, resetDraft);
+  } catch (exc) {
+    if (state.data === null) {
+      state.loadError = "Could not load settings: " + exc.message;
+      state.status = "error";
     }
   }
+  render();
+}
 
-  function renderTools(tools) {
-    const body = document.getElementById("tools");
-    body.replaceChildren();
-    if (tools.length === 0) emptyRow(body, 4, "No MCP tools");
-    for (const tool of tools) {
-      const row = document.createElement("tr");
-      cell(row, tool.name);
-      cell(row, tool.server);
-      cell(row, tool.state);
-      cell(row, String(tool.uses));
-      body.appendChild(row);
-    }
-  }
+async function poll() {
+  if (document.hidden || state.busy) return;
+  await load(false);
+}
 
-  function render(state, keepText) {
-    document.getElementById("warning").classList.toggle("hidden", state.auth_enabled);
-    document.getElementById("auth-note").classList.toggle("hidden", !state.auth_enabled);
-    const status = document.getElementById("runtime-status");
-    if (state.runtime_error) {
-      showMessage(status, "Not running: " + state.runtime_error, false);
-    } else {
-      showMessage(status, "Running", true);
-    }
-    if (!keepText) configBox.value = state.config_raw;
-    renderSecrets(state.secrets);
-    renderServers(state.servers, state.tools);
-    renderTools(state.tools);
-  }
+/* ---------- actions ---------- */
 
-  async function load(keepText) {
-    const loadError = document.getElementById("load-error");
-    try {
-      const response = await fetch("/api/settings");
-      if (!response.ok) {
-        loadError.textContent = await errorText(response);
-        return;
-      }
-      loadError.textContent = "";
-      render(await response.json(), keepText);
-    } catch (err) {
-      loadError.textContent = "Could not load settings: " + err;
-    }
-  }
+function go(section) {
+  state.section = section;
+  state.general.tzOpen = false;
+  focusAfterRender = "nav-" + section;
+  render();
+  window.scrollTo(0, 0);
+}
 
-  async function saveConfig() {
-    showMessage(saveResult, "Saving...", true);
-    try {
-      const response = await fetch("/api/settings/config/raw", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: configBox.value }),
-      });
-      if (!response.ok) {
-        showMessage(saveResult, await errorText(response), false);
-        return;
-      }
-      render(await response.json(), false);
-      showMessage(saveResult, "Saved and reloaded", true);
-    } catch (err) {
-      showMessage(saveResult, "Save failed: " + err, false);
-    }
-  }
+function openServer(id) {
+  state.selectedServer = id;
+  go("mcp");
+}
 
-  function errorLine(error) {
-    return error.path ? error.path + ": " + error.message : error.message;
-  }
+function flash(message) {
+  state.toast = message;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { state.toast = ""; renderToast(); }, TOAST_MS);
+  renderToast();
+}
 
-  async function validateConfig() {
-    const target = document.getElementById("validate-result");
-    showMessage(target, "Validating and test-connecting servers...", true);
-    try {
-      const response = await fetch("/api/settings/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: configBox.value, probe: true }),
-      });
-      if (!response.ok) {
-        showMessage(target, await errorText(response), false);
-        return;
-      }
-      const result = await response.json();
-      const lines = result.errors.map(errorLine);
-      for (const server of result.servers) {
-        let line = "Server " + server.id + ": " + server.state;
-        if (server.error) line += " (" + server.error + ")";
-        if (server.state === "ok") line += ", " + server.tools.length + " tools";
-        lines.push(line);
-      }
-      if (lines.length === 0) lines.push("No problems found");
-      showMessage(target, lines.join("\n"), result.errors.length === 0);
-    } catch (err) {
-      showMessage(target, "Validate failed: " + err, false);
-    }
-  }
+function toggleTheme() {
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  try { localStorage.setItem(THEME_KEY, state.theme); } catch (e) { /* storage unavailable */ }
+  render();
+}
 
-  async function setSecret(name, input) {
-    const value = input.value;
-    if (!name) {
-      showMessage(secretResult, "Enter a secret name", false);
+function discard() {
+  state.draft = clone(state.saved);
+  state.errors = (state.data && state.data.errors) || [];
+  state.probe = null;
+  state.checked = false;
+  state.validOk = false;
+  state.general.listDrafts = {};
+  render();
+}
+
+async function runValidate() {
+  const sent = clone(state.draft);
+  state.busy = "validating";
+  render();
+  try {
+    const result = await api("POST", "/api/settings/validate", { config: sent, probe: true });
+    if (!result.ok) {
+      flash("Validation failed: " + apiError(result));
       return;
     }
-    try {
-      const response = await fetch("/api/settings/secrets/" + encodeURIComponent(name), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ value: value }),
-      });
-      if (!response.ok) {
-        showMessage(secretResult, await errorText(response), false);
-        return;
-      }
-      input.value = "";
-      showMessage(secretResult, "Set " + name, true);
-      await load(true);
-    } catch (err) {
-      showMessage(secretResult, "Request failed: " + err, false);
-    }
+    if (!same(sent, state.draft)) return;
+    state.errors = result.body.errors || [];
+    state.probe = result.body.servers || [];
+    state.checked = true;
+    state.validOk = state.errors.length === 0;
+  } catch (exc) {
+    flash("Validation failed: " + exc.message);
+  } finally {
+    state.busy = "";
+    focusAfterRender = "bar-validate";
+    render();
   }
+}
 
-  async function removeSecret(name) {
-    try {
-      const response = await fetch("/api/settings/secrets/" + encodeURIComponent(name), {
-        method: "DELETE",
-      });
-      if (!response.ok) {
-        showMessage(secretResult, await errorText(response), false);
-        return;
-      }
-      showMessage(secretResult, "Removed " + name, true);
-      await load(true);
-    } catch (err) {
-      showMessage(secretResult, "Request failed: " + err, false);
+async function save() {
+  const before = state.status;
+  state.busy = "saving";
+  state.status = "reloading";
+  render();
+  try {
+    const result = await api("PUT", "/api/settings/config", { config: state.draft });
+    state.busy = "";
+    if (result.status === 400 && result.body && Array.isArray(result.body.errors)) {
+      state.status = before;
+      state.errors = result.body.errors;
+      state.checked = true;
+      state.validOk = false;
+      flash("Nothing was saved. Fix " + plural(state.errors.length, "error") + " first.");
+    } else if (!result.ok) {
+      state.status = before;
+      flash("Nothing was saved: " + apiError(result));
+    } else {
+      applyState(result.body, true);
+      flash(result.body.runtime_error
+        ? "Saved, but the backend could not start. See Overview."
+        : "Saved. Backend reloaded with the new config.");
     }
+  } catch (exc) {
+    state.busy = "";
+    state.status = before;
+    flash("Nothing was saved: " + exc.message);
   }
+  render();
+}
 
-  document.getElementById("save").addEventListener("click", saveConfig);
-  document.getElementById("validate").addEventListener("click", validateConfig);
-  document.getElementById("add-secret").addEventListener("click", () => {
-    const nameInput = document.getElementById("new-name");
-    setSecret(nameInput.value.trim(), document.getElementById("new-value")).then(() => {
-      if (secretResult.className === "ok") nameInput.value = "";
-    });
+async function saveRaw() {
+  const g = state.general;
+  state.busy = "raw";
+  state.status = "reloading";
+  g.rawError = "";
+  render();
+  try {
+    const result = await api("PUT", "/api/settings/config/raw", { text: g.rawText || "" });
+    state.busy = "";
+    if (!result.ok) {
+      g.rawError = apiError(result);
+      state.status = "error";
+    } else {
+      applyState(result.body, true);
+      flash("Saved. Backend reloaded with the new config.");
+    }
+  } catch (exc) {
+    state.busy = "";
+    state.status = "error";
+    g.rawError = "Nothing was saved: " + exc.message;
+  }
+  render();
+}
+
+function goToError(path) {
+  if (isMcpPath(path)) {
+    const id = path.split(".")[1] || "";
+    if (id) openServer(id); else go("mcp");
+    return;
+  }
+  state.section = "general";
+  const field = fieldForError(path);
+  focusAfterRender = field ? fieldId(field) : "general-problems";
+  render();
+  const target = document.getElementById(focusAfterRender);
+  if (target) target.scrollIntoView({ block: "center" });
+}
+
+/* ---------- header and navigation ---------- */
+
+const STATUS = {
+  loading: ["", "Loading"],
+  running: ["ok", "Running"],
+  error: ["err", "Config error"],
+  reloading: ["busy", "Reloading"],
+};
+
+function renderHeader() {
+  const [cls, label] = STATUS[state.status];
+  document.getElementById("status-pill").className = "pill " + cls;
+  document.getElementById("status-label").textContent = label;
+  document.getElementById("top-host").textContent = location.host;
+  const dark = state.theme === "dark";
+  document.body.classList.toggle("dark", dark);
+  const themeBtn = document.getElementById("theme-btn");
+  const themeText = dark ? "Switch to light theme" : "Switch to dark theme";
+  themeBtn.setAttribute("aria-label", themeText);
+  themeBtn.title = themeText;
+  document.getElementById("theme-icon").className = dark ? "ic-sun" : "ic-moon";
+  document.getElementById("side-version").textContent = "Companion " + ((state.data && state.data.version) || "");
+}
+
+function navCounts() {
+  const generalErrors = state.errors.filter((e) => !isMcpPath(e.path)).length;
+  const mcpErrors = state.errors.filter((e) => isMcpPath(e.path)).length;
+  const attention = attentionServers().length;
+  return {
+    general: generalErrors ? { n: generalErrors, cls: "err", aria: plural(generalErrors, "error") } : null,
+    mcp: mcpErrors
+      ? { n: mcpErrors, cls: "err", aria: plural(mcpErrors, "error") }
+      : attention ? { n: attention, cls: "warn", aria: attention + " need attention" } : null,
+  };
+}
+
+function renderNav() {
+  const counts = navCounts();
+  const items = SECTIONS.map(([id, label]) => {
+    const active = state.section === id;
+    const count = counts[id];
+    return el("button", {
+      type: "button", id: "nav-" + id, class: "nav-item" + (active ? " active" : ""),
+      "aria-current": active ? "page" : "false", onclick: () => go(id),
+    },
+    el("span", { text: label }),
+    count ? el("span", { class: "count " + count.cls, "aria-label": count.aria, text: count.n }) : null);
   });
-  load(false);
+  document.getElementById("nav").replaceChildren(...items);
+}
+
+/* ---------- overview ---------- */
+
+function servers() {
+  return (state.data && state.data.servers) || [];
+}
+
+function attentionServers() {
+  return servers().filter((s) => s.state === "error" || s.state === "needs_login");
+}
+
+const SERVER_STATES = {
+  connected: ["ok", "Connected"],
+  connecting: ["info busy", "Connecting"],
+  error: ["err", "Error"],
+  needs_login: ["warn", "Needs login"],
+  stopped: ["plain", "Stopped"],
+};
+
+function serverBadge(server) {
+  const [cls, label] = SERVER_STATES[server.state] || ["plain", server.state];
+  return badge(cls, label);
+}
+
+function toolCounts() {
+  const tools = (state.data && state.data.tools) || [];
+  const count = (...states) => tools.filter((t) => states.includes(t.state)).length;
+  return { total: tools.length, always: count("always", "all"), promoted: count("promoted"), deferred: count("deferred"), disabled: count("disabled") };
+}
+
+function toolLoadingNote() {
+  if (!state.data || state.data.runtime_error) return "";
+  const t = toolCounts();
+  return "Right now: " + t.always + " always loaded, " + t.promoted + " promoted, " + t.deferred + " deferred.";
+}
+
+function renderOverview() {
+  const data = state.data;
+  const cfg = state.saved || {};
+  const nodes = [pageHead("Overview", "What the backend is doing right now.")];
+  if (!data.auth_enabled) {
+    nodes.push(el("div", { class: "banner", role: "alert" },
+      el("span", { class: "banner-mark", "aria-hidden": "true" }),
+      el("p", { class: "banner-body" },
+        el("strong", { text: "No admin password is set." }),
+        " Anyone on your network can change these settings, including MCP servers that run commands."),
+      el("span", { class: "banner-hint" }, ...ADMIN_HINT.split("ADMIN_PASSWORD").flatMap((part, i) => i ? [el("span", { class: "mono", text: "ADMIN_PASSWORD" }), part] : [part]))));
+  }
+
+  const [statusCls, statusLabel] = STATUS[state.status];
+  const runtime = el("section", { class: "card" }, cardHead("Runtime", "", pill(statusCls, statusLabel)));
+  if (data.runtime_error) {
+    runtime.append(el("div", { class: "card-body" },
+      el("pre", { class: "errbox", text: data.runtime_error }),
+      el("div", { class: "actions", style: "justify-content: space-between" },
+        el("p", { class: "muted", text: "The backend could not start with the current config. Chat is unavailable until this is fixed." }),
+        button("Fix in General settings", () => go("general"), { class: "btn sm primary" }))));
+  } else {
+    const kv = (label, value, mono) => el("div", null, el("dt", { text: label }), el("dd", { class: mono ? "mono" : null, text: value }));
+    runtime.append(el("dl", { class: "kv" },
+      kv("Uptime", fmtUptime(data.started_at)),
+      kv("Config loaded", fmtDate(data.config_loaded_at) || "Not loaded"),
+      kv("Chat clients", data.clients ? data.clients + " connected" : "None connected"),
+      kv("Version", data.version, true)));
+  }
+  nodes.push(runtime);
+
+  const llm = isObject(cfg.llm) ? cfg.llm : {};
+  let host = "no base URL";
+  if (llm.base_url) {
+    try { host = new URL(llm.base_url).host; } catch (e) { host = String(llm.base_url); }
+  }
+  const characterId = typeof cfg.character === "string" ? cfg.character : "default";
+  const character = (data.characters || []).find((c) => c.id === characterId);
+  const list = servers();
+  const connected = list.filter((s) => s.state === "connected").length;
+  const dotCls = { connected: "ok", needs_login: "warn", error: "err", connecting: "busy" };
+  const tools = toolCounts();
+  const stat = (label, value, sub, valueMono, subMono) => el("section", { class: "card stat" },
+    el("span", { class: "stat-label", text: label }),
+    el("span", { class: "stat-value" + (valueMono ? " mono" : ""), text: value }),
+    sub);
+  const statSub = (text, mono) => el("span", { class: "stat-sub" + (mono ? " mono" : ""), text });
+  nodes.push(el("div", { class: "cards" },
+    stat("LLM model", llm.model || "not set", statSub(host, true), true),
+    stat("Character", character ? character.name : characterId + " (not installed)", statSub(characterId, true)),
+    stat("MCP servers", list.length ? connected + " of " + list.length + " connected" : "None configured",
+      el("div", { class: "dots", "aria-hidden": "true" }, list.map((s) => el("span", { class: dotCls[s.state] || "" })))),
+    stat("Tools", data.runtime_error ? "Backend stopped" : (tools.always + tools.promoted) + " loaded · " + tools.deferred + " deferred",
+      data.runtime_error ? statSub("Chat unavailable") : statSub(tools.always + " always, " + tools.promoted + " promoted" + (tools.disabled ? ", " + tools.disabled + " disabled" : "")))));
+
+  const attention = attentionServers();
+  if (attention.length) {
+    nodes.push(el("section", { class: "card" },
+      cardHead("Needs attention", plural(attention.length, "server")),
+      el("div", { class: "rows" }, attention.map((s) => el("div", { class: "row" },
+        el("div", { class: "row-main" },
+          el("div", { class: "row-title" }, el("span", { class: "mono", text: s.name }), serverBadge(s)),
+          el("div", { class: "row-sub", text: s.state === "needs_login" ? (firstLine(s.error) || "Sign in to use this server.") : firstLine(s.error) })),
+        button(s.state === "needs_login" ? "Connect" : "Open server", () => openServer(s.name), { class: "btn sm" }))))));
+  }
+  return nodes;
+}
+
+/* ---------- general ---------- */
+
+function renderGeneral() {
+  const nodes = [pageHead("General settings", "Changes are staged until you save and apply them.")];
+  if (state.draft === null) return nodes.concat(renderRawFallback());
+  if (!isObject(state.draft)) return nodes.concat(renderRawFallback());
+
+  const fieldPaths = formFieldPaths();
+  const loose = state.errors.filter((e) => !isMcpPath(e.path) && !fieldPaths.some((f) => ownsPath(f, e.path)));
+  if (loose.length) {
+    nodes.push(el("section", { class: "card", id: "general-problems", tabindex: "-1" },
+      cardHead("Other problems", "Not tied to a field below"),
+      el("div", { class: "card-body" }, el("ul", { class: "errlist" }, loose.map((e) => {
+        const removable = e.path !== "" && schemaAt(e.path) === null && getAt(state.draft, e.path) !== undefined;
+        return el("li", null,
+          el("span", { class: "mono", text: e.path || "config.yaml" }),
+          el("span", { class: "err-msg", text: e.message }),
+          removable ? el("button", { type: "button", class: "link", text: "Remove " + e.path, onclick: () => editDraft(e.path, undefined) }) : null);
+      })))));
+  }
+
+  for (const group of formGroups()) {
+    const note = typeof group.note === "function" ? group.note() : group.note;
+    nodes.push(el("section", { class: "card" },
+      cardHead(group.title, group.hint || ""),
+      group.paths.map(renderField),
+      note ? el("div", { class: "card-note", text: note }) : null));
+  }
+  return nodes;
+}
+
+function renderField(path) {
+  const node = schemaAt(path);
+  const kind = fieldKind(path, node);
+  const id = fieldId(path);
+  const value = getAt(state.draft, path);
+  const errors = state.errors.filter((e) => ownsPath(path, e.path));
+  const error = errors.map((e) => (e.path === path ? "" : e.path.slice(path.length + 1) + ": ") + e.message).join("; ");
+  const invalid = error ? " invalid" : "";
+  const common = { id, "aria-invalid": error ? "true" : null };
+  const effective = value === undefined ? node.default : value;
+  let control;
+
+  if (kind === "text") {
+    control = el("input", Object.assign({
+      class: "input mono" + invalid, type: "text", spellcheck: "false",
+      value: value === undefined || value === null ? "" : String(value),
+      placeholder: PLACEHOLDERS[path] || (node.default ? String(node.default) : null),
+      oninput: (e) => editDraft(path, textValue(path, e.target.value)),
+    }, common));
+  } else if (kind === "number") {
+    control = el("div", { class: "with-suffix" },
+      el("input", Object.assign({
+        class: "input" + invalid, type: "text", inputmode: "numeric", spellcheck: "false",
+        value: value === undefined || value === null ? "" : String(value),
+        placeholder: node.default !== undefined && node.default !== null ? String(node.default) : null,
+        oninput: (e) => editDraft(path, numberValue(path, e.target.value)),
+      }, common)),
+      SUFFIXES[path] ? el("span", { class: "suffix", text: SUFFIXES[path] }) : null);
+  } else if (kind === "character") {
+    control = characterSelect(path, effective, common, invalid);
+  } else if (kind === "secret") {
+    control = secretPicker(path, value, common, invalid);
+  } else if (kind === "timezone") {
+    control = timezoneCombo(path, effective, common, invalid);
+  } else if (kind === "list") {
+    control = listEditor(path, Array.isArray(value) ? value : [], errors);
+  }
+
+  return fieldRow({
+    id: kind === "list" ? "list-add-" + path : id,
+    label: labelFor(path),
+    desc: DESCRIPTIONS[path] || node.description || "",
+    changed: !same(value, getAt(state.saved, path)),
+    error,
+    def: defaultLabel(path, node),
+    control,
+  });
+}
+
+// Empty text means "use the default" for optional fields.
+function textValue(path, text) {
+  if (text === "" && !isRequired(path)) return undefined;
+  return text;
+}
+
+// Whole numbers are stored as numbers; anything else is kept as typed so the server reports it.
+function numberValue(path, text) {
+  const trimmed = text.trim();
+  if (trimmed === "" && !isRequired(path)) return undefined;
+  if (/^-?(0|[1-9]\d*)$/.test(trimmed)) return Number(trimmed);
+  return text;
+}
+
+function characterSelect(path, current, common, invalid) {
+  const characters = state.data.characters || [];
+  const options = characters.map((c) => el("option", { value: c.id, text: c.name + (c.name !== c.id ? " (" + c.id + ")" : "") }));
+  if (typeof current === "string" && !characters.some((c) => c.id === current)) {
+    options.push(el("option", { value: current, text: current + " (not installed)" }));
+  }
+  return el("select", Object.assign({
+    class: "select" + invalid, style: "max-width: 420px", value: current === undefined ? "" : current,
+    onchange: (e) => editDraft(path, e.target.value),
+  }, common), options);
+}
+
+// Picker for a field that holds a secret reference: writes ${NAME}, or "" for none.
+function secretPicker(path, value, common, invalid) {
+  const secrets = state.data.secrets || [];
+  const current = typeof value === "string" ? value : "";
+  const match = SECRET_REF_RE.exec(current);
+  let selected = "";
+  const options = [el("option", { value: "", text: "No key" })];
+  for (const s of secrets) {
+    options.push(el("option", { value: s.name, text: s.name + (s.source === "none" ? " (not set)" : "") }));
+  }
+  if (match) {
+    selected = match[1];
+    if (!secrets.some((s) => s.name === selected)) options.push(el("option", { value: selected, text: selected + " (not set)" }));
+  } else if (current) {
+    selected = LITERAL_KEY;
+    options.push(el("option", { value: LITERAL_KEY, text: "Plain value from config.yaml (move it to a secret)" }));
+  }
+  return [
+    el("select", Object.assign({
+      class: "select mono" + invalid, style: "max-width: 420px", value: selected,
+      onchange: (e) => {
+        const v = e.target.value;
+        if (v === LITERAL_KEY) return;
+        editDraft(path, v ? "${" + v + "}" : "");
+      },
+    }, common), options),
+    el("button", { type: "button", class: "link", style: "align-self: flex-start", text: "Add a secret", onclick: () => { state.secrets.addOpen = true; go("secrets"); } }),
+  ];
+}
+
+const tzOffsets = new Map();
+
+function tzOffset(zone) {
+  if (!tzOffsets.has(zone)) {
+    let label = "";
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "shortOffset" }).formatToParts(new Date());
+      const part = parts.find((p) => p.type === "timeZoneName");
+      label = part ? part.value.replace("GMT", "UTC") : "";
+    } catch (e) {
+      label = "";
+    }
+    tzOffsets.set(zone, label);
+  }
+  return tzOffsets.get(zone);
+}
+
+function tzMatches() {
+  const query = state.general.tzQuery.trim().toLowerCase();
+  const zones = state.data.timezones || [];
+  return zones.filter((z) => !query || z.toLowerCase().includes(query)).slice(0, 50);
+}
+
+function pickTimezone(path, zone) {
+  const g = state.general;
+  g.tzOpen = false;
+  g.tzQuery = "";
+  editDraft(path, zone);
+}
+
+function timezoneCombo(path, current, common, invalid) {
+  const g = state.general;
+  const matches = g.tzOpen ? tzMatches() : [];
+  const index = Math.min(g.tzIndex, Math.max(0, matches.length - 1));
+  const input = el("input", Object.assign({
+    class: "input mono" + invalid, type: "text", role: "combobox", spellcheck: "false", autocomplete: "off",
+    "aria-expanded": g.tzOpen ? "true" : "false", "aria-controls": "tz-list", "aria-autocomplete": "list",
+    "aria-activedescendant": g.tzOpen && matches.length ? "tz-opt-" + index : null,
+    value: g.tzOpen ? g.tzQuery : (current || ""),
+    placeholder: current || "",
+    onfocus: () => { g.tzOpen = true; g.tzQuery = ""; g.tzIndex = 0; render(); },
+    oninput: (e) => { g.tzOpen = true; g.tzQuery = e.target.value; g.tzIndex = 0; render(); },
+    onblur: () => {
+      const typed = (state.data.timezones || []).find((z) => z.toLowerCase() === g.tzQuery.trim().toLowerCase());
+      g.tzOpen = false;
+      g.tzQuery = "";
+      // Redraw after focus has moved, so the newly focused element keeps focus
+      setTimeout(() => { if (typed && typed !== current) editDraft(path, typed); else render(); }, 0);
+    },
+    onkeydown: (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!g.tzOpen) { g.tzOpen = true; g.tzQuery = ""; }
+        const n = tzMatches().length;
+        if (n) g.tzIndex = (index + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+        render();
+      } else if (e.key === "Enter" && g.tzOpen && matches.length) {
+        e.preventDefault();
+        pickTimezone(path, matches[index]);
+      } else if (e.key === "Escape" && g.tzOpen) {
+        e.preventDefault();
+        g.tzOpen = false;
+        g.tzQuery = "";
+        render();
+      }
+    },
+  }, common));
+  const list = g.tzOpen ? el("div", { class: "combo-list", id: "tz-list", role: "listbox" },
+    matches.map((zone, i) => el("button", {
+      type: "button", tabindex: "-1", role: "option", id: "tz-opt-" + i,
+      class: "combo-opt" + (zone === current ? " on" : "") + (i === index ? " active" : ""),
+      "aria-selected": i === index ? "true" : "false",
+      onmousedown: (e) => e.preventDefault(),
+      onclick: () => pickTimezone(path, zone),
+    }, el("span", { text: zone }), el("span", { class: "muted", text: tzOffset(zone) }))),
+    matches.length ? null : el("p", { class: "muted", style: "padding: 8px", text: "No zone matches." })) : null;
+  return el("div", { class: "combo", style: "max-width: 420px" }, input, list);
+}
+
+// Chips plus an add box for a list of strings, such as allowed hosts.
+function listEditor(path, items, errors) {
+  const g = state.general;
+  const addId = "list-add-" + path;
+  const draftText = g.listDrafts[path] || "";
+  const badIndexes = new Set(errors.map((e) => e.path.slice(path.length + 1).split(".")[0]).filter((k) => /^\d+$/.test(k)).map(Number));
+  const add = () => {
+    const v = (g.listDrafts[path] || "").trim();
+    if (!v) return;
+    g.listDrafts[path] = "";
+    focusAfterRender = addId;
+    if (items.includes(v)) { render(); return; }
+    editDraft(path, items.concat([v]));
+  };
+  return [
+    items.length ? el("div", { class: "chips" }, items.map((item, i) => el("span", { class: "chip" + (badIndexes.has(i) ? " bad" : "") },
+      item,
+      el("button", {
+        type: "button", "aria-label": "Remove " + item,
+        onclick: () => {
+          const rest = items.filter((_, j) => j !== i);
+          focusAfterRender = addId;
+          editDraft(path, rest.length || getAt(state.saved, path) !== undefined ? rest : undefined);
+        },
+      }, "×")))) : el("span", { class: "muted", text: "None. Only IP addresses and localhost are accepted." }),
+    el("div", { class: "inline-add" },
+      el("input", {
+        id: addId, class: "input mono", type: "text", spellcheck: "false", autocomplete: "off",
+        placeholder: PLACEHOLDERS[path] || "", value: draftText,
+        oninput: (e) => { g.listDrafts[path] = e.target.value; },
+        onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } },
+      }),
+      button("Add", add, { id: addId + "-btn" })),
+  ];
+}
+
+function renderRawFallback() {
+  const g = state.general;
+  const fileErrors = state.errors.filter((e) => e.path === "");
+  return [el("section", { class: "card" },
+    cardHead("config.yaml cannot be loaded into the form", "Raw text editor"),
+    el("div", { class: "card-body" },
+      fileErrors.length ? el("pre", { class: "errbox", text: fileErrors.map((e) => e.message).join("\n") }) : null,
+      el("p", { class: "muted", text: "The file is not a valid YAML mapping, so the form cannot show it. Fix the text and save; the form returns once the file parses." }),
+      el("label", { class: "sr", for: "raw-config", text: "config.yaml text" }),
+      el("textarea", {
+        id: "raw-config", class: "textarea", spellcheck: "false", value: g.rawText || "",
+        oninput: (e) => { g.rawText = e.target.value; },
+      }),
+      g.rawError ? errMsg(g.rawError) : null),
+    el("div", { class: "form-foot" },
+      button(state.busy === "raw" ? "Saving..." : "Save file", saveRaw, { id: "raw-save", class: "btn primary", disabled: Boolean(state.busy) })))];
+}
+
+/* ---------- secrets ---------- */
+
+const SECRET_SOURCES = { env: "Environment", file: "File", none: "Not set" };
+
+async function secretRequest(method, name, value) {
+  state.busy = "secret";
+  state.status = "reloading";
+  render();
+  try {
+    const result = await api(method, "/api/settings/secrets/" + encodeURIComponent(name), value === undefined ? undefined : { value });
+    if (!result.ok) return apiError(result);
+    return "";
+  } catch (exc) {
+    return exc.message;
+  } finally {
+    state.busy = "";
+    state.status = state.data.runtime_error ? "error" : "running";
+    await load(false);
+  }
+}
+
+function resetSecretForms() {
+  Object.assign(state.secrets, { addOpen: false, name: "", value: "", touched: false, error: "", editing: "", deleting: "", editValue: "", rowError: "" });
+}
+
+function newSecretError() {
+  const s = state.secrets;
+  if (!SECRET_NAME_RE.test(s.name)) return "Use UPPER_SNAKE_CASE: capital letters, digits and underscores, starting with a letter.";
+  if ((state.data.secrets || []).some((x) => x.name === s.name && x.source !== "none")) return s.name + " already exists. Use Set new value instead.";
+  if (!s.value) return "Enter a value.";
+  return "";
+}
+
+async function saveNewSecret() {
+  const s = state.secrets;
+  s.touched = true;
+  s.error = "";
+  if (newSecretError()) { render(); return; }
+  const name = s.name;
+  const failure = await secretRequest("PUT", name, s.value);
+  if (failure) { s.error = failure; render(); return; }
+  resetSecretForms();
+  flash(name + " saved. The backend reloaded.");
+  render();
+}
+
+async function replaceSecret(name) {
+  const s = state.secrets;
+  if (!s.editValue) { s.rowError = "Enter a value."; render(); return; }
+  const failure = await secretRequest("PUT", name, s.editValue);
+  if (failure) { s.rowError = failure; render(); return; }
+  resetSecretForms();
+  flash(name + " replaced. Anything using it reconnects.");
+  render();
+}
+
+async function deleteSecret(name) {
+  const failure = await secretRequest("DELETE", name);
+  if (failure) { state.secrets.rowError = failure; render(); return; }
+  resetSecretForms();
+  flash(name + " deleted.");
+  render();
+}
+
+function renderSecrets() {
+  const s = state.secrets;
+  const secrets = state.data.secrets || [];
+  const busy = Boolean(state.busy);
+  const nodes = [pageHead("Secrets", "Write-only. Values are never shown, only replaced. Environment variables override the secrets file.",
+    button("Add secret", () => { const open = !s.addOpen; resetSecretForms(); s.addOpen = open; focusAfterRender = open ? "ns-name" : ""; render(); }, { id: "add-secret", class: "btn primary" }))];
+
+  if (s.addOpen) {
+    const nameErr = s.touched ? (s.error || newSecretError()) : "";
+    nodes.push(el("section", { class: "card" },
+      cardHead("New secret", "Saved to the secrets file immediately."),
+      el("div", { class: "field" + (nameErr ? " has-err" : "") },
+        el("div", { class: "field-label" }, el("label", { for: "ns-name", text: "Name" }),
+          el("p", { class: "desc" }, "UPPER_SNAKE_CASE, e.g. ", el("span", { class: "mono", text: "GITHUB_TOKEN" }), ".")),
+        el("div", { class: "field-ctl" },
+          el("input", {
+            id: "ns-name", class: "input mono" + (nameErr ? " invalid" : ""), type: "text", spellcheck: "false", autocomplete: "off",
+            style: "max-width: 360px", value: s.name, "aria-invalid": nameErr ? "true" : null,
+            oninput: (e) => { s.name = e.target.value.toUpperCase().replace(/[\s-]/g, "_"); s.error = ""; render(); },
+          }),
+          nameErr ? errMsg(nameErr) : null)),
+      el("div", { class: "field" },
+        el("div", { class: "field-label" }, el("label", { for: "ns-val", text: "Value" }),
+          el("p", { class: "desc", text: "Stored as-is. You won't be able to view it again." })),
+        el("div", { class: "field-ctl" },
+          el("input", {
+            id: "ns-val", class: "input mono", type: "password", autocomplete: "new-password", style: "max-width: 420px", value: s.value,
+            oninput: (e) => { s.value = e.target.value; s.error = ""; },
+            onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); saveNewSecret(); } },
+          }))),
+      el("div", { class: "form-foot" },
+        button("Cancel", () => { resetSecretForms(); focusAfterRender = "add-secret"; render(); }),
+        button("Save secret", saveNewSecret, { id: "ns-save", class: "btn primary", disabled: busy }))));
+  }
+
+  const rows = [];
+  for (const x of secrets) {
+    const used = x.used_by || [];
+    const canDelete = x.source === "file";
+    rows.push(el("tr", null,
+      el("td", null, el("span", { class: "mono", style: "font-weight: 600", text: x.name })),
+      el("td", null, badge(x.source === "none" ? "warn" : "plain", SECRET_SOURCES[x.source] || x.source)),
+      el("td", null, used.length
+        ? el("div", { class: "chips" }, used.map((u) => el("span", { class: "tag", text: u })))
+        : el("span", { class: "muted", text: "Not used" })),
+      el("td", null, el("div", { class: "actions", style: "justify-content: flex-end" },
+        button(x.source === "none" ? "Set value" : "Set new value", () => {
+          resetSecretForms(); s.editing = x.name; focusAfterRender = "sv-" + x.name; render();
+        }, { id: "edit-" + x.name, class: "btn sm" }),
+        canDelete ? button("Delete", () => {
+          resetSecretForms(); s.deleting = x.name; focusAfterRender = "del-" + x.name; render();
+        }, { id: "ask-del-" + x.name, class: "btn sm danger" }) : null))));
+    if (s.editing === x.name) {
+      rows.push(el("tr", { class: "edit-row" }, el("td", { colspan: "4" },
+        el("div", { class: "actions" },
+          el("label", { class: "sr", for: "sv-" + x.name, text: "New value for " + x.name }),
+          el("input", {
+            id: "sv-" + x.name, class: "input mono", type: "password", placeholder: "New value", autocomplete: "new-password",
+            style: "max-width: 360px", value: s.editValue,
+            oninput: (e) => { s.editValue = e.target.value; },
+            onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); replaceSecret(x.name); } },
+          }),
+          button("Replace value", () => replaceSecret(x.name), { class: "btn sm primary", disabled: busy }),
+          button("Cancel", () => { resetSecretForms(); focusAfterRender = "edit-" + x.name; render(); }, { class: "btn sm ghost" }),
+          x.source === "env" ? el("span", { class: "def", text: "This name is also set in the environment, which wins until you remove it from the container." }) : null),
+        s.rowError ? errMsg(s.rowError) : null)));
+    }
+    if (s.deleting === x.name) {
+      const message = used.length
+        ? "Delete " + x.name + "? It is used by " + used.join(", ") + ", so the next validation will fail until you change those settings."
+        : "Delete " + x.name + "? Nothing uses it. This cannot be undone.";
+      rows.push(el("tr", { class: "edit-row" }, el("td", { colspan: "4" },
+        el("div", { class: "confirm" },
+          el("p", { class: "confirm-text", text: message }),
+          button("Cancel", () => { resetSecretForms(); focusAfterRender = "ask-del-" + x.name; render(); }, { class: "btn sm" }),
+          button("Delete secret", () => deleteSecret(x.name), { id: "del-" + x.name, class: "btn sm danger-solid", disabled: busy })),
+        s.rowError ? errMsg(s.rowError) : null)));
+    }
+  }
+  if (!secrets.length) {
+    rows.push(el("tr", null, el("td", { colspan: "4", class: "muted", text: "No secrets yet. Add one, then pick it in General or in an MCP server." })));
+  }
+  nodes.push(el("section", { class: "card" }, el("div", { class: "table-wrap" },
+    el("table", { class: "t" },
+      el("thead", null, el("tr", null,
+        el("th", { scope: "col", text: "Name" }),
+        el("th", { scope: "col", text: "Source" }),
+        el("th", { scope: "col", text: "Used by" }),
+        el("th", { scope: "col" }, el("span", { class: "sr", text: "Actions" })))),
+      el("tbody", null, rows)))));
+  return nodes;
+}
+
+/* ---------- sections added in the next step ---------- */
+
+function renderPlaceholder(title) {
+  return () => [
+    pageHead(title, ""),
+    el("section", { class: "card" }, el("div", { class: "card-body" }, el("p", { class: "muted", text: "Coming in the next step." }))),
+  ];
+}
+
+const SECTION_RENDERERS = {
+  overview: renderOverview,
+  general: renderGeneral,
+  mcp: renderPlaceholder("MCP servers"),
+  secrets: renderSecrets,
+  tools: renderPlaceholder("Tools"),
+  debug: renderPlaceholder("Debug"),
+};
+
+/* ---------- save bar ---------- */
+
+const PROBE_STATES = { ok: ["ok", "OK"], error: ["err", "Failed"], needs_login: ["warn", "Login"] };
+
+function probeLines() {
+  const draftServers = isObject(state.draft && state.draft.mcpServers) ? Object.keys(state.draft.mcpServers) : [];
+  if (!draftServers.length) return [el("div", { class: "vline" }, el("span", { class: "muted", text: "No MCP servers configured." }))];
+  if (state.probe === null) return [el("div", { class: "vline" }, el("span", { class: "muted", text: "Not tested yet. Validate test-connects each server." }))];
+  return draftServers.map((id) => {
+    const result = state.probe.find((r) => r.id === id);
+    const error = state.errors.find((e) => ownsPath("mcpServers." + id, e.path));
+    let cls, label, msg;
+    if (result) {
+      [cls, label] = PROBE_STATES[result.state] || ["plain", result.state];
+      if (result.state === "ok") msg = (result.connect_ms !== null ? result.connect_ms + " ms · " : "") + plural((result.tools || []).length, "tool");
+      else if (result.state === "needs_login") msg = "Sign in from MCP servers after saving";
+      else msg = firstLine(result.error);
+    } else if (error) {
+      [cls, label, msg] = ["err", "Invalid", error.message];
+    } else {
+      [cls, label, msg] = ["plain", "Skipped", "not tested"];
+    }
+    return el("div", { class: "vline" }, badge(cls, label), el("span", { class: "mono", text: id }), el("span", { class: "muted", text: msg }));
+  });
+}
+
+function renderSaveBar() {
+  const slot = document.getElementById("savebar-slot");
+  if (!isDirty()) { slot.replaceChildren(); return; }
+  const n = countChanges(state.saved, state.draft);
+  const errors = state.errors;
+  const busy = Boolean(state.busy);
+  const row = el("div", { class: "savebar-row" },
+    el("div", { class: "savebar-msg" },
+      el("span", { class: "dot" }),
+      el("strong", { text: "Unsaved changes" }),
+      el("span", { class: "muted", text: plural(n, "change") }),
+      errors.length ? badge("err", plural(errors.length, "error")) : null,
+      state.validOk && !errors.length ? badge("ok", "Config valid") : null),
+    el("div", { class: "actions" },
+      button("Discard", discard, { id: "bar-discard", class: "btn ghost", disabled: busy }),
+      button(state.busy === "validating" ? "Validating..." : "Validate", runValidate, { id: "bar-validate", disabled: busy }),
+      button(state.busy === "saving" ? "Saving..." : "Save and apply", save, { id: "bar-save", class: "btn primary", disabled: busy })));
+  const bar = el("div", { class: "savebar" + (errors.length ? " has-err" : ""), role: "region", "aria-label": "Unsaved changes" }, row);
+  if (state.checked) {
+    bar.append(
+      el("div", { class: "savebar-detail" },
+        el("div", { class: "savebar-col" },
+          el("h3", { text: "Config" }),
+          errors.length
+            ? errors.map((e) => el("div", { class: "vline" },
+              el("button", { type: "button", text: labelFor(e.path), onclick: () => goToError(e.path) }),
+              el("span", { class: "muted", text: e.message })))
+            : el("div", { class: "vline" }, badge("ok", "OK"), el("span", { class: "muted", text: "All fields pass validation." }))),
+        el("div", { class: "savebar-col" },
+          el("h3", { text: "MCP test-connect" }),
+          probeLines())),
+      el("div", { class: "card-note", style: "padding: 8px 16px", text: errors.length
+        ? "Schema errors block Save and apply. A missing secret or character, and MCP connection failures, are reported but do not block saving."
+        : "MCP connection failures are reported but do not block saving." }));
+  }
+  slot.replaceChildren(bar);
+}
+
+function renderToast() {
+  const toast = document.getElementById("toast");
+  toast.textContent = state.toast;
+  toast.hidden = !state.toast;
+}
+
+/* ---------- render ---------- */
+
+function renderContent() {
+  if (state.data === null) {
+    if (state.loadError) {
+      return [pageHead("Settings", ""), el("section", { class: "card" }, el("div", { class: "card-body" },
+        el("pre", { class: "errbox", text: state.loadError }),
+        el("div", { class: "actions" }, button("Try again", () => load(true), { class: "btn sm" }))))];
+    }
+    return [el("p", { class: "muted", text: "Loading settings..." })];
+  }
+  return SECTION_RENDERERS[state.section]();
+}
+
+function render() {
+  if (rendering) return;
+  const active = document.activeElement;
+  const focusId = focusAfterRender || (active && active.id) || "";
+  let selection = null;
+  if (!focusAfterRender && active && typeof active.selectionStart === "number") {
+    selection = [active.selectionStart, active.selectionEnd];
+  }
+  focusAfterRender = "";
+  rendering = true;
+  try {
+    renderHeader();
+    renderNav();
+    document.getElementById("content").replaceChildren(...renderContent());
+    renderSaveBar();
+    renderToast();
+    // Redrawing replaces the focused element, so focus and caret move to its replacement
+    const target = focusId ? document.getElementById(focusId) : null;
+    if (target && target !== document.activeElement) {
+      target.focus({ preventScroll: true });
+      if (selection && typeof target.setSelectionRange === "function") {
+        try { target.setSelectionRange(selection[0], selection[1]); } catch (e) { /* not a text input */ }
+      }
+    }
+    const option = document.querySelector(".combo-opt.active");
+    if (option) option.scrollIntoView({ block: "nearest" });
+  } finally {
+    rendering = false;
+  }
+}
+
+/* ---------- start ---------- */
+
+function initialTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "dark" || saved === "light") return saved;
+  } catch (e) { /* storage unavailable */ }
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+document.getElementById("theme-btn").addEventListener("click", toggleTheme);
+window.addEventListener("beforeunload", (event) => {
+  if (isDirty()) event.preventDefault();
+});
+state.theme = initialTheme();
+render();
+load(true);
+setInterval(poll, POLL_MS);
 </script>
 </body>
 </html>
