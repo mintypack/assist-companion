@@ -23,6 +23,7 @@ SUMMARY_INSTRUCTION = (
 )
 SUMMARY_FAILED = "(summary failed)"
 EMPTY_TRANSCRIPT = "(empty transcript)"
+TRANSCRIPT_TOOL_CHARS = 200
 
 ToolState = Literal["always", "all", "promoted", "deferred"]
 
@@ -33,13 +34,26 @@ class McpTools(Protocol):
     async def call(self, exposed_name: str, arguments: dict[str, Any]) -> str: ...
 
 
+def _shorten(text: str) -> str:
+    return text if len(text) <= TRANSCRIPT_TOOL_CHARS else text[:TRANSCRIPT_TOOL_CHARS] + "..."
+
+
 def transcript_text(messages: list[dict[str, Any]]) -> str:
+    """Render messages as plain lines for the summary model, including tool calls and results."""
     lines = []
     for message in messages:
         role = message.get("role")
         content = message.get("content")
-        if role != "tool" and content:
+        if role == "tool":
+            lines.append(f"tool result: {_shorten(str(content or ''))}")
+            continue
+        if content:
             lines.append(f"{role}: {content}")
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            name = function.get("name", "?")
+            arguments = _shorten(str(function.get("arguments") or ""))
+            lines.append(f"{role} called {name} {arguments}".rstrip())
     return "\n".join(lines)
 
 

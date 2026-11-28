@@ -11,7 +11,7 @@ from companion.character import Character
 from companion.config import Config, LLMConfig, McpServerConfig
 from companion.mcp_manager import McpTool
 from companion.memory import MemoryStore
-from companion.session_manager import SUMMARY_FAILED, SessionManager
+from companion.session_manager import SUMMARY_FAILED, SessionManager, transcript_text
 from companion.sessions import SessionStore
 from companion.tool_usage import ToolUsage
 
@@ -203,18 +203,21 @@ async def test_mcp_tool_handler_calls_manager(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_summary_prompt_leaves_out_tool_messages_and_is_one_line(tmp_path):
+async def test_summary_prompt_shows_tool_calls_and_is_one_line(tmp_path):
     llm = FakeLLM([], summary="Turned on\n  the lamp.\n")
     m = manager(tmp_path, llm)
     s = m.current()
     s.add({"role": "user", "content": "lamp on"})
-    s.add({"role": "assistant", "content": None, "tool_calls": [{"id": "c1"}]})
-    s.add({"role": "tool", "tool_call_id": "c1", "content": "secret tool output"})
+    call = {"id": "c1", "type": "function", "function": {"name": "lamp_on", "arguments": "{}"}}
+    s.add({"role": "assistant", "content": None, "tool_calls": [call]})
+    s.add({"role": "tool", "tool_call_id": "c1", "content": "ok"})
     s.add({"role": "assistant", "content": "Done."})
     await m.end_current()
     [messages] = llm.complete_calls
     assert messages[0]["role"] == "system"
-    assert messages[1]["content"] == "user: lamp on\nassistant: Done."
+    assert messages[1]["content"] == (
+        "user: lamp on\nassistant called lamp_on {}\ntool result: ok\nassistant: Done."
+    )
     assert summaries(m) == ["Turned on the lamp."]
 
 
@@ -354,3 +357,47 @@ async def test_recover_records_tool_usage(tmp_path):
     usage = ToolUsage(tmp_path / "data" / "tool_usage.json")
     assert usage.counts(10) == {"ha__on": 1}
     assert m.store.unsummarized() == []
+
+
+def test_transcript_text_includes_tool_calls_and_results():
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "remember that I like black coffee"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "memory_add",
+                        "arguments": '{"text": "Likes black coffee."}',
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "Saved."},
+        {"role": "assistant", "content": "Got it."},
+    ]
+    assert transcript_text(messages).splitlines() == [
+        "user: remember that I like black coffee",
+        'assistant called memory_add {"text": "Likes black coffee."}',
+        "tool result: Saved.",
+        "assistant: Got it.",
+    ]
+
+
+def test_transcript_text_shortens_long_tool_output():
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "a" * 500}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "b" * 500},
+    ]
+    call, result = transcript_text(messages).splitlines()
+    assert call == "assistant called f " + "a" * 200 + "..."
+    assert result == "tool result: " + "b" * 200 + "..."
