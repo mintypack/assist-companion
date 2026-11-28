@@ -87,3 +87,10 @@ def test_malformed_file_is_value_error_without_values(tmp_path: Path) -> None:
     path.write_bytes(b"A: \xff\n")
     with pytest.raises(ValueError, match=r"secrets\.yaml"):
         SecretStore(path, environ={}).get("A")
+
+
+def test_deeply_nested_secrets_file_is_value_error(tmp_path):
+    path = tmp_path / "secrets.yaml"
+    path.write_text("a: " + "[" * 5000 + "]" * 5000)
+    with pytest.raises(ValueError, match="not valid YAML"):
+        SecretStore(path, environ={}).get("A")

@@ -1,5 +1,8 @@
+import json
+import logging
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx2
 import yaml
@@ -8,6 +11,7 @@ from fakes import FakeLLM
 from fastapi.testclient import TestClient
 
 from companion.gateway import create_app
+from companion.llm import Completion, TextDelta
 from companion.runtime import Runtime, RuntimeHolder
 
 SAME_ORIGIN = {"Origin": "http://127.0.0.1"}
@@ -561,3 +565,103 @@ def test_empty_tools_table_label_covers_deferred_tools(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
         page = client.get("/settings").text
         assert '"No MCP tools"' in page and "No tools loaded" not in page
+
+
+def run_turn(client: TestClient, text: str) -> None:
+    with client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json() == {"type": "state", "state": "idle"}
+        ws.send_json({"type": "text", "text": text})
+        while ws.receive_json() != {"type": "state", "state": "idle"}:
+            pass
+
+
+def test_debug_routes_require_admin_and_return_data(tmp_path, monkeypatch):
+    llm = FakeLLM([[TextDelta("Hi"), Completion("Hi", [])]])
+    secrets = {"HA_TOKEN": "abcdefgh123"}
+    with app_client(tmp_path, llm, secrets=secrets) as client:
+        run_turn(client, "hello abcdefgh123")
+        logging.getLogger("companion.test").warning("echo HA_TOKEN=abcdefgh123")
+        monkeypatch.setenv("ADMIN_PASSWORD", "pw")
+        for path in ("turns", "logs", "logs/stream"):
+            assert client.get(f"/api/debug/{path}").status_code == 401
+        auth = ("x", "pw")
+        [turn] = client.get("/api/debug/turns", auth=auth).json()
+        assert turn["user"] == "hello [secret HA_TOKEN]" and turn["reply"] == "Hi"
+        assert turn["session_id"] == current(client).sessions.current().id  # type: ignore[union-attr]
+        assert turn["budget"] == 100000 and turn["error"] is None
+        [round_] = turn["rounds"]
+        assert set(round_["tokens"]) == {"system", "memory", "summaries", "tools", "conversation"}
+        assert "tool_search" in round_["tools"]
+        logs = client.get("/api/debug/logs", auth=auth).json()
+        [record] = [r for r in logs if r["logger"] == "companion.test"]
+        assert record["message"] == "echo HA_TOKEN=[secret HA_TOKEN]"
+        assert record["level"] == "WARNING"
+        later = client.get("/api/debug/logs", params={"after": record["seq"]}, auth=auth).json()
+        assert all(r["seq"] > record["seq"] for r in later)
+        assert client.get("/api/debug/logs?after=x", auth=auth).status_code == 422
+        params = {"after": record["seq"] - 1}
+        with client.stream("GET", "/api/debug/logs/stream", params=params, auth=auth) as r:
+            assert r.status_code == 200
+            assert r.headers["content-type"].startswith("text/event-stream")
+            line = next(line for line in r.iter_lines() if line)
+            assert line.startswith("data: ")
+            assert json.loads(line.removeprefix("data: ")) == record
+
+
+def test_debug_survives_reload(tmp_path):
+    llm = FakeLLM([[TextDelta("Hi"), Completion("Hi", [])]])
+    with app_client(tmp_path, llm) as client:
+        run_turn(client, "hello")
+        data = config_data(session={"idle_timeout_minutes": 5})
+        assert client.put("/api/settings/config", json={"config": data}).status_code == 200
+        assert [t["user"] for t in client.get("/api/debug/turns").json()] == ["hello"]
+
+
+def test_reconnect_when_runtime_not_running(tmp_path):
+    with app_client(tmp_path, FakeLLM([]), config_text="llm: {}\n") as client:
+        r = client.post("/api/settings/mcp/o/reconnect")
+        assert r.status_code == 409
+        assert r.json() == {"error": "The backend is not running. Fix the config first."}
+
+
+def test_disconnect_reports_unlink_failure(tmp_path, monkeypatch, oauth_mcp: OAuthMcp):
+    def failing_unlink(self, missing_ok=False):
+        raise PermissionError("denied /secret/path")
+
+    with app_client(tmp_path, FakeLLM([]), config_text=oauth_text(oauth_mcp.url)) as client:
+        monkeypatch.setattr(Path, "unlink", failing_unlink)
+        r = client.delete("/api/settings/mcp/o/oauth")
+        assert r.status_code == 400
+        assert r.json() == {"error": "Could not remove the stored login."}
+
+
+def test_bad_token_timestamp_gives_null_expiry(tmp_path, oauth_mcp: OAuthMcp):
+    client, paths = app_client_with_paths(
+        tmp_path, FakeLLM([]), config_text=oauth_text(oauth_mcp.url)
+    )
+    (paths.data / "oauth").mkdir()
+    token = {"access_token": "acc-token-1", "token_type": "Bearer", "expires_in": 60}
+    (paths.data / "oauth" / "o.json").write_text(
+        json.dumps({"tokens": token, "obtained_at": "not a date"})
+    )
+    with client:
+        r = client.get("/api/settings")
+        assert r.status_code == 200
+        [server] = r.json()["servers"]
+        assert server["token_expires_at"] is None
+
+
+DEEP_YAML = "a: " + "[" * 5000 + "]" * 5000
+
+
+def test_deeply_nested_yaml_is_an_error_not_a_crash(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        r = client.put("/api/settings/config/raw", json={"text": DEEP_YAML})
+        assert r.status_code == 400
+        assert r.json() == {"error": "Invalid YAML: nested too deeply"}
+        r = client.post("/api/settings/validate", json={"text": DEEP_YAML})
+        assert r.json()["errors"] == [{"path": "", "message": "Invalid YAML: nested too deeply"}]
+        paths.config.write_text(DEEP_YAML)
+        body = client.get("/api/settings").json()
+        assert body["errors"] == [{"path": "", "message": "Invalid YAML: nested too deeply"}]

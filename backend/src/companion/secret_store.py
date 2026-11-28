@@ -28,6 +28,10 @@ class SecretStore:
         self._path = path
         self._environ = os.environ if environ is None else environ
 
+    @property
+    def path(self) -> Path:
+        return self._path
+
     def get(self, name: str) -> str | None:
         value = self._environ.get(name)
         if value is not None:
@@ -80,7 +84,7 @@ class SecretStore:
             raise ValueError(f"{self._path} is not valid UTF-8") from None
         try:
             data = yaml.safe_load(text)
-        except yaml.YAMLError:
+        except (yaml.YAMLError, RecursionError):
             # The parser message can quote file content, so it is not included
             raise ValueError(f"{self._path} is not valid YAML") from None
         if data is None:

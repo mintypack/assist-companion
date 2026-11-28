@@ -27,6 +27,8 @@ def load_character(characters_dir: Path, character_id: str) -> Character:
         spec = yaml.safe_load(_read(yaml_path))
     except yaml.YAMLError as exc:
         raise ConfigError(f"Invalid YAML in {yaml_path}: {exc}") from exc
+    except RecursionError:
+        raise ConfigError(f"Invalid YAML in {yaml_path}: nested too deeply") from None
     if not isinstance(spec, dict):
         raise ConfigError(f"{yaml_path}: the document must be a mapping")
     name = spec.get("name")

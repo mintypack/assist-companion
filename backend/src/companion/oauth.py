@@ -141,7 +141,11 @@ class FileTokenStorage(TokenStorage):
         tokens = self._tokens(data)
         if tokens is None or tokens.expires_in is None or "obtained_at" not in data:
             return None
-        return datetime.fromisoformat(data["obtained_at"]) + timedelta(seconds=tokens.expires_in)
+        try:
+            obtained = datetime.fromisoformat(data["obtained_at"])
+            return obtained + timedelta(seconds=tokens.expires_in)
+        except (ValueError, TypeError, OverflowError):
+            raise TokenFileError from None
 
     def has_tokens(self) -> bool:
         return self._tokens() is not None

@@ -6,6 +6,7 @@ import pytest
 from fakes import FakeLLM, Pause
 
 from companion.agent import (
+    TOO_MANY_STEPS,
     Agent,
     ReplyDelta,
     ToolFinished,
@@ -29,6 +30,9 @@ class FakeConversation:
 
     def system_prompt(self) -> str:
         return f"You are a test assistant. Note: {self.note}"
+
+    def prompt_parts(self) -> dict[str, str]:
+        return {"system": self.system_prompt(), "memory": "", "summaries": ""}
 
     def add(self, message: dict[str, Any]) -> None:
         self.history.append(message)
@@ -228,3 +232,68 @@ async def test_stream_without_completion_yields_turn_error():
     events = [e async for e in Agent(llm, 24000).run_turn(c, "hi")]
     assert events == [ReplyDelta("Hal"), TurnError("LLM stream ended without a completion")]
     assert c.history[-1] == {"role": "assistant", "content": "Hal"}
+
+
+@dataclass
+class FakeRecorder:
+    rounds: list[tuple[dict[str, str], list[dict[str, Any]], list[str]]] = field(
+        default_factory=list
+    )
+    calls: list[tuple[str, str, str, int, bool]] = field(default_factory=list)
+    replies: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    finished: int = 0
+
+    def round(
+        self, parts: dict[str, str], history: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> None:
+        self.rounds.append((parts, list(history), sorted(tool_names(tools))))
+
+    def reply(self, text: str) -> None:
+        self.replies.append(text)
+
+    def tool_call(self, name: str, arguments: str, result: str, duration_ms: int, ok: bool) -> None:
+        self.calls.append((name, arguments, result, duration_ms, ok))
+
+    def error(self, message: str) -> None:
+        self.errors.append(message)
+
+    def done(self) -> None:
+        self.finished += 1
+
+
+@pytest.mark.anyio
+async def test_agent_reports_rounds_calls_and_reply():
+    call = ToolCall("t1", "echo", '{"a": 1}')
+    llm = FakeLLM([[Completion("", [call])], [TextDelta("done"), Completion("done", [])]])
+    c = conv()
+    recorder = FakeRecorder()
+    _ = [e async for e in Agent(llm, 24000).run_turn(c, "go", recorder)]
+    assert len(recorder.rounds) == 2
+    parts, history, tools = recorder.rounds[0]
+    assert parts == c.prompt_parts() and tools == ["echo"]
+    assert history == [{"role": "user", "content": "go"}]
+    assert len(recorder.rounds[1][1]) == 3
+    [(name, arguments, result, duration_ms, ok)] = recorder.calls
+    assert (name, arguments, result, ok) == ("echo", '{"a": 1}', "echoed", True)
+    assert duration_ms >= 0
+    assert recorder.replies == ["done"] and recorder.errors == []
+    assert recorder.finished == 1
+
+
+@pytest.mark.anyio
+async def test_agent_reports_llm_error_and_partial_reply():
+    llm = FakeLLM([[TextDelta("par"), RuntimeError("down")]])
+    recorder = FakeRecorder()
+    _ = [e async for e in Agent(llm, 24000).run_turn(conv(), "go", recorder)]
+    assert recorder.replies == ["par"] and recorder.errors == ["down"]
+    assert recorder.finished == 1
+
+
+@pytest.mark.anyio
+async def test_agent_reports_too_many_steps():
+    call = ToolCall("t1", "echo", "{}")
+    llm = FakeLLM([[Completion("", [call])]] * 2)
+    recorder = FakeRecorder()
+    _ = [e async for e in Agent(llm, 24000, max_tool_rounds=2).run_turn(conv(), "go", recorder)]
+    assert len(recorder.calls) == 2 and recorder.replies == [TOO_MANY_STEPS]

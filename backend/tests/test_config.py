@@ -329,3 +329,9 @@ def test_empty_mismatched_fields_are_accepted():
         }
     )
     assert set(parse_config(data).mcp_servers) == {"a", "b"}
+
+
+def test_deeply_nested_yaml_is_config_error():
+    with pytest.raises(ConfigError) as err:
+        parse_config("a: " + "[" * 5000 + "]" * 5000)
+    assert err.value.errors == [FieldError("", "Invalid YAML: nested too deeply")]

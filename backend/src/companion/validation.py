@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from companion.character import load_character
 from companion.config import Config, ConfigError, FieldError, McpServerConfig, validate_config_data
+from companion.debug import redact
 from companion.mcp_connect import connect_once
 from companion.mcp_manager import ToolInfo, describe_error, list_all_tools, login_required
 from companion.oauth import FileTokenStorage, TokenFileError, background_auth
@@ -21,19 +22,6 @@ class ProbeResult:
     error: str | None = None
     connect_ms: int | None = None
     tools: list[ToolInfo] = field(default_factory=list)
-
-
-MIN_REDACT_LEN = 8
-
-
-def redact(text: str, secrets: dict[str, str], tokens: list[str]) -> str:
-    """Replace secret values (by name) and OAuth tokens in text; short values are left alone."""
-    pairs = [(value, f"[secret {name}]") for name, value in secrets.items()]
-    pairs += [(token, "[oauth token]") for token in tokens]
-    for value, label in sorted(pairs, key=lambda pair: len(pair[0]), reverse=True):
-        if len(value) >= MIN_REDACT_LEN:
-            text = text.replace(value, label)
-    return text
 
 
 def _server_secrets(config: McpServerConfig, secrets: SecretStore) -> dict[str, str]:

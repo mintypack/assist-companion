@@ -15,6 +15,7 @@ from companion.agent import (
 )
 from companion.character import load_character
 from companion.config import Config, ConfigError, load_config
+from companion.debug import DebugLog, make_redactor
 from companion.llm import LLMClient, OpenAIChatClient
 from companion.mcp_manager import McpManager
 from companion.memory import MemoryStore
@@ -61,9 +62,12 @@ def event_message(event: AgentEvent) -> dict[str, Any] | None:
 
 
 class TurnRunner:
-    def __init__(self, agent: Agent, sessions: SessionManager) -> None:
+    def __init__(
+        self, agent: Agent, sessions: SessionManager, debug: DebugLog | None = None
+    ) -> None:
         self._agent = agent
         self._sessions = sessions
+        self._debug = debug
         self._listeners: list[Listener] = []
         self._task: asyncio.Task[None] | None = None
         self._submit_lock = asyncio.Lock()
@@ -108,17 +112,28 @@ class TurnRunner:
 
     async def _run(self, text: str) -> None:
         self._started = asyncio.current_task()
+        recorder = None
         try:
             await self._broadcast(THINKING)
             session = self._sessions.current()
-            async with aclosing(self._agent.run_turn(session, text)) as events:
+            if self._debug is not None:
+                budget = self._agent.budget_tokens
+                recorder = self._debug.start_turn(session.id, text, budget)
+            async with aclosing(self._agent.run_turn(session, text, recorder)) as events:
                 async for event in events:
                     message = event_message(event)
                     if message is not None:
                         await self._broadcast(message)
+        except asyncio.CancelledError:
+            if recorder is not None:
+                recorder.error("cancelled")
+            raise
         except Exception as exc:
             logger.exception("Turn failed")
-            await self._broadcast({"type": "error", "message": str(exc) or type(exc).__name__})
+            message = str(exc) or type(exc).__name__
+            if recorder is not None:
+                recorder.error(message)
+            await self._broadcast({"type": "error", "message": message})
         finally:
             self._finishing = asyncio.current_task()
             await self._broadcast(IDLE)
@@ -170,7 +185,9 @@ class Runtime:
         self._stopped = False
 
     @classmethod
-    async def start(cls, paths: Paths, llm_factory: LLMFactory = openai_llm) -> "Runtime":
+    async def start(
+        cls, paths: Paths, llm_factory: LLMFactory = openai_llm, debug: DebugLog | None = None
+    ) -> "Runtime":
         secrets = SecretStore(paths.data / "secrets.yaml")
         config: Config | None = None
         mcp: McpManager | None = None
@@ -209,7 +226,7 @@ class Runtime:
             config=config,
             mcp=mcp,
             sessions=sessions,
-            turns=TurnRunner(agent, sessions),
+            turns=TurnRunner(agent, sessions, debug),
             logins=OAuthLogins(paths.data / "oauth", secrets, mcp.wake),
             config_loaded_at=loaded_at,
         )
@@ -242,6 +259,9 @@ class RuntimeHolder:
         self._hooks: list[Callable[[Runtime], None]] = []
         self._reload_lock = asyncio.Lock()
         self.started_at = datetime.now(UTC)
+        # Kept across reloads, so the debug view still shows turns from before a config save
+        secrets = SecretStore(paths.data / "secrets.yaml")
+        self.debug = DebugLog(make_redactor(secrets, paths.data / "oauth", paths.config))
 
     @property
     def paths(self) -> Paths:
@@ -254,13 +274,13 @@ class RuntimeHolder:
         return self._current
 
     async def start(self) -> None:
-        self._current = await Runtime.start(self._paths, self._llm_factory)
+        self._current = await Runtime.start(self._paths, self._llm_factory, self.debug)
 
     async def reload(self) -> None:
         async with self._reload_lock:
             if self._current is not None:
                 await self._current.stop()
-            self._current = await Runtime.start(self._paths, self._llm_factory)
+            self._current = await Runtime.start(self._paths, self._llm_factory, self.debug)
             for hook in list(self._hooks):
                 try:
                     hook(self._current)

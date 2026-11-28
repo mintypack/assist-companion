@@ -11,7 +11,7 @@ from companion.config import Config
 from companion.llm import LLMClient
 from companion.mcp_manager import McpTool, ServerStatus
 from companion.memory import MemorySnapshot, MemoryStore
-from companion.prompt import build_system_prompt
+from companion.prompt import build_prompt_sections, build_system_prompt
 from companion.registry import ToolHandler, ToolRegistry, ToolSpec, deferred_index
 from companion.sessions import SessionStore, Summary
 from companion.tool_usage import ToolUsage
@@ -107,6 +107,16 @@ class Session:
 
     def system_prompt(self) -> str:
         return build_system_prompt(
+            self._character,
+            self._memory.user,
+            self._memory.memory,
+            self._summaries,
+            self._deferred_index,
+            self.note,
+        )
+
+    def prompt_parts(self) -> dict[str, str]:
+        return build_prompt_sections(
             self._character,
             self._memory.user,
             self._memory.memory,

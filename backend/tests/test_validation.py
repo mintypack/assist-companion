@@ -10,9 +10,10 @@ from mcp.shared.auth import OAuthToken
 from test_mcp_manager import process_exists
 
 from companion.config import McpServerConfig
+from companion.debug import redact
 from companion.oauth import FileTokenStorage
 from companion.secret_store import SecretStore
-from companion.validation import probe_server, redact, validate
+from companion.validation import probe_server, validate
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LLM = {"base_url": "http://llm.invalid/v1", "model": "m", "api_key": ""}

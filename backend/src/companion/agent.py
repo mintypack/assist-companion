@@ -1,3 +1,4 @@
+import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -13,6 +14,7 @@ SUMMARIZE_PROMPT = (
 )
 TOO_MANY_STEPS = "I stopped after too many tool steps."
 CANCELLED_RESULT = "Error: cancelled"
+NO_COMPLETION = "LLM stream ended without a completion"
 
 
 @dataclass(frozen=True)
@@ -44,12 +46,30 @@ class TurnError:
 AgentEvent = ReplyDelta | ToolStarted | ToolFinished | TurnDone | TurnError
 
 
+class TurnRecorder(Protocol):
+    def round(
+        self, parts: dict[str, str], history: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> None: ...
+
+    def reply(self, text: str) -> None: ...
+
+    def tool_call(
+        self, name: str, arguments: str, result: str, duration_ms: int, ok: bool
+    ) -> None: ...
+
+    def error(self, message: str) -> None: ...
+
+    def done(self) -> None: ...
+
+
 class Conversation(Protocol):
     history: list[dict[str, Any]]
     note: str
     registry: ToolRegistry
 
     def system_prompt(self) -> str: ...
+
+    def prompt_parts(self) -> dict[str, str]: ...
 
     def add(self, message: dict[str, Any]) -> None: ...
 
@@ -141,7 +161,9 @@ class Agent:
         if history != conv.history or note != conv.note:
             conv.replace_history(history, note)
 
-    async def run_turn(self, conv: Conversation, text: str) -> AsyncGenerator[AgentEvent]:
+    async def run_turn(
+        self, conv: Conversation, text: str, recorder: TurnRecorder | None = None
+    ) -> AsyncGenerator[AgentEvent]:
         conv.add({"role": "user", "content": text})
         partial: list[str] = []
         replied = False
@@ -152,6 +174,8 @@ class Agent:
                 tools = conv.registry.openai_tools()
                 await self.compact_history(conv, tools)
                 system = {"role": "system", "content": conv.system_prompt()}
+                if recorder is not None:
+                    recorder.round(conv.prompt_parts(), list(conv.history), tools)
                 completion: Completion | None = None
                 stream = self.llm.stream([system, *conv.history], tools)
                 try:
@@ -162,33 +186,53 @@ class Agent:
                         else:
                             completion = item
                 except Exception as exc:
+                    message = str(exc) or type(exc).__name__
                     if partial:
                         conv.add({"role": "assistant", "content": "".join(partial)})
                         replied = True
-                    yield TurnError(str(exc) or type(exc).__name__)
+                    if recorder is not None:
+                        if partial:
+                            recorder.reply("".join(partial))
+                        recorder.error(message)
+                    yield TurnError(message)
                     return
                 finally:
                     await close_stream(stream)
                 if completion is None:
-                    yield TurnError("LLM stream ended without a completion")
+                    if recorder is not None:
+                        recorder.error(NO_COMPLETION)
+                    yield TurnError(NO_COMPLETION)
                     return
 
                 conv.add(assistant_message(completion))
                 replied = True
                 if not completion.tool_calls:
+                    if recorder is not None:
+                        recorder.reply(completion.text)
                     yield TurnDone()
                     return
                 for call in completion.tool_calls:
                     yield ToolStarted(call.name)
+                    started = time.monotonic()
                     result = await conv.registry.call(call.name, call.arguments)
+                    ok = not result.startswith("Error:")
+                    if recorder is not None:
+                        duration_ms = round((time.monotonic() - started) * 1000)
+                        recorder.tool_call(call.name, call.arguments, result, duration_ms, ok)
                     conv.add({"role": "tool", "tool_call_id": call.id, "content": result})
-                    yield ToolFinished(call.name, ok=not result.startswith("Error:"))
+                    yield ToolFinished(call.name, ok=ok)
 
             partial = []
             conv.add({"role": "assistant", "content": TOO_MANY_STEPS})
+            if recorder is not None:
+                recorder.reply(TOO_MANY_STEPS)
             yield ReplyDelta(TOO_MANY_STEPS)
             yield TurnDone()
         finally:
             if partial and not replied:
                 conv.add({"role": "assistant", "content": "".join(partial)})
+                if recorder is not None:
+                    recorder.reply("".join(partial))
             fill_missing_tool_results(conv)
+            if recorder is not None:
+                recorder.done()

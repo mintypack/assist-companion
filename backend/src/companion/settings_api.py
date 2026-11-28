@@ -2,8 +2,11 @@ import base64
 import binascii
 import dataclasses
 import functools
+import json
 import os
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 from datetime import datetime
 from importlib.metadata import version
 from importlib.resources import files
@@ -11,11 +14,10 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import available_timezones
 
-import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from companion.character import load_character
@@ -25,6 +27,7 @@ from companion.config import (
     FieldError,
     McpServerConfig,
     config_schema,
+    load_yaml,
     validate_config_data,
     validate_server_data,
     write_config_data,
@@ -39,6 +42,7 @@ from companion.validation import probe_server, validate
 AUTH_CHALLENGE = {"WWW-Authenticate": 'Basic realm="assist-companion settings"'}
 NOT_RUNNING = "The backend is not running. Fix the config first."
 NOT_OAUTH = "This server does not use OAuth sign-in."
+DISCONNECT_FAILED = "Could not remove the stored login."
 
 
 class RawConfigBody(BaseModel):
@@ -128,9 +132,9 @@ def read_config_file(path: Path) -> ConfigFile:
     except (OSError, UnicodeDecodeError):
         return ConfigFile("", None, None, [FieldError("", f"Cannot read config file {path}")])
     try:
-        data = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        return ConfigFile(raw, None, None, [FieldError("", f"Invalid YAML: {exc}")])
+        data = load_yaml(raw)
+    except ConfigError as exc:
+        return ConfigFile(raw, None, None, exc.errors)
     config, errors = validate_config_data(data)
     return ConfigFile(raw, data if isinstance(data, dict) else None, config, errors)
 
@@ -298,12 +302,9 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
         data = body.config
         if body.text is not None:
             try:
-                data = yaml.safe_load(body.text)
-            except yaml.YAMLError as exc:
-                return {
-                    "errors": field_errors([FieldError("", f"Invalid YAML: {exc}")]),
-                    "servers": [],
-                }
+                data = load_yaml(body.text)
+            except ConfigError as exc:
+                return {"errors": field_errors(exc.errors), "servers": []}
         elif "config" not in body.model_fields_set:
             return JSONResponse(
                 {"detail": [{"loc": ["body"], "msg": "config or text is required"}]},
@@ -348,7 +349,9 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
     @router.post("/api/settings/mcp/{server_id}/reconnect")
     async def reconnect(server_id: str) -> Response:
         mcp = holder.current.mcp
-        if mcp is None or server_id not in {s.name for s in mcp.status()}:
+        if mcp is None:
+            return error(NOT_RUNNING, 409)
+        if server_id not in {s.name for s in mcp.status()}:
             return error("Unknown server.", 404)
         mcp.wake(server_id)
         return Response(status_code=204)
@@ -395,8 +398,31 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
         if running_server(server_id) is None:
             return error("Unknown server.", 404)
         logins.cancel(server_id)
-        logins.disconnect(server_id)
+        try:
+            logins.disconnect(server_id)
+        except OSError:
+            # The OS message names file paths, so a fixed message is returned
+            return error(DISCONNECT_FAILED, 400)
         return Response(status_code=204)
+
+    @router.get("/api/debug/turns")
+    async def debug_turns() -> list[dict[str, Any]]:
+        return holder.debug.turns()
+
+    @router.get("/api/debug/logs")
+    async def debug_logs(after: int = 0) -> list[dict[str, Any]]:
+        return holder.debug.logs(after)
+
+    @router.get("/api/debug/logs/stream")
+    async def debug_log_stream(after: int | None = None) -> StreamingResponse:
+        async def events() -> AsyncIterator[str]:
+            async with aclosing(holder.debug.subscribe(after)) as records:
+                async for record in records:
+                    yield f"data: {json.dumps(record)}\n\n"
+
+        return StreamingResponse(
+            events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
+        )
 
     @router.put("/api/settings/secrets/{name}")
     async def put_secret(name: str, body: SecretBody) -> Response:

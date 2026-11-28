@@ -5,6 +5,7 @@ import ipaddress
 import json
 import logging
 import os
+import socket
 from collections.abc import AsyncIterator, Callable
 from importlib.resources import files
 from typing import Any
@@ -18,6 +19,7 @@ from starlette.requests import HTTPConnection
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from companion.debug import DebugLog
 from companion.paths import Paths
 from companion.runtime import IDLE, Runtime, RuntimeHolder
 from companion.settings_api import settings_router, validation_error
@@ -243,11 +245,20 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        await holder.start()
+        root = logging.getLogger()
+        handler = holder.debug.handler()
+        added = handler not in root.handlers
+        if added:
+            root.addHandler(handler)
         try:
-            yield
+            await holder.start()
+            try:
+                yield
+            finally:
+                await holder.current.stop()
         finally:
-            await holder.current.stop()
+            if added:
+                root.removeHandler(handler)
 
     app = FastAPI(lifespan=lifespan)
     app.state.holder = holder
@@ -301,7 +312,27 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
     return app
 
 
+class Server(uvicorn.Server):
+    """Uvicorn server that ends live log streams first, since shutdown waits for open responses."""
+
+    def __init__(self, config: uvicorn.Config, debug: DebugLog) -> None:
+        super().__init__(config)
+        self._debug = debug
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self._debug.close()
+        await super().shutdown(sockets)
+
+
 def main() -> None:
     host = os.environ.get("COMPANION_HOST", "0.0.0.0")
     port = int(os.environ.get("COMPANION_PORT", "8765"))
-    uvicorn.run(create_app(RuntimeHolder(Paths.from_env())), host=host, port=port)
+    holder = RuntimeHolder(Paths.from_env())
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    # Warnings still reach stderr as before; info records only go to the debug log
+    console = logging.StreamHandler()
+    console.setLevel(logging.WARNING)
+    root.addHandler(console)
+    root.addHandler(holder.debug.handler())
+    Server(uvicorn.Config(create_app(holder), host=host, port=port), holder.debug).run()

@@ -496,3 +496,12 @@ async def test_malformed_token_file_is_an_error(tmp_path: Path, content: str, re
         else:
             await storage.get_client_info()
     assert "leaky-token-value" not in str(err.value)
+
+
+@pytest.mark.parametrize("obtained_at", ["not a date", 5, None, "9999-12-31T23:59:59+00:00"])
+def test_expires_at_with_bad_timestamp_is_token_file_error(tmp_path: Path, obtained_at: Any):
+    path = tmp_path / "x.json"
+    token = {"access_token": "acc", "token_type": "Bearer", "expires_in": 10**6}
+    path.write_text(json.dumps({"tokens": token, "obtained_at": obtained_at}))
+    with pytest.raises(TokenFileError):
+        FileTokenStorage(path).expires_at()

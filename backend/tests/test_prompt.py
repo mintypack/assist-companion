@@ -5,7 +5,7 @@ from conftest import EXAMPLES
 
 from companion.character import Character, load_character
 from companion.config import ConfigError
-from companion.prompt import build_system_prompt
+from companion.prompt import build_prompt_sections, build_system_prompt
 
 
 def test_load_example_character():
@@ -56,3 +56,39 @@ def test_all_sections_in_order():
     assert p.index("Your notes") < p.index("Recent conversations")
     assert p.index("Other tools") < p.index("Earlier in this session")
     assert p.endswith("Earlier in this session\nnote")
+
+
+HINT = "Call tool_search with keywords or select:name1,name2 to load one of these before using it."
+
+# Prompts produced by build_system_prompt before it was split into sections
+OLD_PROMPTS = [
+    (
+        ("u", "a", ["s1", "s2"], "idx", "note"),
+        "You are Aria.\n\n## About the owner\nu\n\n## Your notes\na\n\n"
+        "## Recent conversations\n- s1\n- s2\n\n## Other tools\nidx\n" + HINT + "\n\n"
+        "## Earlier in this session\nnote",
+    ),
+    (
+        ("- likes tea", "", ["asked about weather"], "- ha__x: does x", ""),
+        "You are Aria.\n\n## About the owner\n- likes tea\n\n"
+        "## Recent conversations\n- asked about weather\n\n"
+        "## Other tools\n- ha__x: does x\n" + HINT,
+    ),
+    (("", "", [], "", ""), "You are Aria."),
+    (
+        ("", "notes", [], "", "note"),
+        "You are Aria.\n\n## Your notes\nnotes\n\n## Earlier in this session\nnote",
+    ),
+]
+
+
+@pytest.mark.parametrize(("inputs", "expected"), OLD_PROMPTS)
+def test_prompt_sections_join_to_same_prompt(
+    inputs: tuple[str, str, list[str], str, str], expected: str
+):
+    ch = Character("c", "Aria", "You are Aria.")
+    sections = build_prompt_sections(ch, *inputs)
+    assert list(sections) == ["system", "memory", "summaries"]
+    assert sections["system"] == "You are Aria."
+    assert "\n\n".join(text for text in sections.values() if text) == expected
+    assert build_system_prompt(ch, *inputs) == expected

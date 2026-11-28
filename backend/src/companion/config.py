@@ -287,11 +287,18 @@ def config_schema() -> dict[str, Any]:
     return Config.model_json_schema(by_alias=True)
 
 
-def parse_config(text: str) -> Config:
+def load_yaml(text: str) -> Any:
+    """Parse YAML text, reporting any parse failure as a ConfigError at path ""."""
     try:
-        data = yaml.safe_load(text)
+        return yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ConfigError(f"Invalid YAML: {exc}") from exc
+    except RecursionError:
+        raise ConfigError("Invalid YAML: nested too deeply") from None
+
+
+def parse_config(text: str) -> Config:
+    data = load_yaml(text)
     config, errors = validate_config_data(data)
     if config is None:
         raise ConfigError(errors)
