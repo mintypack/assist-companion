@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -26,6 +27,8 @@ logger = logging.getLogger(__name__)
 SEND_TIMEOUT_SECONDS = 5
 BAD_MESSAGE: dict[str, Any] = {"type": "error", "message": "bad message"}
 POLICY_VIOLATION = 1008
+UNAUTHORIZED = 4401
+AUTH_TIMEOUT_SECONDS = 10
 MISDIRECTED_REQUEST = 421
 DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -113,6 +116,10 @@ class CrossOriginWriteMiddleware:
         await self.app(scope, receive, send)
 
 
+def ws_token() -> str | None:
+    return os.environ.get("WS_TOKEN") or None
+
+
 def not_configured(error: str) -> dict[str, Any]:
     return {"type": "error", "message": f"Backend is not configured: {error}. Open /settings."}
 
@@ -126,8 +133,8 @@ def parse_message(raw: str) -> dict[str, Any] | None:
         return None
     kind = message.get("type")
     if kind == "hello":
-        device = message.get("device")
-        return message if device is None or isinstance(device, str) else None
+        fields = (message.get("device"), message.get("token"))
+        return message if all(f is None or isinstance(f, str) for f in fields) else None
     if kind == "text":
         text = message.get("text")
         return message if isinstance(text, str) and text.strip() else None
@@ -204,6 +211,21 @@ class Connection:
             logger.info("Could not send to a client socket", exc_info=True)
 
 
+async def authenticate(websocket: WebSocket, token: str) -> bool:
+    """Wait for a first hello frame and compare its token to the configured one."""
+    try:
+        async with asyncio.timeout(AUTH_TIMEOUT_SECONDS):
+            frame = await websocket.receive()
+    except TimeoutError:
+        return False
+    text = frame.get("text") if frame["type"] == "websocket.receive" else None
+    message = parse_message(text) if text is not None else None
+    if message is None or message["type"] != "hello":
+        return False
+    given = message.get("token")
+    return isinstance(given, str) and hmac.compare_digest(given.encode(), token.encode())
+
+
 async def read_messages(websocket: WebSocket, connection: Connection) -> None:
     while True:
         frame = await websocket.receive()
@@ -244,6 +266,11 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
             await websocket.close(code=POLICY_VIOLATION)
             return
         await websocket.accept()
+        token = ws_token()
+        if token is not None and not await authenticate(websocket, token):
+            with contextlib.suppress(Exception):
+                await websocket.close(code=UNAUTHORIZED)
+            return
         connection = Connection(websocket)
         await connection.send(IDLE)
         remove_hook = holder.add_reload_hook(connection.attach)

@@ -236,3 +236,54 @@ def test_error_runtime_keeps_parsed_allowed_hosts(tmp_path, monkeypatch):
         assert holder.current.error == "Secret LLM_KEY is not set"
         assert client.get("/settings", headers={"host": "nas.local"}).status_code == 200
         assert client.get("/", headers={"host": "other.local"}).status_code == 421
+
+
+UNAUTHORIZED = 4401
+
+
+def test_token_hello_opens_the_socket(tmp_path, monkeypatch):
+    monkeypatch.setenv("WS_TOKEN", "s3cret")
+    llm = FakeLLM([[Completion("ok", [])]])
+    with app_client(tmp_path, llm) as client, client.websocket_connect(WS_URL) as ws:
+        ws.send_json({"type": "hello", "device": "tablet", "token": "s3cret"})
+        assert ws.receive_json() == IDLE
+        ws.send_json({"type": "text", "text": "hi"})
+        assert ws.receive_json() == THINKING
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        {"type": "hello", "token": "wrong"},
+        {"type": "hello"},
+        {"type": "text", "text": "hi"},
+        {"type": "hello", "token": 5},
+    ],
+)
+def test_socket_without_valid_token_is_closed(tmp_path, monkeypatch, first):
+    monkeypatch.setenv("WS_TOKEN", "s3cret")
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        ws.send_json(first)
+        with pytest.raises(WebSocketDisconnect) as info:
+            ws.receive_json()
+        assert info.value.code == UNAUTHORIZED
+
+
+def test_silent_client_is_closed_when_token_is_set(tmp_path, monkeypatch):
+    monkeypatch.setenv("WS_TOKEN", "s3cret")
+    monkeypatch.setattr(gateway, "AUTH_TIMEOUT_SECONDS", 0.05)
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        with pytest.raises(WebSocketDisconnect) as info:
+            ws.receive_json()
+        assert info.value.code == UNAUTHORIZED
+
+
+def test_token_is_ignored_when_not_set(tmp_path):
+    llm = FakeLLM([[Completion("ok", [])]])
+    with app_client(tmp_path, llm) as client, client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json() == IDLE
+        ws.send_json({"type": "hello", "token": "anything"})
+        ws.send_json({"type": "hello", "token": 5})
+        assert ws.receive_json() == BAD
+        ws.send_json({"type": "text", "text": "hi"})
+        assert ws.receive_json() == THINKING

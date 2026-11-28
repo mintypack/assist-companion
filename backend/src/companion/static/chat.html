@@ -19,6 +19,8 @@
   form { display: flex; gap: 8px; margin-top: 8px; }
   #input { flex: 1; padding: 8px; font-size: 1rem; }
   button { padding: 8px 14px; font-size: 1rem; }
+  #token { flex: 1; padding: 8px; font-size: 1rem; }
+  .hidden { display: none; }
 </style>
 </head>
 <body>
@@ -27,6 +29,10 @@
     <h1>Companion</h1>
     <span>Status: <span id="status">connecting</span> | <a href="/settings">Settings</a></span>
   </header>
+  <form id="token-form" class="hidden">
+    <input id="token" type="password" autocomplete="off" placeholder="Access token (WS_TOKEN)">
+    <button type="submit">Connect</button>
+  </form>
   <div id="messages"></div>
   <form id="form">
     <input id="input" autocomplete="off" placeholder="Type a message">
@@ -38,6 +44,10 @@
   const messages = document.getElementById("messages");
   const statusLabel = document.getElementById("status");
   const input = document.getElementById("input");
+  const tokenForm = document.getElementById("token-form");
+  const tokenInput = document.getElementById("token");
+  const TOKEN_KEY = "companion-token";
+  const UNAUTHORIZED = 4401;
   let socket = null;
   let reply = null;
 
@@ -82,11 +92,24 @@
   function connect() {
     const scheme = location.protocol === "https:" ? "wss://" : "ws://";
     socket = new WebSocket(scheme + location.host + "/ws");
-    socket.onopen = () => send({ type: "hello", device: "chat-page" });
+    socket.onopen = () => {
+      const hello = { type: "hello", device: "chat-page" };
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (token !== null) {
+        hello.token = token;
+      }
+      send(hello);
+    };
     socket.onmessage = (event) => handle(JSON.parse(event.data));
-    socket.onclose = () => {
-      statusLabel.textContent = "disconnected";
+    socket.onclose = (event) => {
       reply = null;
+      if (event.code === UNAUTHORIZED) {
+        statusLabel.textContent = "token required";
+        tokenForm.classList.remove("hidden");
+        tokenInput.focus();
+        return;
+      }
+      statusLabel.textContent = "disconnected";
       setTimeout(connect, 2000);
     };
   }
@@ -101,6 +124,15 @@
       addLine("user", "You: " + text);
       input.value = "";
     }
+  });
+
+  tokenForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    localStorage.setItem(TOKEN_KEY, tokenInput.value);
+    tokenInput.value = "";
+    tokenForm.classList.add("hidden");
+    statusLabel.textContent = "connecting";
+    connect();
   });
 
   document.getElementById("stop").addEventListener("click", () => send({ type: "cancel" }));

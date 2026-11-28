@@ -13,7 +13,8 @@ services:
       - ./config:/config
       - ./data:/data
       - ./characters:/characters:ro
-    # ADMIN_PASSWORD protects /settings (optional); other secrets can be
+    # ADMIN_PASSWORD protects /settings and WS_TOKEN protects the chat socket
+    # (both optional); other secrets can be
     # overridden here by name, for example OPENROUTER_API_KEY.
     env_file:
       - path: .env

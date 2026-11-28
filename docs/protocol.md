@@ -9,12 +9,13 @@ The contract between the backend and its clients (the chat page, the avatar fron
 - Audio travels as binary frames (phase 3).
 - **Host check (all HTTP and WebSocket requests):** the `Host` header's name, ignoring port and case, must be an IP address, `localhost`, or listed in the config's `allowed_hosts`. Anything else, including a missing `Host`, gets HTTP 421, or a WebSocket close with code 1008 before accepting. This blocks DNS rebinding. `allowed_hosts` is ignored only while `config.yaml` itself cannot be parsed; then connect by IP address or localhost to reach the settings page. Other startup failures (an unset secret, a missing character pack) keep the configured list.
 - **Origin check:** if the handshake has an `Origin` header, its host and port (default port for the scheme when omitted) must equal the `Host` header, or the server closes with code 1008 before accepting. Browser pages must therefore be served by the backend itself. Native clients (the Android app) send no `Origin` and are allowed.
+- **Access token (optional):** when the `WS_TOKEN` environment variable is set, the server sends nothing after accepting until the client's first frame arrives. That frame must be a `hello` whose `token` equals `WS_TOKEN`, within 10 seconds; otherwise the server closes with code 4401. The token travels in the message, not the URL, so it stays out of access logs. Without `WS_TOKEN`, any client that passes the checks above may connect. The chat page asks for the token after a 4401 close and keeps it in the browser's local storage.
 
 ## Client to server
 
 | Type | Fields | When sent | Status |
 |------|--------|-----------|--------|
-| `hello` | `device` (string, optional) | After connecting, to identify the client | Implemented; validated and otherwise ignored |
+| `hello` | `device` (string, optional), `token` (string, optional) | After connecting, to identify the client; must be the first frame when `WS_TOKEN` is set | Implemented; `token` is checked when `WS_TOKEN` is set, otherwise ignored |
 | `text` | `text` (non-blank string) | The user typed a message; starts a turn, cancelling any running turn | Implemented |
 | `cancel` | none | Stop the running turn (Stop button, barge-in) | Implemented |
 | `audio_start` | to be defined | Before streaming an utterance | Not implemented yet (phase 3) |

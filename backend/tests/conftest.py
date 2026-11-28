@@ -18,6 +18,13 @@ from companion.llm import LLMClient
 from companion.paths import Paths
 from companion.runtime import RuntimeHolder
 
+
+@pytest.fixture(autouse=True)
+def clear_access_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("WS_TOKEN", raising=False)
+
+
 EXAMPLES = Path(__file__).parents[2] / "examples"
 
 VALID = """\
