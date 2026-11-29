@@ -370,3 +370,12 @@ def test_deeply_nested_yaml_is_config_error():
     with pytest.raises(ConfigError) as err:
         parse_config("a: " + "[" * 5000 + "]" * 5000)
     assert err.value.errors == [FieldError("", "Invalid YAML: nested too deeply")]
+
+
+def test_reasoning_effort_values():
+    for value in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+        llm = {"base_url": "http://llm", "model": "m", "reasoning_effort": value}
+        assert parse_config(yaml.safe_dump({"llm": llm})).llm.reasoning_effort == value
+    bad = {"base_url": "http://llm", "model": "m", "reasoning_effort": "extreme"}
+    assert error_paths(yaml.safe_dump({"llm": bad})) == ["llm.reasoning_effort"]
+    assert parse_config(minimal()).llm.reasoning_effort is None

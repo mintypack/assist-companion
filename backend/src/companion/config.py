@@ -69,6 +69,13 @@ class LLMConfig(_Strict):
     summary_model: str | None = Field(
         default=None, description="Optional cheaper model used for session summaries."
     )
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = (
+        Field(
+            default=None,
+            description="Reasoning effort sent as reasoning_effort. "
+            "Leave unset to use the provider default.",
+        )
+    )
 
     @field_validator("base_url", "model")
     @classmethod

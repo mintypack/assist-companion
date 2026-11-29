@@ -1,18 +1,27 @@
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
+import httpx2
 import pytest
 from fakes import FakeLLM, Pause
 from openai import DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT
 from openai.types.chat import ChatCompletionChunk
 
-from companion.llm import Completion, OpenAIChatClient, TextDelta, ToolCall, accumulate
+from companion.llm import (
+    Completion,
+    OpenAIChatClient,
+    TextDelta,
+    ToolCall,
+    accumulate,
+    merge_reasoning_details,
+)
 
 
-def chunk(content=None, tool_calls=None, finish=None) -> ChatCompletionChunk:
+def chunk(content=None, tool_calls=None, finish=None, **extra: Any) -> ChatCompletionChunk:
     return ChatCompletionChunk.model_validate(
         {
             "id": "c",
@@ -23,7 +32,7 @@ def chunk(content=None, tool_calls=None, finish=None) -> ChatCompletionChunk:
                 {
                     "index": 0,
                     "finish_reason": finish,
-                    "delta": {"content": content, "tool_calls": tool_calls},
+                    "delta": {"content": content, "tool_calls": tool_calls, **extra},
                 }
             ],
         }
@@ -304,3 +313,117 @@ async def test_client_stream_closes_response_on_early_exit():
     assert not recorder.response.closed
     await gen.aclose()  # pyright: ignore[reportAttributeAccessIssue]
     assert recorder.response.closed
+
+
+@pytest.mark.anyio
+async def test_accumulate_merges_reasoning_details():
+    items = await collect(
+        [
+            chunk(reasoning_details=[{"type": "reasoning.text", "index": 0, "text": "Let "}]),
+            chunk(reasoning_details=[{"type": "reasoning.text", "index": 0, "text": "me"}]),
+            chunk(reasoning_details=[{"type": "reasoning.text", "index": 0, "signature": "sig"}]),
+            chunk(reasoning_details=[{"type": "reasoning.encrypted", "index": 1, "data": "abc"}]),
+            chunk(tool_calls=[tool_fragment(0, "t1", "x", "{}")], finish="tool_calls"),
+        ]
+    )
+    last = items[-1]
+    assert isinstance(last, Completion)
+    assert last.reasoning_details == [
+        {"type": "reasoning.text", "index": 0, "text": "Let me", "signature": "sig"},
+        {"type": "reasoning.encrypted", "index": 1, "data": "abc"},
+    ]
+    assert last.reasoning == ""
+    assert last.tool_calls == [ToolCall("t1", "x", "{}")]
+
+
+@pytest.mark.anyio
+async def test_accumulate_collects_plain_reasoning():
+    items = await collect([chunk(reasoning="a"), chunk(reasoning="b"), chunk("hi")])
+    assert items == [TextDelta("hi"), Completion("hi", [], reasoning="ab")]
+    last = items[-1]
+    assert isinstance(last, Completion) and last.reasoning_details == []
+
+
+def test_merge_reasoning_details_rule():
+    items: list[dict[str, Any]] = []
+    merge_reasoning_details(
+        items,
+        [
+            {"type": "reasoning.summary", "index": 0, "summary": "A", "format": "f1"},
+            {"type": "reasoning.text", "text": "loose"},
+        ],
+    )
+    merge_reasoning_details(
+        items,
+        [
+            {"type": "reasoning.summary", "index": 0, "summary": "B", "format": "f2", "id": None},
+            {"type": "reasoning.summary", "index": 0, "signature": "s1", "id": "r1"},
+            {"type": "reasoning.summary", "index": 0, "signature": "s2", "id": "r2"},
+            {"type": "reasoning.text", "text": "loose2"},
+        ],
+    )
+    assert items == [
+        {
+            "type": "reasoning.summary",
+            "index": 0,
+            "summary": "AB",
+            "format": "f1",
+            "id": "r1",
+            "signature": "s2",
+        },
+        {"type": "reasoning.text", "text": "loose"},
+        {"type": "reasoning.text", "text": "loose2"},
+    ]
+
+
+def _sse(*payloads: dict[str, Any]) -> bytes:
+    lines = [f"data: {json.dumps(payload)}\n\n" for payload in payloads]
+    return ("".join(lines) + "data: [DONE]\n\n").encode()
+
+
+def _client_with_transport(reasoning_effort: str | None) -> tuple[OpenAIChatClient, list[dict]]:
+    bodies: list[dict] = []
+    stream_body = _sse(chunk("ok").model_dump(exclude_none=True))
+    completion = {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": "summary"},
+            }
+        ],
+    }
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if body.get("stream"):
+            return httpx2.Response(
+                200, content=stream_body, headers={"content-type": "text/event-stream"}
+            )
+        return httpx2.Response(200, json=completion)
+
+    client = OpenAIChatClient(
+        "http://localhost:1/v1", "key", "main", None, reasoning_effort=reasoning_effort
+    )
+    # Both SDK clients share one httpx client, so swapping its transport covers both
+    client._client._client._transport = httpx2.MockTransport(handler)  # pyright: ignore[reportAttributeAccessIssue]
+    return client, bodies
+
+
+@pytest.mark.anyio
+async def test_stream_sends_reasoning_effort_only_when_set():
+    client, bodies = _client_with_transport("high")
+    items = [i async for i in client.stream([{"role": "user", "content": "x"}], [])]
+    assert items[-1] == Completion("ok", [])
+    assert await client.complete([{"role": "user", "content": "x"}]) == "summary"
+    assert bodies[0]["reasoning_effort"] == "high"
+    assert "reasoning_effort" not in bodies[1] and "reasoning" not in bodies[1]
+
+    client, bodies = _client_with_transport(None)
+    _ = [i async for i in client.stream([{"role": "user", "content": "x"}], [])]
+    assert "reasoning_effort" not in bodies[0] and "reasoning" not in bodies[0]

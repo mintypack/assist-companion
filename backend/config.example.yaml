@@ -10,6 +10,9 @@ llm:
   api_key: ${OPENROUTER_API_KEY}
   # Optional cheaper model used for session summaries.
   # summary_model: openai/gpt-4o-mini
+  # Reasoning effort sent as reasoning_effort: none, minimal, low, medium, high, xhigh, or max.
+  # Leave unset to use the provider default.
+  # reasoning_effort: medium
 
 # Name of the character pack used for the persona.
 character: default

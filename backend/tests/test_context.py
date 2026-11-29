@@ -141,3 +141,16 @@ async def test_summarize_failure_keeps_step2_result(caplog):
     assert note == "prev"
     assert len(out) == len(h)
     assert any("summar" in r.message.lower() for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_compaction_keeps_reasoning_details_on_recent_turns():
+    details = [{"type": "reasoning.encrypted", "index": 0, "data": "d" * 400}]
+    h = turns(4, 4000)
+    for message in h:
+        if message.get("tool_calls"):
+            message["reasoning_details"] = details
+    calls, summ = recorder()
+    out, note = await compact(h, 0, 900, "", summ)
+    assert note == "x" and len(calls) == 1
+    assert out[1]["reasoning_details"] == details

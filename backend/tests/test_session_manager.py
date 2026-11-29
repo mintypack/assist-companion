@@ -456,3 +456,33 @@ def test_disabled_tool_is_never_promoted(tmp_path):
     m.usage.record_session("s4", NOW, {"a__x"})
     states = {e["name"]: e["state"] for e in m.tool_states() if e["server"] != "built-in"}
     assert states == {"a__x": "disabled", "a__y": "promoted"}
+
+
+def test_reasoning_fields_persist_and_stay_out_of_transcript(tmp_path):
+    store = SessionStore(tmp_path)
+    sid = store.new_id(datetime(2026, 11, 29, 10, tzinfo=UTC))
+    details = [{"type": "reasoning.encrypted", "index": 0, "data": "opaque", "signature": "sig"}]
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "lamp on"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "on", "arguments": "{}"}}
+            ],
+            "reasoning_details": details,
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "Done."},
+        {"role": "assistant", "content": "It is on.", "reasoning": "hidden thought"},
+    ]
+    for message in messages:
+        store.append(sid, message, datetime(2026, 11, 29, 10, tzinfo=UTC))
+    assert store.read(sid) == messages
+    text = transcript_text(store.read(sid))
+    assert "opaque" not in text and "sig" not in text and "hidden thought" not in text
+    assert text.splitlines() == [
+        "user: lamp on",
+        "assistant called on {}",
+        "tool result: Done.",
+        "assistant: It is on.",
+    ]

@@ -13,6 +13,8 @@ from companion.agent import (
     ToolStarted,
     TurnDone,
     TurnError,
+    assistant_message,
+    render_for_summary,
 )
 from companion.builtin_tools import tool_search_tool
 from companion.llm import Completion, TextDelta, ToolCall
@@ -303,3 +305,70 @@ async def test_agent_reports_too_many_steps():
     recorder = FakeRecorder()
     _ = [e async for e in Agent(llm, 24000, max_tool_rounds=2).run_turn(conv(), "go", recorder)]
     assert len(recorder.calls) == 2 and recorder.replies == [TOO_MANY_STEPS]
+
+
+DETAILS = [{"type": "reasoning.text", "index": 0, "text": "think", "signature": "sig"}]
+TOOL_CALLS = [{"id": "t1", "type": "function", "function": {"name": "echo", "arguments": "{}"}}]
+
+
+def test_assistant_message_carries_reasoning_details():
+    call = ToolCall("t1", "echo", "{}")
+    message = assistant_message(
+        Completion("", [call], reasoning="think", reasoning_details=DETAILS)
+    )
+    assert message == {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": TOOL_CALLS,
+        "reasoning_details": DETAILS,
+    }
+    plain = assistant_message(Completion("", [call], reasoning="think"))
+    assert plain == {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": TOOL_CALLS,
+        "reasoning": "think",
+    }
+    assert assistant_message(Completion("", [call])) == {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": TOOL_CALLS,
+    }
+    assert assistant_message(Completion("Hi", [], reasoning_details=DETAILS)) == {
+        "role": "assistant",
+        "content": "Hi",
+        "reasoning_details": DETAILS,
+    }
+    assert assistant_message(Completion("Hi", [])) == {"role": "assistant", "content": "Hi"}
+
+
+@pytest.mark.anyio
+async def test_reasoning_details_sent_back_with_tool_results():
+    call = ToolCall("t1", "echo", "{}")
+    llm = FakeLLM(
+        [
+            [Completion("", [call], reasoning_details=DETAILS)],
+            [TextDelta("done"), Completion("done", [])],
+        ]
+    )
+    c = conv()
+    _ = [e async for e in Agent(llm, 24000).run_turn(c, "go")]
+    sent = llm.stream_calls[1][0]
+    assert sent[-2]["reasoning_details"] == DETAILS
+    assert sent[-1]["role"] == "tool"
+
+
+def test_render_for_summary_skips_reasoning():
+    messages = [
+        {"role": "user", "content": "go"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": TOOL_CALLS,
+            "reasoning_details": DETAILS,
+        },
+        {"role": "assistant", "content": "ok", "reasoning": "secret thought"},
+    ]
+    text = render_for_summary(messages)
+    assert "think" not in text and "secret thought" not in text and "sig" not in text
+    assert text.splitlines() == ["user: go", "assistant called echo({})", "assistant: ok"]

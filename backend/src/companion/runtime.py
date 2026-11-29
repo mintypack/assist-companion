@@ -46,6 +46,7 @@ def openai_llm(config: Config, secrets: SecretStore) -> LLMClient:
         api_key=secrets.resolve(config.llm.api_key) or "unused",
         model=config.llm.model,
         summary_model=config.llm.summary_model,
+        reasoning_effort=config.llm.reasoning_effort,
     )
 
 

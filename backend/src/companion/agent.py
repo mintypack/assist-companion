@@ -91,19 +91,26 @@ def render_for_summary(messages: list[dict[str, Any]]) -> str:
 
 def assistant_message(completion: Completion) -> dict[str, Any]:
     if not completion.tool_calls:
-        return {"role": "assistant", "content": completion.text}
-    return {
-        "role": "assistant",
-        "content": completion.text or None,
-        "tool_calls": [
-            {
-                "id": call.id,
-                "type": "function",
-                "function": {"name": call.name, "arguments": call.arguments},
-            }
-            for call in completion.tool_calls
-        ],
-    }
+        message: dict[str, Any] = {"role": "assistant", "content": completion.text}
+    else:
+        message = {
+            "role": "assistant",
+            "content": completion.text or None,
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in completion.tool_calls
+            ],
+        }
+    # Providers need the reasoning back unchanged to continue it across tool calls
+    if completion.reasoning_details:
+        message["reasoning_details"] = completion.reasoning_details
+    elif completion.reasoning:
+        message["reasoning"] = completion.reasoning
+    return message
 
 
 def fill_missing_tool_results(conv: Conversation) -> None:
