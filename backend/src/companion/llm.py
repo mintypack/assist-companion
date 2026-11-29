@@ -100,7 +100,9 @@ class OpenAIChatClient:
 
 async def list_models(base_url: str, api_key: str, timeout: float = 10) -> list[str]:  # noqa: ASYNC109
     """List the model ids offered by an OpenAI-compatible endpoint, sorted ignoring case."""
-    client = AsyncOpenAI(base_url=base_url, api_key=api_key or "unused", timeout=timeout)
+    client = AsyncOpenAI(
+        base_url=base_url, api_key=api_key or "unused", timeout=timeout, max_retries=0
+    )
     try:
         ids = [model.id async for model in client.models.list()]
     finally:

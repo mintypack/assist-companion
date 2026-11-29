@@ -14,7 +14,10 @@ def create_app(
         if body is not None:
             return Response(body, status_code=status, media_type="text/html")
         if status != 200:
-            return JSONResponse({"error": {"message": "bad key"}}, status_code=status)
+            return JSONResponse(
+                {"error": {"message": f"bad key {request.headers.get('authorization')}"}},
+                status_code=status,
+            )
         return JSONResponse({"object": "list", "data": [{"id": "b"}, {"id": "A"}]})
 
     return Starlette(routes=[Route("/v1/models", models)])

@@ -793,7 +793,9 @@ def test_list_models_errors(tmp_path):
     secrets = {"KEY": "the-key-value"}
     with app_client(tmp_path, FakeLLM([]), secrets=secrets) as client:
         path = "/api/settings/llm/models"
+        started = time.monotonic()
         r = client.post(path, json=models_body("http://127.0.0.1:1/v1", "${KEY}"))
+        assert time.monotonic() - started < 12
         assert r.status_code == 400
         assert r.json()["error"].startswith("Could not list models: ")
         assert "the-key-value" not in r.text
@@ -802,6 +804,10 @@ def test_list_models_errors(tmp_path):
             assert r.status_code == 400
             assert r.json()["error"].startswith("Could not list models: ")
             assert "the-key-value" not in r.text
+        with serve_models(seen, status=401) as url:
+            r = client.post(path, json=models_body(url, "typed-key-98765"))
+            assert r.status_code == 400
+            assert "[api key]" in r.text and "typed-key-98765" not in r.text
         with serve_models(seen, body="<html>not json</html>") as url:
             r = client.post(path, json=models_body(url, "${KEY}"))
             assert r.status_code == 400 and "error" in r.json()

@@ -34,7 +34,7 @@ from companion.config import (
     write_config_data,
     write_config_text,
 )
-from companion.debug import Redact
+from companion.debug import MIN_REDACT_LEN, Redact
 from companion.llm import list_models
 from companion.mcp_manager import ServerStatus, auth_kind, describe_error
 from companion.oauth import FileTokenStorage, OAuthLoginError, TokenFileError, has_auth_header
@@ -347,6 +347,10 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
             models = await list_models(base_url, api_key)
         except Exception as exc:
             message = holder.debug.redact(describe_error(exc))
+            # The typed key may not be saved anywhere yet, so it is also replaced literally
+            for key in (api_key, body.api_key):
+                if len(key) >= MIN_REDACT_LEN:
+                    message = message.replace(key, "[api key]")
             return error(f"Could not list models: {message}", 400)
         return {"models": models}
 
