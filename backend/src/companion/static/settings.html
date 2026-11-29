@@ -188,14 +188,14 @@
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 4px 0 10px;border-radius:7px;background:var(--panel-2);border:1px solid var(--border);font-family:var(--mono);font-size:12.5px}
 .chip.bad{background:var(--err-soft);border-color:var(--err-dot);color:var(--err)}
-.chip button{width:22px;height:22px;border:0;border-radius:5px;background:transparent;color:inherit;cursor:pointer;font-size:15px;line-height:1}
+.chip button{height:22px;padding:0 6px;border:0;border-radius:5px;background:transparent;color:inherit;cursor:pointer;font-family:var(--sans);font-size:11.5px;line-height:1}
 .chip button:hover{background:var(--hover)}
 .inline-add{display:flex;gap:6px;max-width:420px}
-.kvrow{display:grid;grid-template-columns:minmax(0,1fr) 112px minmax(0,1.4fr) 34px;gap:6px;align-items:center}
-.kvrow.args{grid-template-columns:minmax(0,1fr) 34px}
-.icon-btn{width:34px;height:34px;border:1px solid var(--border-strong);border-radius:8px;background:var(--panel);cursor:pointer;color:var(--muted);font-size:16px}
-.icon-btn:hover{background:var(--hover);color:var(--text)}
-.kvhead{display:grid;grid-template-columns:minmax(0,1fr) 112px minmax(0,1.4fr) 34px;gap:6px;font-size:11.5px;color:var(--faint);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.kvrow{display:grid;grid-template-columns:minmax(0,1fr) 112px minmax(0,1.4fr) 72px;gap:6px;align-items:center}
+.kvrow.args{grid-template-columns:minmax(0,1fr) 72px}
+.remove-btn{height:34px;padding:0 10px;border:1px solid var(--border-strong);border-radius:8px;background:var(--panel);cursor:pointer;color:var(--muted);font:inherit;font-size:12.5px}
+.remove-btn:hover{background:var(--hover);color:var(--text)}
+.kvhead{display:grid;grid-template-columns:minmax(0,1fr) 112px minmax(0,1.4fr) 72px;gap:6px;font-size:11.5px;color:var(--faint);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
 .form-foot{display:flex;justify-content:flex-end;gap:8px;padding:14px 18px;border-top:1px solid var(--border);background:var(--panel-2)}
 
 /* Switch */
@@ -525,7 +525,7 @@ const state = {
   secrets: { addOpen: false, name: "", value: "", touched: false, error: "", editing: "", deleting: "", editValue: "", rowError: "" },
   // view: list | detail | add. rows holds the env and header rows being edited, keyed by form.
   // flows holds OAuth logins by server id. tests holds Test connection results by server id or "add".
-  mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, tests: {}, oauthOpen: {} },
+  mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, cancelling: new Set(), tests: {}, oauthOpen: {} },
   tools: { q: "", server: "all", state: "all" },
   // stream: off | connecting | open | error. frozen holds the lines shown while paused.
   debug: { turns: null, turnsError: "", open: {}, expanded: {}, logs: [], frozen: null, lastSeq: 0, level: "debug", q: "", paused: false, autoScroll: true, stream: "off" },
@@ -855,7 +855,7 @@ function apiError(result) {
   return "Request failed (HTTP " + result.status + ").";
 }
 
-function applyState(body, resetDraft) {
+function applyState(body, resetDraft, requestedAt) {
   if (state.data && state.data.started_at !== body.started_at) restartLogStream();
   state.data = body;
   state.loadError = "";
@@ -879,14 +879,15 @@ function applyState(body, resetDraft) {
     g.rawText = null;
     g.rawBase = null;
   }
-  syncFlows();
+  syncFlows(requestedAt);
 }
 
 async function load(resetDraft) {
   try {
+    const requestedAt = Date.now();
     const result = await api("GET", "/api/settings");
     if (!result.ok) throw new Error(apiError(result));
-    applyState(result.body, resetDraft);
+    applyState(result.body, resetDraft, requestedAt);
   } catch (exc) {
     if (state.data === null) {
       state.loadError = "Could not load settings: " + exc.message;
@@ -983,6 +984,7 @@ async function save() {
   state.status = "reloading";
   render();
   try {
+    const requestedAt = Date.now();
     const result = await api("PUT", "/api/settings/config", { config: sent });
     state.busy = "";
     if (result.status === 400 && result.body && Array.isArray(result.body.errors)) {
@@ -995,14 +997,14 @@ async function save() {
       state.status = before;
       flash("Nothing was saved: " + apiError(result));
     } else if (same(sent, state.draft)) {
-      applyState(result.body, true);
+      applyState(result.body, true, requestedAt);
       flash(result.body.runtime_error
         ? "Saved, but the backend could not start. See Overview."
         : "Saved. Backend reloaded with the new config.");
     } else {
       // Edits made while saving stay in the draft and show as the remaining changes
       const newer = state.draft;
-      applyState(result.body, true);
+      applyState(result.body, true, requestedAt);
       state.draft = newer;
       flash("Saved. Changes made while saving are not saved yet.");
     }
@@ -1021,13 +1023,14 @@ async function saveRaw() {
   g.rawError = "";
   render();
   try {
+    const requestedAt = Date.now();
     const result = await api("PUT", "/api/settings/config/raw", { text: g.rawText || "" });
     state.busy = "";
     if (!result.ok) {
       g.rawError = apiError(result);
       state.status = "error";
     } else {
-      applyState(result.body, true);
+      applyState(result.body, true, requestedAt);
       flash("Saved. Backend reloaded with the new config.");
     }
   } catch (exc) {
@@ -1450,7 +1453,7 @@ function listEditor(path, items, errors) {
           focusAfterRender = addId;
           editDraft(path, rest.length || getAt(state.saved, path) !== undefined ? rest : undefined);
         },
-      }, "×")))) : el("span", { class: "muted", text: "None. Only IP addresses and localhost are accepted." }),
+      }, "Remove")))) : el("span", { class: "muted", text: "None. Only IP addresses and localhost are accepted." }),
     el("div", { class: "inline-add" },
       el("input", {
         id: addId, class: "input mono", type: "text", spellcheck: "false", autocomplete: "off",
@@ -1805,13 +1808,22 @@ function secondsLeft(flow) {
 }
 
 function waitingFlow(login) {
-  return { phase: "waiting", authUrl: String(login.authorization_url || ""), expiresAt: login.expires_at, url: "", inlineErr: "" };
+  return { phase: "waiting", authUrl: String(login.authorization_url || ""), expiresAt: login.expires_at, url: "", inlineErr: "", since: Date.now() };
 }
 
-// A login still pending in the backend (for example after a page reload) shows as waiting.
-function syncFlows() {
-  for (const server of servers()) {
-    if (isObject(server.login) && !state.mcp.flows[server.name]) state.mcp.flows[server.name] = waitingFlow(server.login);
+// Match the shown logins to the ones the backend holds. A login still pending in the backend
+// (for example after a page reload) shows as waiting; a waiting login the backend no longer
+// holds (cancelled, or ended by a config reload) is dropped, unless this state was requested
+// before that login started. A login being cancelled is not shown again.
+function syncFlows(requestedAt) {
+  const flows = state.mcp.flows;
+  const pending = {};
+  for (const server of servers()) if (isObject(server.login)) pending[server.name] = server.login;
+  for (const [id, flow] of Object.entries(flows)) {
+    if (flow.phase === "waiting" && !pending[id] && requestedAt >= flow.since) delete flows[id];
+  }
+  for (const [id, login] of Object.entries(pending)) {
+    if (!flows[id] && !state.mcp.cancelling.has(id)) flows[id] = waitingFlow(login);
   }
 }
 
@@ -1822,10 +1834,13 @@ function clearFinishedFlows() {
 
 async function startLogin(id) {
   const flows = state.mcp.flows;
-  flows[id] = { phase: "starting" };
+  const flow = { phase: "starting" };
+  flows[id] = flow;
   render();
   try {
     const result = await api("POST", "/api/settings/mcp/" + encodeURIComponent(id) + "/oauth/start");
+    // The login was cancelled or started again while this request ran
+    if (flows[id] !== flow) return;
     if (!result.ok) {
       flows[id] = { phase: "failed", err: apiError(result) };
     } else if (!safeLoginUrl(result.body.authorization_url)) {
@@ -1836,6 +1851,7 @@ async function startLogin(id) {
       focusAfterRender = "flow-" + (state.mcp.view === "detail" ? "detail" : "card") + "-" + id;
     }
   } catch (exc) {
+    if (flows[id] !== flow) return;
     flows[id] = { phase: "failed", err: "Could not start the login: " + exc.message };
   }
   render();
@@ -1866,7 +1882,7 @@ async function finishLogin(id) {
   try {
     const result = await api("POST", "/api/settings/mcp/" + encodeURIComponent(id) + "/oauth/finish", { url: pasted });
     if (result.ok) {
-      flows[id] = { phase: "done", tokenExpires: result.body.token_expires_at };
+      if (flows[id] === flow) flows[id] = { phase: "done", tokenExpires: result.body.token_expires_at };
       flash(id + " connected.");
       await load(false);
       setTimeout(() => load(false), 2000);
@@ -1877,6 +1893,8 @@ async function finishLogin(id) {
     message = "Could not finish the login: " + exc.message;
   }
   await load(false);
+  // The login was cancelled or started again while this request ran
+  if (flows[id] !== flow) return;
   // A login the backend still holds can be retried with another URL; otherwise it has to start again
   const status = runtimeServer(id);
   if (status && isObject(status.login)) {
@@ -1889,11 +1907,14 @@ async function finishLogin(id) {
 
 async function cancelLogin(id) {
   delete state.mcp.flows[id];
+  state.mcp.cancelling.add(id);
   render();
   try {
     await api("DELETE", "/api/settings/mcp/" + encodeURIComponent(id) + "/oauth/pending");
   } catch (exc) {
     flash("Could not cancel the login: " + exc.message);
+  } finally {
+    state.mcp.cancelling.delete(id);
   }
   await load(false);
 }
@@ -1994,9 +2015,14 @@ function reconnectServer(id) {
   return serverRequest("POST", id, "/reconnect", "Reconnecting " + id + ".");
 }
 
-function disconnectServer(id) {
+async function disconnectServer(id) {
   delete state.mcp.flows[id];
-  return serverRequest("DELETE", id, "/oauth", id + " signed out.");
+  state.mcp.cancelling.add(id);
+  try {
+    await serverRequest("DELETE", id, "/oauth", id + " signed out.");
+  } finally {
+    state.mcp.cancelling.delete(id);
+  }
 }
 
 async function testServer(key, id, server) {
@@ -2206,7 +2232,7 @@ function kvEditor(target, field) {
           onchange: (e) => { row.mode = e.target.value; row.v = ""; write(); } },
         el("option", { value: "text", text: "Text" }), el("option", { value: "secret", text: "Secret" })),
         value,
-        el("button", { type: "button", class: "icon-btn", "aria-label": "Remove row " + n, text: "×",
+        el("button", { type: "button", class: "remove-btn", "aria-label": "Remove row " + n, text: "Remove",
           onclick: () => { rows.splice(i, 1); focusAfterRender = prefix + "-add"; write(); } })),
       isAuthKey(field, row.k) ? errMsg("Set the Authorization header under Authentication below.") : null,
     ];
@@ -2230,7 +2256,7 @@ function argsEditor(target) {
     args.map((arg, i) => el("div", { class: "kvrow args" },
       el("input", { id: prefix + "-" + i, class: "input mono", type: "text", spellcheck: "false", autocomplete: "off", "aria-label": "Argument " + (i + 1), value: arg,
         oninput: (e) => { const next = args.slice(); next[i] = e.target.value; write(next); } }),
-      el("button", { type: "button", class: "icon-btn", "aria-label": "Remove argument " + (i + 1), text: "×",
+      el("button", { type: "button", class: "remove-btn", "aria-label": "Remove argument " + (i + 1), text: "Remove",
         onclick: () => { focusAfterRender = prefix + "-add"; write(args.filter((_, j) => j !== i)); } }))),
     el("div", null, button("Add argument", () => { focusAfterRender = prefix + "-" + args.length; write(args.concat([""])); }, { id: prefix + "-add", class: "btn sm" })),
   ];

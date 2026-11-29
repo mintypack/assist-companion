@@ -570,6 +570,14 @@ def test_settings_page_has_no_svg_fonts_or_inner_html(tmp_path):
         assert "innerHTML" not in page
 
 
+def test_settings_page_uses_text_not_icon_characters(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        icons = [ch for ch in page if ch == "\u00d7" or ord(ch) >= 0x2190]
+        assert icons == []
+        assert page.count('text: "Remove"') == 2
+
+
 def test_settings_page_uses_settings_routes(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
         page = client.get("/settings").text
