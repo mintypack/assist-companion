@@ -182,6 +182,8 @@
 .seg button{height:28px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;font-weight:550;font-size:13px}
 .seg button.on{background:var(--panel);color:var(--text);box-shadow:0 0 0 1px var(--border-strong)}
 .combo{position:relative}
+/* An open dropdown extends past its card instead of being clipped */
+.card:has(.combo-list){overflow:visible;position:relative;z-index:3}
 .combo-list{position:absolute;left:0;right:0;top:38px;z-index:4;max-height:240px;overflow:auto;background:var(--panel);border:1px solid var(--border-strong);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:4px}
 .combo-opt{display:flex;justify-content:space-between;width:100%;padding:7px 9px;border:0;border-radius:6px;background:none;text-align:left;cursor:pointer;font-family:var(--mono);font-size:12.5px}
 .combo-opt:hover,.combo-opt.on,.combo-opt.active{background:var(--accent-soft);color:var(--accent-text)}
