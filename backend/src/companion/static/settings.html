@@ -91,7 +91,7 @@
 .count.warn{background:var(--warn-soft);color:var(--warn)}
 .side-foot{margin-top:auto;padding:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
 .main{flex:999 1 560px;min-width:0;display:flex;flex-direction:column}
-.content{padding:24px 28px 32px;display:flex;flex-direction:column;gap:16px;max-width:1080px;width:100%}
+.content{padding:24px 28px 32px;display:flex;flex-direction:column;gap:16px;max-width:1080px;width:100%;margin:0 auto}
 
 .page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:4px}
 .page-head h1{font-size:20px;font-weight:650;letter-spacing:-.015em}
@@ -303,7 +303,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13.5px}
 .log-foot{display:flex;justify-content:space-between;gap:8px;padding:8px 18px;font-size:12px;color:var(--muted);border-top:1px solid var(--border)}
 
 /* Save bar */
-.savebar{position:sticky;bottom:0;z-index:6;margin:0 28px 20px;max-width:1024px;border-radius:12px;background:var(--panel);border:1px solid var(--border-strong);
+.savebar{position:sticky;bottom:0;z-index:6;margin:0 auto 20px;width:calc(100% - 56px);max-width:1024px;border-radius:12px;background:var(--panel);border:1px solid var(--border-strong);
   box-shadow:0 10px 30px rgba(10,10,20,.14),0 2px 6px rgba(10,10,20,.06);overflow:hidden}
 .app.dark .savebar{box-shadow:0 10px 30px rgba(0,0,0,.5)}
 .savebar.has-err{border-color:var(--err-dot)}
@@ -366,7 +366,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13.5px}
   .field{grid-template-columns:minmax(0,1fr);padding:14px}
   .srv-grid,.call-grid,.savebar-detail{grid-template-columns:minmax(0,1fr)}
   .savebar-col + .savebar-col{border-left:0;border-top:1px solid var(--border)}
-  .savebar{margin:0 10px 10px}
+  .savebar{margin:0 10px 10px;width:auto}
   .tool-row{grid-template-columns:minmax(0,1fr) auto}
   .tool-row .uses{text-align:left;grid-column:1}
   .tok-row{grid-template-columns:40px minmax(0,1fr)}
@@ -464,6 +464,7 @@ const LABELS = {
   "llm.model": "Model",
   "llm.api_key": "API key",
   "llm.summary_model": "Summary model",
+  "llm.reasoning_effort": "Reasoning effort",
   "character": "Character",
   "timezone": "Timezone",
   "session.idle_timeout_minutes": "Idle timeout",
@@ -496,6 +497,7 @@ const PLACEHOLDERS = {
 const DEFAULT_LABELS = {
   "llm.api_key": "no key",
   "llm.summary_model": "same as Model",
+  "llm.reasoning_effort": "Provider default",
 };
 const WIDGETS = {
   "character": "character",
@@ -505,6 +507,7 @@ const WIDGETS = {
   "llm.summary_model": "model",
 };
 const MODEL_MATCH_LIMIT = 50;
+const ENUM_UNSET_LABEL = "Provider default";
 const SAME_AS_MODEL = "Same as conversation model";
 
 const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
@@ -773,6 +776,7 @@ function isRequired(path) {
 
 function fieldKind(path, node) {
   if (WIDGETS[path]) return WIDGETS[path];
+  if (Array.isArray(node.enum) && node.nullable) return "enum";
   if (node.type === "integer" || node.type === "number") return "number";
   if (node.type === "array" && node.items && node.items.type === "string") return "list";
   if (node.type === "string") return "text";
@@ -1289,6 +1293,8 @@ function renderField(path) {
     control = timezoneCombo(path, effective, common, invalid);
   } else if (kind === "model") {
     control = modelCombobox({ path, value, models: freshModels(), allowSame: path === "llm.summary_model", common, invalid });
+  } else if (kind === "enum") {
+    control = enumSelect(path, node, value, common, invalid);
   } else if (kind === "list") {
     control = listEditor(path, Array.isArray(value) ? value : [], errors);
   }
@@ -1328,6 +1334,16 @@ function characterSelect(path, current, common, invalid) {
   return el("select", Object.assign({
     class: "select" + invalid, style: "max-width: 420px", value: current === undefined ? "" : current,
     onchange: (e) => editDraft(path, e.target.value),
+  }, common), options);
+}
+
+// Select for an optional enum; the first option removes the key so the default applies.
+function enumSelect(path, node, current, common, invalid) {
+  const options = [el("option", { value: "", text: ENUM_UNSET_LABEL })];
+  for (const choice of node.enum) options.push(el("option", { value: choice, text: choice }));
+  return el("select", Object.assign({
+    class: "select" + invalid, style: "max-width: 420px", value: current === undefined ? "" : current,
+    onchange: (e) => editDraft(path, e.target.value === "" ? undefined : e.target.value),
   }, common), options);
 }
 

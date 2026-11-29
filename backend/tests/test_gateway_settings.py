@@ -595,6 +595,12 @@ def test_settings_page_model_picker(tmp_path):
             assert text in page
 
 
+def test_settings_page_has_reasoning_effort_select(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        assert "Provider default" in page
+
+
 def test_settings_page_has_no_svg_fonts_or_inner_html(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
         page = client.get("/settings").text
