@@ -57,7 +57,7 @@ async def probe_server(
         if config.type == "http":
             auth = background_auth(server_id, config, secrets, oauth_dir)
         async with asyncio.timeout(timeout):
-            async with connect_once(server_id, config, secrets, auth) as client:
+            async with connect_once(config, secrets, auth) as client:
                 listed = await list_all_tools(client)
     except TimeoutError:
         return ProbeResult(server_id, "error", f"connect timed out after {timeout:g}s")

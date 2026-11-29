@@ -465,7 +465,7 @@ class OAuthLogins:
             redirect_handler=publish,
             callback_handler=wait_for_code,
         )
-        async with connect_once(server_id, config, self._secrets, provider):
+        async with connect_once(config, self._secrets, provider):
             pass
         # Reached without a code only when the server never asked for a login
         if code.done():

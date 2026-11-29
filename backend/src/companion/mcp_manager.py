@@ -262,7 +262,7 @@ class McpManager:
         auth = None
         if config.type == "http":
             auth = background_auth(server_id, config, self._secrets, self._oauth_dir)
-        async with connect_once(server_id, config, self._secrets, auth) as client:
+        async with connect_once(config, self._secrets, auth) as client:
             yield client
 
     def _publish(

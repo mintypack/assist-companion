@@ -19,7 +19,6 @@ class HeaderRejected(Exception):
 
 @asynccontextmanager
 async def connect_once(
-    server_id: str,
     config: McpServerConfig,
     secrets: SecretStore,
     auth: OAuthClientProvider | None,
