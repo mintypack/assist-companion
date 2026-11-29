@@ -16,6 +16,7 @@ from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyHttpUrl
 from starlette.applications import Starlette
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 
 class InMemoryProvider(
@@ -29,6 +30,10 @@ class InMemoryProvider(
         self.access_tokens: dict[str, AccessToken] = {}
         self.refresh_tokens: dict[str, RefreshToken] = {}
         self.hits: list[str] = []
+        # Bearer tokens that requests presented, valid or not
+        self.presented: list[str] = []
+        # Every request path, including ones rejected before reaching the provider
+        self.requests: list[str] = []
 
     def issue(self, client_id: str = "seeded", expires_in: int = 3600) -> OAuthToken:
         """Mint a token pair outside any flow, for tests that start with stored tokens."""
@@ -89,6 +94,7 @@ class InMemoryProvider(
         return self.issue(client.client_id)
 
     async def load_access_token(self, token: str) -> AccessToken | None:
+        self.presented.append(token)
         return self.access_tokens.get(token)
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
@@ -112,7 +118,20 @@ def create_app(base_url: str, provider: InMemoryProvider) -> Starlette:
     def echo(text: str) -> str:
         return text
 
-    return mcp.streamable_http_app()
+    app = mcp.streamable_http_app()
+    app.add_middleware(_RecordPaths, provider=provider)
+    return app
+
+
+class _RecordPaths:
+    def __init__(self, app: ASGIApp, provider: InMemoryProvider) -> None:
+        self.app = app
+        self.provider = provider
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            self.provider.requests.append(scope["path"])
+        await self.app(scope, receive, send)
 
 
 if __name__ == "__main__":

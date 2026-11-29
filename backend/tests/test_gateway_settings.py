@@ -682,7 +682,7 @@ def test_bad_token_timestamp_gives_null_expiry(tmp_path, oauth_mcp: OAuthMcp):
     (paths.data / "oauth").mkdir()
     token = {"access_token": "acc-token-1", "token_type": "Bearer", "expires_in": 60}
     (paths.data / "oauth" / "o.json").write_text(
-        json.dumps({"tokens": token, "obtained_at": "not a date"})
+        json.dumps({"server_url": oauth_mcp.url, "tokens": token, "obtained_at": "not a date"})
     )
     with client:
         r = client.get("/api/settings")

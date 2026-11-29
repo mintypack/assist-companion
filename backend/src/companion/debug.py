@@ -58,7 +58,7 @@ def _token_values(token_files: list[Path]) -> list[str]:
     tokens: list[str] = []
     for path in token_files:
         try:
-            tokens += FileTokenStorage(path).token_values()
+            tokens += FileTokenStorage(path, None).token_values()
         except (TokenFileError, OSError):
             continue
     return tokens

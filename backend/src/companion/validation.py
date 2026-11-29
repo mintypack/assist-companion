@@ -38,7 +38,7 @@ def _server_secrets(config: McpServerConfig, secrets: SecretStore) -> dict[str, 
 
 def _stored_tokens(server_id: str, oauth_dir: Path) -> list[str]:
     try:
-        return FileTokenStorage(oauth_dir / f"{server_id}.json").token_values()
+        return FileTokenStorage(oauth_dir / f"{server_id}.json", None).token_values()
     except TokenFileError:
         return []
 
@@ -55,7 +55,7 @@ async def probe_server(
     try:
         auth = None
         if config.type == "http":
-            auth = background_auth(server_id, config, secrets, oauth_dir)
+            auth = background_auth(server_id, config, secrets, oauth_dir, probe=True)
         async with asyncio.timeout(timeout):
             async with connect_once(config, secrets, auth) as client:
                 listed = await list_all_tools(client)

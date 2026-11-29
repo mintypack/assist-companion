@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from conftest import OAuthMcp, free_port, serve_http_mcp, wait_for
+from conftest import OAuthMcp, free_port, serve_http_mcp, store_login, wait_for
 from fixtures.stdio_server import LONG_TOOL_NAME
 from mcp import MCPError
 from mcp.shared.auth import OAuthClientInformationFull
@@ -523,7 +523,12 @@ async def test_malformed_token_file_is_a_server_error(tmp_path: Path, oauth_mcp:
     path = tmp_path / "oauth" / "o.json"
     path.parent.mkdir()
     path.write_text(
-        json.dumps({"tokens": {"access_token": "leaky-token-value", "expires_in": "x"}})
+        json.dumps(
+            {
+                "server_url": oauth_mcp.url,
+                "tokens": {"access_token": "leaky-token-value", "expires_in": "x"},
+            }
+        )
     )
     m = McpManager(
         {"o": oauth_cfg(oauth_mcp.url), "fx": stdio_cfg()},
@@ -546,7 +551,9 @@ async def test_malformed_token_file_is_a_server_error(tmp_path: Path, oauth_mcp:
 
 @pytest.mark.anyio
 async def test_oauth_server_with_stored_token_connects(tmp_path: Path, oauth_mcp: OAuthMcp) -> None:
-    await FileTokenStorage(tmp_path / "oauth" / "o.json").set_tokens(oauth_mcp.provider.issue())
+    await FileTokenStorage(tmp_path / "oauth" / "o.json", oauth_mcp.url).set_tokens(
+        oauth_mcp.provider.issue()
+    )
     m = McpManager(
         {"o": oauth_cfg(oauth_mcp.url)},
         SecretStore(tmp_path / "s", environ={}),
@@ -572,7 +579,7 @@ async def test_oauth_expired_stored_token_is_refreshed(tmp_path: Path, oauth_mcp
         client_id="seeded", redirect_uris=[AnyUrl(REDIRECT_URI)], token_endpoint_auth_method="none"
     )
     provider.clients["seeded"] = registered
-    storage = FileTokenStorage(tmp_path / "oauth" / "o.json")
+    storage = FileTokenStorage(tmp_path / "oauth" / "o.json", oauth_mcp.url)
     await storage.set_client_info(registered)
     stale = provider.issue(expires_in=60)
     await storage.set_tokens(stale)
@@ -596,6 +603,32 @@ async def test_oauth_expired_stored_token_is_refreshed(tmp_path: Path, oauth_mcp
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("expired", [False, True])
+async def test_oauth_login_is_not_sent_to_a_repointed_url(
+    tmp_path: Path, oauth_mcp: OAuthMcp, other_oauth_mcp: OAuthMcp, expired: bool
+) -> None:
+    path = tmp_path / "oauth" / "o.json"
+    tokens = store_login(path, oauth_mcp, expired=expired)
+    m = McpManager(
+        {"o": oauth_cfg(other_oauth_mcp.url)},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+        reconnect_delay=60,
+    )
+    assert m.status()[0].auth == "none"
+    await m.start()
+    try:
+        assert m.status()[0].state == "needs_login"
+        other = other_oauth_mcp.provider
+        assert other.presented == []
+        assert "/token" not in other.requests and "/register" in other.hits
+        assert oauth_mcp.provider.hits == [] and oauth_mcp.provider.presented == []
+        assert tokens.access_token not in path.read_text()
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
 async def test_oauth_configured_client_id_skips_registration(
     tmp_path: Path, oauth_mcp: OAuthMcp
 ) -> None:
@@ -607,7 +640,9 @@ async def test_oauth_configured_client_id_skips_registration(
     try:
         assert m.status()[0].state == "needs_login"
         assert "/register" not in oauth_mcp.provider.hits
-        info = await FileTokenStorage(tmp_path / "oauth" / "o.json").get_client_info()
+        info = await FileTokenStorage(
+            tmp_path / "oauth" / "o.json", oauth_mcp.url
+        ).get_client_info()
         assert info is not None and info.client_id == "preset"
     finally:
         await m.aclose()

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import EXAMPLES, OAuthMcp, wait_for
+from conftest import EXAMPLES, OAuthMcp, store_login, wait_for
 from mcp.shared.auth import OAuthToken
 from test_mcp_manager import process_exists
 
@@ -118,7 +118,25 @@ async def test_probe_does_not_start_login(tmp_path: Path, oauth_mcp: OAuthMcp) -
     result = await probe_server("o", config, secrets(tmp_path), tmp_path / "oauth")
     assert result.state == "needs_login"
     assert "/authorize" not in oauth_mcp.provider.hits
-    assert not FileTokenStorage(tmp_path / "oauth" / "o.json").has_tokens()
+    assert not FileTokenStorage(tmp_path / "oauth" / "o.json", oauth_mcp.url).has_tokens()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("expired", [False, True])
+async def test_probe_of_staged_url_sends_no_stored_login(
+    tmp_path: Path, oauth_mcp: OAuthMcp, other_oauth_mcp: OAuthMcp, expired: bool
+) -> None:
+    path = tmp_path / "oauth" / "o.json"
+    store_login(path, oauth_mcp, expired=expired)
+    before = path.read_text()
+    config = McpServerConfig(type="http", url=other_oauth_mcp.url)
+    result = await probe_server("o", config, secrets(tmp_path), tmp_path / "oauth")
+    assert result.state == "needs_login"
+    assert other_oauth_mcp.provider.presented == []
+    assert "/token" not in other_oauth_mcp.provider.requests
+    assert oauth_mcp.provider.hits == []
+    # The running server's login is left as it was
+    assert path.read_text() == before
 
 
 @pytest.mark.anyio
@@ -150,7 +168,7 @@ async def test_probe_error_hides_secret_and_token_values(
 
     monkeypatch.setattr("companion.validation.connect_once", leaking)
     oauth_dir = tmp_path / "oauth"
-    storage = FileTokenStorage(oauth_dir / "x.json")
+    storage = FileTokenStorage(oauth_dir / "x.json", None)
     await storage.set_tokens(OAuthToken(access_token="tok-access-1", refresh_token="tok-refresh-2"))
     config = McpServerConfig(type="stdio", command="x", args=[], env={"K": "${S}"})
     result = await probe_server("x", config, secrets(tmp_path, S="hunter2-long"), oauth_dir)

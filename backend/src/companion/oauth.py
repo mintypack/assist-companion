@@ -85,16 +85,23 @@ logging.getLogger("mcp.client.auth.oauth2").addFilter(_SdkLogFilter())
 
 
 class FileTokenStorage(TokenStorage):
-    """Tokens and registered client info for one server, in a JSON file only the owner reads."""
+    """Tokens and registered client info for one server, in a JSON file only the owner reads.
 
-    def __init__(self, path: Path) -> None:
+    A login is bound to the server URL it was made for. When server_url differs from the
+    stored one, the tokens and client info are treated as absent, so they are never sent to
+    another host, and the next write replaces them. With server_url None the URL is not
+    checked, for callers that only redact or delete.
+    """
+
+    def __init__(self, path: Path, server_url: str | None) -> None:
         self.path = path
+        self.server_url = server_url
 
     async def get_tokens(self) -> OAuthToken | None:
         return self._tokens()
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        data = self._load()
+        data = self._own()
         data["tokens"] = tokens.model_dump(mode="json", exclude_none=True)
         data["obtained_at"] = datetime.now().astimezone().isoformat()
         self._save(data)
@@ -106,7 +113,7 @@ class FileTokenStorage(TokenStorage):
         self.save_client_info(client_info)
 
     def client_info(self) -> OAuthClientInformationFull | None:
-        data = self._load()
+        data = self._own()
         if data.get("client_info") is None or data.get("redirect_uri") != REDIRECT_URI:
             return None
         try:
@@ -116,12 +123,12 @@ class FileTokenStorage(TokenStorage):
 
     def is_seeded(self) -> bool:
         """Tell whether the stored client came from config rather than from registration."""
-        return self._load().get("client_seeded") is True
+        return self._own().get("client_seeded") is True
 
     def save_client_info(
         self, client_info: OAuthClientInformationFull, seeded: bool = False
     ) -> None:
-        data = self._load()
+        data = self._own()
         data["client_info"] = client_info.model_dump(mode="json", exclude_none=True)
         data["redirect_uri"] = REDIRECT_URI
         if seeded:
@@ -131,13 +138,13 @@ class FileTokenStorage(TokenStorage):
         self._save(data)
 
     def drop_client_info(self) -> None:
-        data = self._load()
+        data = self._own()
         for key in ("client_info", "redirect_uri", "client_seeded"):
             data.pop(key, None)
         self._save(data)
 
     def expires_at(self) -> datetime | None:
-        data = self._load()
+        data = self._own()
         tokens = self._tokens(data)
         if tokens is None or tokens.expires_in is None or "obtained_at" not in data:
             return None
@@ -154,14 +161,16 @@ class FileTokenStorage(TokenStorage):
         self.path.unlink(missing_ok=True)
 
     def token_values(self) -> list[str]:
-        tokens = self._tokens()
+        """Return the stored token values whatever URL they belong to, for redaction."""
+        tokens = self._parse_tokens(self._load())
         if tokens is None:
             return []
         return [value for value in (tokens.access_token, tokens.refresh_token) if value]
 
     def _tokens(self, data: dict[str, Any] | None = None) -> OAuthToken | None:
-        if data is None:
-            data = self._load()
+        return self._parse_tokens(self._own() if data is None else data)
+
+    def _parse_tokens(self, data: dict[str, Any]) -> OAuthToken | None:
         if data.get("tokens") is None:
             return None
         try:
@@ -169,6 +178,13 @@ class FileTokenStorage(TokenStorage):
         except ValidationError:
             # The validation message would quote the stored values
             raise TokenFileError from None
+
+    def _own(self) -> dict[str, Any]:
+        """The stored data when it belongs to this server URL, otherwise an empty login."""
+        data = self._load()
+        if self.server_url is None or data.get("server_url") == self.server_url:
+            return data
+        return {"server_url": self.server_url}
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -184,7 +200,30 @@ class FileTokenStorage(TokenStorage):
         return data
 
     def _save(self, data: dict[str, Any]) -> None:
+        if self.server_url is not None:
+            data["server_url"] = self.server_url
         write_atomic(self.path, json.dumps(data, indent=2), mode=0o600)
+
+
+class _ProbeStorage(FileTokenStorage):
+    """Storage for a test connect. A login stored for another URL belongs to the running
+    server, so writes for the probed URL are kept in memory instead of replacing it."""
+
+    def __init__(self, path: Path, server_url: str) -> None:
+        super().__init__(path, server_url)
+        self._memory: dict[str, Any] | None = None
+
+    def _load(self) -> dict[str, Any]:
+        if self._memory is not None:
+            return dict(self._memory)
+        return super()._load()
+
+    def _save(self, data: dict[str, Any]) -> None:
+        stored = self._load()
+        if self._memory is None and (not stored or stored.get("server_url") == self.server_url):
+            super()._save(data)
+            return
+        self._memory = {**data, "server_url": self.server_url}
 
 
 def client_metadata(oauth: OAuthClientConfig | None) -> OAuthClientMetadata:
@@ -228,13 +267,19 @@ async def _refuse_callback() -> AuthorizationCodeResult:
 
 
 def background_auth(
-    server_id: str, config: McpServerConfig, secrets: SecretStore, oauth_dir: Path
+    server_id: str,
+    config: McpServerConfig,
+    secrets: SecretStore,
+    oauth_dir: Path,
+    probe: bool = False,
 ) -> OAuthClientProvider | None:
-    """Auth for a connect that may use and refresh stored tokens but never asks a person."""
+    """Auth for a connect that may use and refresh stored tokens but never asks a person.
+    A probe leaves a login stored for another URL untouched."""
     if has_auth_header(config):
         return None
     assert config.url is not None
-    storage = FileTokenStorage(oauth_dir / f"{server_id}.json")
+    path = oauth_dir / f"{server_id}.json"
+    storage = _ProbeStorage(path, config.url) if probe else FileTokenStorage(path, config.url)
     seed_client_info(storage, config.oauth, secrets)
     provider = OAuthClientProvider(
         server_url=config.url,
@@ -269,6 +314,7 @@ class PendingLogin:
 class _Login:
     task: asyncio.Task[None]
     code: asyncio.Future[AuthorizationCodeResult]
+    server_url: str
     # Set once the server has asked for a login and the URL is known
     pending: PendingLogin | None = None
 
@@ -343,7 +389,8 @@ class OAuthLogins:
         )
         task.add_done_callback(_retrieve)
         # Tracked before the first await so cancel and cancel_all reach a login still starting
-        login = _Login(task, code)
+        assert config.url is not None
+        login = _Login(task, code, config.url)
         self._logins[server_id] = login
         try:
             await asyncio.wait([published, task], return_when=asyncio.FIRST_COMPLETED)
@@ -407,7 +454,7 @@ class OAuthLogins:
             raise OAuthLoginError(_login_failure(exc)) from None
         finally:
             self._forget(server_id, login)
-        return self._storage(server_id).expires_at()
+        return FileTokenStorage(self._path(server_id), login.server_url).expires_at()
 
     def cancel(self, server_id: str) -> None:
         login = self._logins.pop(server_id, None)
@@ -425,11 +472,11 @@ class OAuthLogins:
         return login.pending
 
     def disconnect(self, server_id: str) -> None:
-        self._storage(server_id).delete()
+        FileTokenStorage(self._path(server_id), None).delete()
         self._on_success(server_id)
 
-    def _storage(self, server_id: str) -> FileTokenStorage:
-        return FileTokenStorage(self._oauth_dir / f"{server_id}.json")
+    def _path(self, server_id: str) -> Path:
+        return self._oauth_dir / f"{server_id}.json"
 
     def _forget(self, server_id: str, login: _Login) -> None:
         if self._logins.get(server_id) is login:
@@ -443,7 +490,7 @@ class OAuthLogins:
         code: asyncio.Future[AuthorizationCodeResult],
     ) -> None:
         assert config.url is not None
-        storage = _LoginStorage(self._oauth_dir / f"{server_id}.json")
+        storage = _LoginStorage(self._path(server_id), config.url)
         seed_client_info(storage, config.oauth, self._secrets)
 
         async def publish(authorization_url: str) -> None:

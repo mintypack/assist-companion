@@ -1,11 +1,13 @@
 import asyncio
 import contextlib
+import json
 import shutil
 import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -13,10 +15,13 @@ import uvicorn
 import yaml
 from fastapi.testclient import TestClient
 from fixtures import http_server, oauth_server
+from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from pydantic import AnyUrl
 from starlette.types import ASGIApp
 
 from companion.gateway import create_app
 from companion.llm import LLMClient
+from companion.oauth import REDIRECT_URI
 from companion.paths import Paths
 from companion.runtime import RuntimeHolder
 
@@ -137,10 +142,46 @@ class OAuthMcp:
     provider: oauth_server.InMemoryProvider
 
 
-@pytest.fixture
-def oauth_mcp() -> Iterator[OAuthMcp]:
+@contextlib.contextmanager
+def serve_oauth_mcp() -> Iterator[OAuthMcp]:
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     provider = oauth_server.InMemoryProvider()
     with serve_app(oauth_server.create_app(base, provider), port):
         yield OAuthMcp(f"{base}/mcp", provider)
+
+
+@pytest.fixture
+def oauth_mcp() -> Iterator[OAuthMcp]:
+    with serve_oauth_mcp() as server:
+        yield server
+
+
+@pytest.fixture
+def other_oauth_mcp() -> Iterator[OAuthMcp]:
+    """A second OAuth server, for a config repointed to another URL."""
+    with serve_oauth_mcp() as server:
+        yield server
+
+
+def store_login(path: Path, server: OAuthMcp, expired: bool = False) -> OAuthToken:
+    """Write a token file as a finished login to server would, with a confidential client."""
+    client = OAuthClientInformationFull(
+        client_id="stored",
+        client_secret="stored-client-secret",
+        redirect_uris=[AnyUrl(REDIRECT_URI)],
+        token_endpoint_auth_method="client_secret_post",
+    )
+    server.provider.clients["stored"] = client
+    tokens = server.provider.issue("stored", expires_in=60 if expired else 3600)
+    obtained = datetime.now(UTC) - (timedelta(hours=1) if expired else timedelta())
+    data = {
+        "server_url": server.url,
+        "tokens": tokens.model_dump(mode="json", exclude_none=True),
+        "obtained_at": obtained.isoformat(),
+        "client_info": client.model_dump(mode="json", exclude_none=True),
+        "redirect_uri": REDIRECT_URI,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+    return tokens

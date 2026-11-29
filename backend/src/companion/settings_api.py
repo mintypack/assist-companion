@@ -180,9 +180,11 @@ def secret_entries(store: SecretStore, config_file: ConfigFile) -> list[dict[str
         return []
 
 
-def token_expires_at(oauth_dir: Path, server_id: str) -> datetime | None:
+def token_expires_at(oauth_dir: Path, server_id: str, server: McpServerConfig) -> datetime | None:
+    if server.url is None:
+        return None
     try:
-        return FileTokenStorage(oauth_dir / f"{server_id}.json").expires_at()
+        return FileTokenStorage(oauth_dir / f"{server_id}.json", server.url).expires_at()
     except TokenFileError:
         return None
 
@@ -192,6 +194,8 @@ def server_entries(
 ) -> list[dict[str, Any]]:
     if runtime.mcp is not None:
         statuses = runtime.mcp.status()
+        # The running servers come from the config the runtime loaded, not the file on disk
+        config = runtime.config
     elif config is not None:
         # The runtime failed to start, so every configured server is listed as stopped
         statuses = [
@@ -217,7 +221,10 @@ def server_entries(
             if pending is not None
             else None
         )
-        entry["token_expires_at"] = token_expires_at(oauth_dir, status.name)
+        server = config.mcp_servers.get(status.name) if config is not None else None
+        entry["token_expires_at"] = (
+            token_expires_at(oauth_dir, status.name, server) if server is not None else None
+        )
         entries.append(entry)
     return entries
 

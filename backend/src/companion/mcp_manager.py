@@ -86,7 +86,7 @@ def auth_kind(
     if config.type != "http":
         return "none"
     try:
-        has_tokens = FileTokenStorage(oauth_dir / f"{name}.json").has_tokens()
+        has_tokens = FileTokenStorage(oauth_dir / f"{name}.json", config.url).has_tokens()
     except TokenFileError:
         return "oauth"
     return "oauth" if has_tokens else "none"

@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import httpx2
 import pytest
-from conftest import OAuthMcp, free_port, wait_for
+from conftest import OAuthMcp, free_port, store_login, wait_for
 from fixtures import http_server
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
@@ -31,6 +31,8 @@ from companion.oauth import (
 )
 from companion.secret_store import SecretStore
 
+URL = "http://x/mcp"
+
 
 def client(client_id: str = "c1") -> OAuthClientInformationFull:
     return OAuthClientInformationFull(client_id=client_id, redirect_uris=[AnyUrl(REDIRECT_URI)])
@@ -38,7 +40,7 @@ def client(client_id: str = "c1") -> OAuthClientInformationFull:
 
 @pytest.mark.anyio
 async def test_storage_round_trip_and_mode(tmp_path: Path) -> None:
-    storage = FileTokenStorage(tmp_path / "oauth" / "x.json")
+    storage = FileTokenStorage(tmp_path / "oauth" / "x.json", URL)
     assert await storage.get_tokens() is None
     assert storage.expires_at() is None and not storage.has_tokens()
     tokens = OAuthToken(access_token="acc", expires_in=600, refresh_token="ref")
@@ -63,7 +65,7 @@ async def test_storage_round_trip_and_mode(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_storage_ignores_client_for_other_redirect(tmp_path: Path) -> None:
-    storage = FileTokenStorage(tmp_path / "x.json")
+    storage = FileTokenStorage(tmp_path / "x.json", URL)
     await storage.set_client_info(client())
     data = json.loads(storage.path.read_text())
     data["redirect_uri"] = "http://localhost:9999/elsewhere"
@@ -85,7 +87,7 @@ def test_client_metadata_auth_method() -> None:
 
 @pytest.mark.anyio
 async def test_seed_client_info_resolves_secret(tmp_path: Path) -> None:
-    storage = FileTokenStorage(tmp_path / "x.json")
+    storage = FileTokenStorage(tmp_path / "x.json", URL)
     secrets = SecretStore(tmp_path / "s", environ={"S": "shh"})
     seed_client_info(storage, None, secrets)
     assert not storage.path.exists()
@@ -153,7 +155,7 @@ async def test_login_start_finish_connects(tmp_path: Path, oauth_mcp: OAuthMcp) 
         assert logins.pending("o") == pending
         expires = await logins.finish("o", await follow(pending.authorization_url))
         assert expires is not None and expires > datetime.now(UTC)
-        assert FileTokenStorage(tmp_path / "oauth" / "o.json").has_tokens()
+        assert FileTokenStorage(tmp_path / "oauth" / "o.json", oauth_mcp.url).has_tokens()
         assert woken == ["o"]
         assert logins.pending("o") is None
         assert oauth_mcp.provider.hits == ["/register", "/authorize", "/token"]
@@ -290,7 +292,7 @@ async def test_malformed_token_response_is_not_echoed(
         )
         assert "leaky-access-token" not in caplog.text
         assert woken == []
-        assert not FileTokenStorage(tmp_path / "oauth" / "o.json").has_tokens()
+        assert not FileTokenStorage(tmp_path / "oauth" / "o.json", oauth_mcp.url).has_tokens()
     finally:
         logins.cancel_all()
 
@@ -312,7 +314,7 @@ async def test_finish_with_wrong_state_fails(
         )
         assert logins.pending("o") == pending
         assert woken == []
-        assert not FileTokenStorage(tmp_path / "oauth" / "o.json").has_tokens()
+        assert not FileTokenStorage(tmp_path / "oauth" / "o.json", oauth_mcp.url).has_tokens()
         logged = caplog.text
         assert real_state not in logged and "tampered-state" not in logged
     finally:
@@ -405,6 +407,45 @@ async def test_preregistered_client_skips_registration(tmp_path: Path, oauth_mcp
 
 
 @pytest.mark.anyio
+async def test_login_to_repointed_url_registers_a_new_client(
+    tmp_path: Path, oauth_mcp: OAuthMcp, other_oauth_mcp: OAuthMcp
+) -> None:
+    store_login(tmp_path / "oauth" / "o.json", oauth_mcp)
+    logins, woken = logins_with(tmp_path)
+    cfg = McpServerConfig(type="http", url=other_oauth_mcp.url)
+    try:
+        pending = await logins.start("o", cfg)
+        assert parse_qs(urlsplit(pending.authorization_url).query)["client_id"] != ["stored"]
+        assert await logins.finish("o", await follow(pending.authorization_url)) is not None
+        other = other_oauth_mcp.provider
+        assert other.hits == ["/register", "/authorize", "/token"]
+        assert woken == ["o"]
+        assert oauth_mcp.provider.hits == []
+        data = json.loads((tmp_path / "oauth" / "o.json").read_text())
+        assert data["server_url"] == other_oauth_mcp.url
+        assert data["client_info"]["client_id"] != "stored"
+    finally:
+        logins.cancel_all()
+
+
+@pytest.mark.anyio
+async def test_stored_login_for_other_url_is_absent_but_still_redacted(
+    tmp_path: Path, oauth_mcp: OAuthMcp
+) -> None:
+    path = tmp_path / "x.json"
+    tokens = store_login(path, oauth_mcp)
+    storage = FileTokenStorage(path, "http://elsewhere.invalid/mcp")
+    assert await storage.get_tokens() is None
+    assert await storage.get_client_info() is None
+    assert not storage.has_tokens() and storage.expires_at() is None
+    assert sorted(storage.token_values()) == sorted(
+        [tokens.access_token, tokens.refresh_token or ""]
+    )
+    same = FileTokenStorage(path, oauth_mcp.url)
+    assert await same.get_tokens() == tokens and same.has_tokens()
+
+
+@pytest.mark.anyio
 async def test_start_fails_when_server_does_not_ask_for_login(
     tmp_path: Path, http_mcp_url: str
 ) -> None:
@@ -430,7 +471,7 @@ async def test_start_fails_when_discovery_fails(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_disconnect_deletes_tokens_and_wakes(tmp_path: Path) -> None:
     logins, woken = logins_with(tmp_path)
-    storage = FileTokenStorage(tmp_path / "oauth" / "o.json")
+    storage = FileTokenStorage(tmp_path / "oauth" / "o.json", URL)
     await storage.set_tokens(OAuthToken(access_token="acc"))
     logins.disconnect("o")
     assert not storage.path.exists()
@@ -441,7 +482,7 @@ async def test_disconnect_deletes_tokens_and_wakes(tmp_path: Path) -> None:
 async def test_seed_client_info_writes_only_when_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    storage = FileTokenStorage(tmp_path / "x.json")
+    storage = FileTokenStorage(tmp_path / "x.json", URL)
     secrets = SecretStore(tmp_path / "s", environ={})
     saves: list[dict[str, Any]] = []
     original = FileTokenStorage._save
@@ -462,7 +503,7 @@ async def test_seed_client_info_writes_only_when_changed(
 
 @pytest.mark.anyio
 async def test_seeded_client_is_dropped_when_client_id_removed(tmp_path: Path) -> None:
-    storage = FileTokenStorage(tmp_path / "x.json")
+    storage = FileTokenStorage(tmp_path / "x.json", URL)
     secrets = SecretStore(tmp_path / "s", environ={})
     seed_client_info(storage, OAuthClientConfig(clientId="cid"), secrets)
     await storage.set_tokens(OAuthToken(access_token="acc"))
@@ -473,7 +514,7 @@ async def test_seeded_client_is_dropped_when_client_id_removed(tmp_path: Path) -
 
 @pytest.mark.anyio
 async def test_registered_client_is_kept_without_client_id(tmp_path: Path) -> None:
-    storage = FileTokenStorage(tmp_path / "x.json")
+    storage = FileTokenStorage(tmp_path / "x.json", URL)
     await storage.set_client_info(client("registered"))
     before = storage.path.read_text()
     seed_client_info(storage, None, SecretStore(tmp_path / "s", environ={}))
@@ -494,7 +535,7 @@ async def test_registered_client_is_kept_without_client_id(tmp_path: Path) -> No
     ],
 )
 async def test_malformed_token_file_is_an_error(tmp_path: Path, content: str, reader: str) -> None:
-    storage = FileTokenStorage(tmp_path / "x.json")
+    storage = FileTokenStorage(tmp_path / "x.json", None)
     storage.path.write_text(content)
     with pytest.raises(TokenFileError) as err:
         if reader == "tokens":
@@ -510,4 +551,4 @@ def test_expires_at_with_bad_timestamp_is_token_file_error(tmp_path: Path, obtai
     token = {"access_token": "acc", "token_type": "Bearer", "expires_in": 10**6}
     path.write_text(json.dumps({"tokens": token, "obtained_at": obtained_at}))
     with pytest.raises(TokenFileError):
-        FileTokenStorage(path).expires_at()
+        FileTokenStorage(path, None).expires_at()
