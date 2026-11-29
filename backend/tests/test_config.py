@@ -107,6 +107,21 @@ def test_oauth_only_for_http():
     assert oauth is not None and oauth.client_id == "abc" and oauth.client_secret is None
 
 
+def test_sse_type_is_not_supported():
+    with pytest.raises(ConfigError) as info:
+        parse_config(minimal(mcp={"s": {"type": "sse", "url": "http://x"}}))
+    assert info.value.errors == [
+        FieldError(path="mcpServers.s.type", message="sse is not supported, use http")
+    ]
+
+
+def test_oauth_accepts_only_camel_case_keys():
+    paths = error_paths(
+        minimal(mcp={"s": {"type": "http", "url": "http://x", "oauth": {"client_id": "abc"}}})
+    )
+    assert sorted(paths) == ["mcpServers.s.oauth.clientId", "mcpServers.s.oauth.client_id"]
+
+
 def test_errors_have_paths():
     with pytest.raises(ConfigError) as info:
         parse_config("llm: {}\n")

@@ -104,9 +104,7 @@ class ToolLoadingConfig(_Strict):
 
 
 class OAuthClientConfig(_Strict):
-    model_config = ConfigDict(
-        extra="forbid", validate_by_name=True, validate_by_alias=True, serialize_by_alias=True
-    )
+    model_config = ConfigDict(extra="forbid", validate_by_alias=True, serialize_by_alias=True)
 
     client_id: str = Field(
         alias="clientId",
@@ -152,6 +150,13 @@ class McpServerConfig(_Strict):
         default=None,
         description="OAuth client settings for providers without dynamic registration (http only).",
     )
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def _check_type(cls, value: object) -> object:
+        if value == "sse":
+            raise ValueError("sse is not supported, use http")
+        return value
 
     @field_validator("command")
     @classmethod
