@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import logging
 import threading
@@ -13,7 +14,7 @@ from conftest import VALID, free_port, write_paths
 from fakes import FakeLLM
 
 from companion.context import estimate_tokens
-from companion.debug import DebugLog, make_redactor
+from companion.debug import DebugLog, console_handler, make_redactor
 from companion.gateway import Server, create_app
 from companion.runtime import RuntimeHolder
 from companion.secret_store import SecretStore
@@ -233,6 +234,21 @@ def test_redactor_survives_broken_secrets_file(tmp_path: Path):
         SecretStore(tmp_path / "secrets.yaml", environ={}), tmp_path, tmp_path / "missing.yaml"
     )
     assert redact("plain text") == "plain text"
+
+
+def test_console_handler_redacts_messages_and_tracebacks(logger: logging.Logger):
+    stream = io.StringIO()
+    logger.addHandler(console_handler(lambda t: t.replace("hunter2", "[secret S]"), stream))
+    logger.info("info hunter2 is not shown")
+    logger.warning("failed with %s", "hunter2")
+    try:
+        raise RuntimeError("boom hunter2")
+    except RuntimeError:
+        logger.exception("crashed")
+    text = stream.getvalue()
+    assert "hunter2" not in text
+    assert "failed with [secret S]" in text and "RuntimeError: boom [secret S]" in text
+    assert "info" not in text
 
 
 def test_failing_redactor_hides_text(logger: logging.Logger):

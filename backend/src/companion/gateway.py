@@ -19,7 +19,7 @@ from starlette.requests import HTTPConnection
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from companion.debug import DebugLog
+from companion.debug import DebugLog, console_handler
 from companion.paths import Paths
 from companion.runtime import IDLE, Runtime, RuntimeHolder
 from companion.settings_api import settings_router, validation_error
@@ -331,8 +331,6 @@ def main() -> None:
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     # Warnings still reach stderr as before; info records only go to the debug log
-    console = logging.StreamHandler()
-    console.setLevel(logging.WARNING)
-    root.addHandler(console)
+    root.addHandler(console_handler(holder.debug.redact))
     root.addHandler(holder.debug.handler())
     Server(uvicorn.Config(create_app(holder), host=host, port=port), holder.debug).run()

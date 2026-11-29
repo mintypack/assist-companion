@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import AsyncGenerator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from companion.agent import TurnRecorder
 from companion.context import estimate_tokens
@@ -189,15 +189,15 @@ class _Turn:
         self._sent = list(history)
 
     def reply(self, text: str) -> None:
-        redacted = self._log._redact_text(text)
+        redacted = self._log.redact(text)
         with self._log._lock:
             self._entry["reply"] = redacted
 
     def tool_call(self, name: str, arguments: str, result: str, duration_ms: int, ok: bool) -> None:
         call = {
             "name": name,
-            "arguments": self._log._redact_text(arguments),
-            "result": self._log._redact_text(result),
+            "arguments": self._log.redact(arguments),
+            "result": self._log.redact(result),
             "duration_ms": duration_ms,
             "ok": ok,
         }
@@ -205,7 +205,7 @@ class _Turn:
             self._entry["calls"] = [*self._entry["calls"], call]
 
     def error(self, message: str) -> None:
-        redacted = self._log._redact_text(message)
+        redacted = self._log.redact(message)
         with self._log._lock:
             self._entry["error"] = redacted
 
@@ -274,21 +274,22 @@ class DebugLog:
         self._handler = _Handler(self)
         self._lock = threading.Lock()
 
-    def _redact_text(self, text: str) -> str:
+    def redact(self, text: str) -> str:
+        """Replace secret values and OAuth tokens in text, as for stored records."""
         try:
             return self._redact(text)
         except Exception:
             return REDACTION_FAILED
 
     def _redact_value(self, value: Any) -> Any:
-        return _redact_nested(value, self._redact_text)
+        return _redact_nested(value, self.redact)
 
     def start_turn(self, session_id: str, user_text: str, budget: int) -> TurnRecorder:
         entry: dict[str, Any] = {
             "session_id": session_id,
             "time": _now(),
             "duration_ms": None,
-            "user": self._redact_text(user_text),
+            "user": self.redact(user_text),
             "budget": budget,
             "history": [],
             "rounds": [],
@@ -315,7 +316,7 @@ class DebugLog:
         return self._handler
 
     def _add_log(self, record: dict[str, Any]) -> None:
-        record = {**record, "message": self._redact_text(record["message"])}
+        record = {**record, "message": self.redact(record["message"])}
         with self._lock:
             self._seq += 1
             record["seq"] = self._seq
@@ -368,3 +369,21 @@ class DebugLog:
         with self._lock:
             if subscriber in self._subscribers:
                 self._subscribers.remove(subscriber)
+
+
+class _RedactingFormatter(logging.Formatter):
+    def __init__(self, redact: Redact) -> None:
+        super().__init__()
+        self._redact = redact
+
+    def format(self, record: logging.LogRecord) -> str:
+        # The whole formatted text is redacted, so exception tracebacks are covered too
+        return self._redact(super().format(record))
+
+
+def console_handler(redact: Redact, stream: TextIO | None = None) -> logging.Handler:
+    """Handler that writes warnings and errors to stderr (or stream) with secrets redacted."""
+    handler = logging.StreamHandler(stream)
+    handler.setLevel(logging.WARNING)
+    handler.setFormatter(_RedactingFormatter(redact))
+    return handler

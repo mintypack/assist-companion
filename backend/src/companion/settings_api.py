@@ -34,6 +34,7 @@ from companion.config import (
     write_config_data,
     write_config_text,
 )
+from companion.debug import Redact
 from companion.mcp_manager import ServerStatus, auth_kind
 from companion.oauth import FileTokenStorage, OAuthLoginError, TokenFileError, has_auth_header
 from companion.runtime import Runtime, RuntimeHolder
@@ -187,7 +188,7 @@ def token_expires_at(oauth_dir: Path, server_id: str) -> datetime | None:
 
 
 def server_entries(
-    runtime: Runtime, config: Config | None, oauth_dir: Path
+    runtime: Runtime, config: Config | None, oauth_dir: Path, redact: Redact
 ) -> list[dict[str, Any]]:
     if runtime.mcp is not None:
         statuses = runtime.mcp.status()
@@ -209,6 +210,8 @@ def server_entries(
     for status in statuses:
         pending = runtime.logins.pending(status.name) if runtime.logins is not None else None
         entry = dataclasses.asdict(status)
+        if status.error is not None:
+            entry["error"] = redact(status.error)
         entry["login"] = (
             {"authorization_url": pending.authorization_url, "expires_at": pending.expires_at}
             if pending is not None
@@ -243,6 +246,7 @@ def settings_state(holder: RuntimeHolder, clients: int) -> dict[str, Any]:
     runtime = holder.current
     config_file = read_config_file(holder.paths.config)
     oauth_dir = holder.paths.data / "oauth"
+    redact = holder.debug.redact
     state = {
         "auth_enabled": admin_password() is not None,
         "version": version("companion"),
@@ -252,10 +256,10 @@ def settings_state(holder: RuntimeHolder, clients: int) -> dict[str, Any]:
         "config": config_file.data,
         "config_raw": config_file.raw if config_file.data is None else None,
         "errors": field_errors(config_file.errors),
-        "runtime_error": runtime.error,
+        "runtime_error": redact(runtime.error) if runtime.error is not None else None,
         "schema": config_schema(),
         "secrets": secret_entries(runtime.secrets, config_file),
-        "servers": server_entries(runtime, config_file.config, oauth_dir),
+        "servers": server_entries(runtime, config_file.config, oauth_dir, redact),
         "tools": runtime.sessions.tool_states() if runtime.sessions else [],
         "characters": character_entries(holder.paths.characters),
         "timezones": timezones(),

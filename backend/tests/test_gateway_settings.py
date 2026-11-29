@@ -703,3 +703,41 @@ def test_deeply_nested_yaml_is_an_error_not_a_crash(tmp_path):
         paths.config.write_text(DEEP_YAML)
         body = client.get("/api/settings").json()
         assert body["errors"] == [{"path": "", "message": "Invalid YAML: nested too deeply"}]
+
+
+LEAKY_SECRET = "hunter2-long-value"
+LEAKY_TOKEN = "tok-access-123456"
+
+
+def store_token(data_dir: Path, server_id: str, token: str) -> None:
+    oauth_dir = data_dir / "oauth"
+    oauth_dir.mkdir(exist_ok=True)
+    stored = {"tokens": {"access_token": token, "token_type": "Bearer"}}
+    (oauth_dir / f"{server_id}.json").write_text(json.dumps(stored))
+
+
+def test_server_error_is_redacted(tmp_path):
+    command = f"/nonexistent/{LEAKY_SECRET}/{LEAKY_TOKEN}"
+    text = f"{VALID}mcpServers:\n  bad:\n    type: stdio\n    command: {command}\n"
+    client, paths = app_client_with_paths(
+        tmp_path, FakeLLM([]), config_text=text, secrets={"S": LEAKY_SECRET}
+    )
+    store_token(paths.data, "other", LEAKY_TOKEN)
+    with client:
+        body = wait_until(client, lambda b: b["servers"][0]["state"] == "error")
+        error = body["servers"][0]["error"]
+        assert "[secret S]" in error and "[oauth token]" in error
+        assert LEAKY_SECRET not in error and LEAKY_TOKEN not in error
+
+
+def test_runtime_error_is_redacted(tmp_path):
+    paths = write_paths(tmp_path, secrets={"S": LEAKY_SECRET})
+    store_token(paths.data, "other", LEAKY_TOKEN)
+
+    def leaky_llm(config, store):
+        raise RuntimeError(f"bad key {LEAKY_SECRET} for {LEAKY_TOKEN}")
+
+    holder = RuntimeHolder(paths, llm_factory=leaky_llm)
+    with TestClient(create_app(holder), base_url="http://127.0.0.1") as client:
+        body = client.get("/api/settings").json()
+        assert body["runtime_error"] == "RuntimeError: bad key [secret S] for [oauth token]"
