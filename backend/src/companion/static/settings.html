@@ -388,6 +388,11 @@ body{margin:0}
 .app .link{color:var(--accent-text)}
 .errlist{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
 .errlist li{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.field-ctl > .seg{align-self:flex-start}
+.shell{align-content:flex-start}
+@container (max-width: 760px){
+  .log-line{grid-template-columns:96px 46px minmax(0,1fr)}
+}
 </style>
 </head>
 <body class="app">
@@ -518,6 +523,12 @@ const state = {
   toast: "",
   general: { tzOpen: false, tzQuery: "", tzIndex: 0, listDrafts: {}, rawText: null, rawBase: null, rawError: "" },
   secrets: { addOpen: false, name: "", value: "", touched: false, error: "", editing: "", deleting: "", editValue: "", rowError: "" },
+  // view: list | detail | add. rows holds the env and header rows being edited, keyed by form.
+  // flows holds OAuth logins by server id. tests holds Test connection results by server id or "add".
+  mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, tests: {}, oauthOpen: {} },
+  tools: { q: "", server: "all", state: "all" },
+  // stream: off | connecting | open | error. frozen holds the lines shown while paused.
+  debug: { turns: null, turnsError: "", open: {}, expanded: {}, logs: [], frozen: null, lastSeq: 0, level: "debug", q: "", paused: false, autoScroll: true, stream: "off" },
 };
 
 let rendering = false;
@@ -845,6 +856,7 @@ function apiError(result) {
 }
 
 function applyState(body, resetDraft) {
+  if (state.data && state.data.started_at !== body.started_at) restartLogStream();
   state.data = body;
   state.loadError = "";
   if (state.busy !== "saving") state.status = body.runtime_error ? "error" : "running";
@@ -867,6 +879,7 @@ function applyState(body, resetDraft) {
     g.rawText = null;
     g.rawBase = null;
   }
+  syncFlows();
 }
 
 async function load(resetDraft) {
@@ -886,6 +899,7 @@ async function load(resetDraft) {
 async function poll() {
   if (document.hidden || state.busy) return;
   await load(false);
+  if (state.section === "debug") await loadTurns();
 }
 
 /* ---------- actions ---------- */
@@ -893,14 +907,26 @@ async function poll() {
 function go(section) {
   state.section = section;
   state.general.tzOpen = false;
+  state.selectedServer = "";
+  state.mcp.view = "list";
+  state.mcp.confirmRemove = "";
+  clearFinishedFlows();
   focusAfterRender = "nav-" + section;
+  if (section === "debug") {
+    loadTurns();
+    startLogStream();
+  } else {
+    stopLogStream();
+  }
   render();
   window.scrollTo(0, 0);
 }
 
 function openServer(id) {
-  state.selectedServer = id;
   go("mcp");
+  state.selectedServer = id;
+  state.mcp.view = "detail";
+  render();
 }
 
 function flash(message) {
@@ -1287,32 +1313,36 @@ function characterSelect(path, current, common, invalid) {
   }, common), options);
 }
 
-// Picker for a field that holds a secret reference: writes ${NAME}, or "" for none.
-function secretPicker(path, value, common, invalid) {
+// The secret a value refers to as ${NAME}, LITERAL_KEY for any other text, or "" when empty.
+function secretRefName(value) {
+  if (typeof value !== "string" || value === "") return "";
+  const match = SECRET_REF_RE.exec(value);
+  return match ? match[1] : LITERAL_KEY;
+}
+
+// Select of secret names. current is a name, LITERAL_KEY, or ""; onpick gets a name or "".
+function secretSelect(current, emptyLabel, onpick, props) {
   const secrets = state.data.secrets || [];
-  const current = typeof value === "string" ? value : "";
-  const match = SECRET_REF_RE.exec(current);
-  let selected = "";
-  const options = [el("option", { value: "", text: "No key" })];
+  const options = [el("option", { value: "", text: emptyLabel })];
   for (const s of secrets) {
     options.push(el("option", { value: s.name, text: s.name + (s.source === "none" ? " (not set)" : "") }));
   }
-  if (match) {
-    selected = match[1];
-    if (!secrets.some((s) => s.name === selected)) options.push(el("option", { value: selected, text: selected + " (not set)" }));
-  } else if (current) {
-    selected = LITERAL_KEY;
+  if (current === LITERAL_KEY) {
     options.push(el("option", { value: LITERAL_KEY, text: "Plain value from config.yaml (move it to a secret)" }));
+  } else if (current && !secrets.some((s) => s.name === current)) {
+    options.push(el("option", { value: current, text: current + " (not set)" }));
   }
+  return el("select", Object.assign({
+    class: "select mono", value: current,
+    onchange: (e) => { if (e.target.value !== LITERAL_KEY) onpick(e.target.value); },
+  }, props || {}), options);
+}
+
+// Picker for a field that holds a secret reference: writes ${NAME}, or "" for none.
+function secretPicker(path, value, common, invalid) {
   return [
-    el("select", Object.assign({
-      class: "select mono" + invalid, style: "max-width: 420px", value: selected,
-      onchange: (e) => {
-        const v = e.target.value;
-        if (v === LITERAL_KEY) return;
-        editDraft(path, v ? "${" + v + "}" : "");
-      },
-    }, common), options),
+    secretSelect(secretRefName(value), "No key", (name) => editDraft(path, name ? "${" + name + "}" : ""),
+      Object.assign({ class: "select mono" + invalid, style: "max-width: 420px" }, common)),
     el("button", { type: "button", class: "link", style: "align-self: flex-start", text: "Add a secret", onclick: () => { state.secrets.addOpen = true; go("secrets"); } }),
   ];
 }
@@ -1607,22 +1637,1421 @@ function renderSecrets() {
   return nodes;
 }
 
-/* ---------- sections added in the next step ---------- */
+/* ---------- MCP servers ---------- */
 
-function renderPlaceholder(title) {
-  return () => [
-    pageHead(title, ""),
-    el("section", { class: "card" }, el("div", { class: "card-body" }, el("p", { class: "muted", text: "Coming in the next step." }))),
+const SERVER_ID_RE = /^[a-z0-9_-]{1,20}$/;
+const BEARER_REF_RE = /^Bearer \$\{([A-Z][A-Z0-9_]*)\}$/;
+const LOGIN_EXPIRED = "Login expired. A login is valid for 10 minutes after you press Connect. Start again.";
+const LOADED_STATES = ["always", "all", "promoted"];
+const FORM_FIELDS = ["type", "command", "args", "env", "url", "headers", "oauth"];
+
+function draftServers() {
+  const list = state.draft && state.draft.mcpServers;
+  return isObject(list) ? list : {};
+}
+
+function savedServer(id) {
+  const list = state.saved && state.saved.mcpServers;
+  return isObject(list) && isObject(list[id]) ? list[id] : undefined;
+}
+
+function runtimeServer(id) {
+  return servers().find((s) => s.name === id) || null;
+}
+
+function listOf(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+function serverError(id) {
+  return state.errors.find((e) => ownsPath("mcpServers." + id, e.path)) || null;
+}
+
+// Badge for a server in the draft: config errors first, then a login in progress, then the runtime state.
+function serverView(id) {
+  const status = runtimeServer(id);
+  const flow = state.mcp.flows[id];
+  if (serverError(id)) return ["err", "Invalid config"];
+  if (!status) return ["plain", "Pending apply"];
+  if (flow && flow.phase === "waiting") return ["warn", "Waiting for login"];
+  if (flow && (flow.phase === "starting" || flow.phase === "finishing")) return ["info busy", "Signing in"];
+  if (flow && flow.phase === "failed") return ["err", "Login failed"];
+  return SERVER_STATES[status.state] || ["plain", String(status.state)];
+}
+
+function serverTarget(config) {
+  if (!isObject(config)) return "";
+  if (config.type === "http") {
+    const headers = isObject(config.headers) ? config.headers : {};
+    const auth = authHeaderKey(headers) ? " · Authorization header" : "";
+    return String(config.url || "") + auth;
+  }
+  return [config.command || ""].concat(listOf(config.args)).join(" ");
+}
+
+// Tools a server offers: from the runtime, or else from the last Test connection.
+function serverTools(id) {
+  const status = runtimeServer(id);
+  const tools = status ? listOf(status.tools) : [];
+  if (tools.length) return tools;
+  const test = state.mcp.tests[id];
+  return test && Array.isArray(test.tools) ? test.tools : tools;
+}
+
+function runtimeTool(exposedName) {
+  return ((state.data && state.data.tools) || []).find((t) => t.name === exposedName) || null;
+}
+
+// Loading state of a server tool as the draft config would set it.
+function draftToolState(id, name, exposedName) {
+  const config = draftServers()[id];
+  const runtime = runtimeTool(exposedName);
+  if (!isObject(config)) return runtime ? runtime.state : "deferred";
+  if (listOf(config.disabled).includes(name)) return "disabled";
+  if (!Array.isArray(config.always)) return "all";
+  if (config.always.includes(name)) return "always";
+  return runtime && runtime.state === "promoted" ? "promoted" : "deferred";
+}
+
+const TOOL_STATES = {
+  always: ["info", "Always"],
+  all: ["info", "Always"],
+  promoted: ["ok", "Promoted"],
+  deferred: ["plain", "Deferred"],
+  disabled: ["plain", "Disabled"],
+};
+
+function toolBadge(toolState) {
+  const [cls, label] = TOOL_STATES[toolState] || ["plain", String(toolState)];
+  return badge(cls, label);
+}
+
+function setToolEnabled(id, name, enabled) {
+  const server = clone(draftServers()[id]);
+  const disabled = listOf(server.disabled).filter((n) => n !== name);
+  if (!enabled) {
+    disabled.push(name);
+    // A tool cannot be both always loaded and disabled
+    if (Array.isArray(server.always)) server.always = server.always.filter((n) => n !== name);
+  }
+  server.disabled = disabled;
+  tidyServer(server, savedServer(id));
+  editDraft("mcpServers." + id, server);
+}
+
+function setToolAlways(id, name, on) {
+  const server = clone(draftServers()[id]);
+  let always = server.always;
+  if (!Array.isArray(always)) {
+    // Without an always list every enabled tool loads up front, so that is already the case
+    if (on) return;
+    // List the other enabled tools first, so turning one tool off leaves the rest loaded up front
+    const disabled = listOf(server.disabled);
+    always = serverTools(id).map((t) => t.name).filter((n) => !disabled.includes(n));
+  }
+  always = always.filter((n) => n !== name);
+  if (on) always.push(name);
+  server.always = always;
+  editDraft("mcpServers." + id, server);
+}
+
+function toolSwitch(id, label, checked, disabled, onchange, props) {
+  const { srOnly, title } = props || {};
+  return el("label", { class: "switch" + (disabled ? " dim" : ""), title: title || null },
+    el("input", { type: "checkbox", id, checked, disabled, onchange: (e) => onchange(e.target.checked) }),
+    el("span", { class: "track" }),
+    srOnly ? el("span", { class: "sr", text: label }) : label);
+}
+
+// The Enabled and Always load switches of one server tool.
+function toolSwitches(prefix, id, tool, toolState, srOnly) {
+  const off = toolState === "disabled";
+  const always = toolState === "always" || toolState === "all";
+  return [
+    toolSwitch(prefix + "-en-" + tool.exposed_name, srOnly ? "Enable " + tool.name : "Enabled", !off, false,
+      (on) => setToolEnabled(id, tool.name, on), { srOnly }),
+    toolSwitch(prefix + "-al-" + tool.exposed_name, srOnly ? "Always load " + tool.name : "Always load", always && !off, off,
+      (on) => setToolAlways(id, tool.name, on), { srOnly, title: off ? "Enable the tool to use Always load" : "" }),
   ];
+}
+
+function usesWindow() {
+  const value = getAt(state.saved, "tool_loading.promote_window");
+  if (typeof value === "number") return value;
+  const node = schemaAt("tool_loading.promote_window");
+  return node && typeof node.default === "number" ? node.default : 10;
+}
+
+/* ---------- MCP: OAuth login ---------- */
+
+function safeLoginUrl(url) {
+  try {
+    const parsed = new URL(String(url));
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function openLoginPage(url) {
+  const safe = safeLoginUrl(url);
+  if (safe) window.open(safe, "_blank", "noopener");
+}
+
+function secondsLeft(flow) {
+  const end = new Date(flow.expiresAt).getTime();
+  if (isNaN(end)) return 0;
+  return Math.max(0, Math.ceil((end - Date.now()) / 1000));
+}
+
+function waitingFlow(login) {
+  return { phase: "waiting", authUrl: String(login.authorization_url || ""), expiresAt: login.expires_at, url: "", inlineErr: "" };
+}
+
+// A login still pending in the backend (for example after a page reload) shows as waiting.
+function syncFlows() {
+  for (const server of servers()) {
+    if (isObject(server.login) && !state.mcp.flows[server.name]) state.mcp.flows[server.name] = waitingFlow(server.login);
+  }
+}
+
+function clearFinishedFlows() {
+  const flows = state.mcp.flows;
+  for (const id of Object.keys(flows)) if (flows[id].phase === "done") delete flows[id];
+}
+
+async function startLogin(id) {
+  const flows = state.mcp.flows;
+  flows[id] = { phase: "starting" };
+  render();
+  try {
+    const result = await api("POST", "/api/settings/mcp/" + encodeURIComponent(id) + "/oauth/start");
+    if (!result.ok) {
+      flows[id] = { phase: "failed", err: apiError(result) };
+    } else if (!safeLoginUrl(result.body.authorization_url)) {
+      flows[id] = { phase: "failed", err: "The server gave a login page address that is not http or https, so it was not opened." };
+    } else {
+      flows[id] = waitingFlow(result.body);
+      openLoginPage(flows[id].authUrl);
+      focusAfterRender = "flow-" + (state.mcp.view === "detail" ? "detail" : "card") + "-" + id;
+    }
+  } catch (exc) {
+    flows[id] = { phase: "failed", err: "Could not start the login: " + exc.message };
+  }
+  render();
+}
+
+async function finishLogin(id) {
+  const flows = state.mcp.flows;
+  const flow = flows[id];
+  if (!flow || flow.phase !== "waiting") return;
+  if (secondsLeft(flow) <= 0) {
+    flows[id] = { phase: "failed", err: LOGIN_EXPIRED };
+    render();
+    return;
+  }
+  const pasted = flow.url.trim();
+  if (!pasted) { flow.inlineErr = "Paste the URL from your browser's address bar first."; render(); return; }
+  try {
+    new URL(pasted);
+  } catch (e) {
+    flow.inlineErr = "That is not a full URL. Copy the whole address, starting with http.";
+    render();
+    return;
+  }
+  flow.phase = "finishing";
+  flow.inlineErr = "";
+  render();
+  let message = "";
+  try {
+    const result = await api("POST", "/api/settings/mcp/" + encodeURIComponent(id) + "/oauth/finish", { url: pasted });
+    if (result.ok) {
+      flows[id] = { phase: "done", tokenExpires: result.body.token_expires_at };
+      flash(id + " connected.");
+      await load(false);
+      setTimeout(() => load(false), 2000);
+      return;
+    }
+    message = apiError(result);
+  } catch (exc) {
+    message = "Could not finish the login: " + exc.message;
+  }
+  await load(false);
+  // A login the backend still holds can be retried with another URL; otherwise it has to start again
+  const status = runtimeServer(id);
+  if (status && isObject(status.login)) {
+    flows[id] = Object.assign(waitingFlow(status.login), { url: flow.url, inlineErr: message });
+  } else {
+    flows[id] = { phase: "failed", err: message };
+  }
+  render();
+}
+
+async function cancelLogin(id) {
+  delete state.mcp.flows[id];
+  render();
+  try {
+    await api("DELETE", "/api/settings/mcp/" + encodeURIComponent(id) + "/oauth/pending");
+  } catch (exc) {
+    flash("Could not cancel the login: " + exc.message);
+  }
+  await load(false);
+}
+
+function countdownText(left) {
+  return "Expires in " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+}
+
+function tickFlows() {
+  let expired = false;
+  for (const [id, flow] of Object.entries(state.mcp.flows)) {
+    if (flow.phase !== "waiting") continue;
+    const left = secondsLeft(flow);
+    if (left <= 0) {
+      state.mcp.flows[id] = { phase: "failed", err: LOGIN_EXPIRED };
+      expired = true;
+      continue;
+    }
+    for (const where of ["card", "detail"]) {
+      const node = document.getElementById("cd-" + where + "-" + id);
+      if (!node) continue;
+      node.textContent = countdownText(left);
+      node.className = "countdown" + (left < 120 ? " low" : "");
+    }
+  }
+  if (expired) render();
+}
+
+const FLOW_TITLES = {
+  starting: "Starting login",
+  waiting: "Finish signing in",
+  finishing: "Finishing login",
+  failed: "Login failed",
+  done: "Login complete",
+};
+
+function renderFlow(id, where) {
+  const flow = state.mcp.flows[id];
+  if (!flow) return null;
+  const left = flow.phase === "waiting" ? secondsLeft(flow) : 0;
+  const head = el("div", { class: "flow-head" },
+    el("strong", { text: FLOW_TITLES[flow.phase] }),
+    flow.phase === "waiting"
+      ? el("span", { id: "cd-" + where + "-" + id, class: "countdown" + (left < 120 ? " low" : ""), role: "timer", text: countdownText(left) })
+      : null);
+  const body = [];
+  if (flow.phase === "starting") {
+    body.push(el("p", { class: "flow-help", text: "Asking the server for its sign-in page." }));
+  } else if (flow.phase === "waiting" || flow.phase === "finishing") {
+    const inputId = "flow-" + where + "-" + id;
+    const finishing = flow.phase === "finishing";
+    const loginUrl = safeLoginUrl(flow.authUrl);
+    body.push(
+      el("p", { class: "flow-help", text: "After you sign in, your browser lands on a page that fails to load. Copy that page's URL from the address bar and paste it here." }),
+      el("label", { class: "sr", for: inputId, text: "Redirect URL from the address bar" }),
+      el("input", {
+        id: inputId, class: "input mono" + (flow.inlineErr ? " invalid" : ""), type: "text", spellcheck: "false", autocomplete: "off",
+        placeholder: "http://localhost:8765/oauth/callback?code=...&state=...", value: flow.url, disabled: finishing,
+        "aria-invalid": flow.inlineErr ? "true" : null,
+        oninput: (e) => {
+          flow.url = e.target.value;
+          if (flow.inlineErr) { flow.inlineErr = ""; render(); }
+        },
+        onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); finishLogin(id); } },
+      }),
+      flow.inlineErr ? errMsg(flow.inlineErr) : null,
+      el("div", { class: "actions" },
+        button(finishing ? "Finishing..." : "Finish login", () => finishLogin(id), { id: "finish-" + where + "-" + id, class: "btn sm primary", disabled: finishing }),
+        el("button", { type: "button", class: "link", text: "Cancel", onclick: () => cancelLogin(id) }),
+        loginUrl ? el("a", { class: "link", href: loginUrl, target: "_blank", rel: "noopener noreferrer", style: "margin-left: auto", text: "Open login page again" }) : null));
+  } else if (flow.phase === "failed") {
+    body.push(
+      el("p", { class: "errbox", text: flow.err }),
+      el("div", { class: "actions" },
+        button("Start again", () => startLogin(id), { id: "restart-" + where + "-" + id, class: "btn sm primary" }),
+        el("button", { type: "button", class: "link", text: "Cancel", onclick: () => cancelLogin(id) })));
+  } else if (flow.phase === "done") {
+    const expires = fmtDate(flow.tokenExpires);
+    body.push(el("p", { class: "okbox", text: expires ? "Connected. Token expires " + expires + "." : "Connected." }));
+  }
+  return el("div", { class: "flow " + (where === "card" ? "in-card" : "in-body"), role: "group", "aria-label": "OAuth login" }, head, body);
+}
+
+/* ---------- MCP: actions ---------- */
+
+async function serverRequest(method, id, suffix, doneMessage) {
+  try {
+    const result = await api(method, "/api/settings/mcp/" + encodeURIComponent(id) + suffix);
+    flash(result.ok ? doneMessage : apiError(result));
+  } catch (exc) {
+    flash("Request failed: " + exc.message);
+  }
+  await load(false);
+  setTimeout(() => load(false), 1500);
+}
+
+function reconnectServer(id) {
+  return serverRequest("POST", id, "/reconnect", "Reconnecting " + id + ".");
+}
+
+function disconnectServer(id) {
+  delete state.mcp.flows[id];
+  return serverRequest("DELETE", id, "/oauth", id + " signed out.");
+}
+
+async function testServer(key, id, server) {
+  const tests = state.mcp.tests;
+  tests[key] = { busy: true };
+  render();
+  let test;
+  try {
+    const result = await api("POST", "/api/settings/mcp/test", { id, server });
+    const body = result.body || {};
+    if (result.status === 400 && Array.isArray(body.errors)) {
+      test = { cls: "errbox", msg: "Fix the problems shown below first." };
+      if (key === "add") state.mcp.addErrors = body.errors;
+      else state.errors = state.errors.filter((e) => !ownsPath("mcpServers." + id, e.path)).concat(body.errors);
+    } else if (!result.ok) {
+      test = { cls: "errbox", msg: "Test failed: " + apiError(result) };
+    } else if (body.state === "ok") {
+      const tools = listOf(body.tools);
+      test = { cls: "okbox", msg: "Test passed: connected" + (typeof body.connect_ms === "number" ? " in " + body.connect_ms + " ms" : "") + ", " + plural(tools.length, "tool") + " listed.", tools };
+    } else if (body.state === "needs_login") {
+      test = { cls: "warnbox", msg: "The server is reachable but needs sign-in. Connect appears after you save and apply." };
+    } else {
+      test = { cls: "errbox", msg: "Test failed: " + (body.error || "unknown error") };
+    }
+  } catch (exc) {
+    test = { cls: "errbox", msg: "Test failed: " + exc.message };
+  }
+  tests[key] = test;
+  render();
+}
+
+function backToList() {
+  state.mcp.view = "list";
+  state.mcp.confirmRemove = "";
+  state.selectedServer = "";
+  clearFinishedFlows();
+  render();
+}
+
+function removeServer(id) {
+  state.mcp.confirmRemove = "";
+  state.mcp.view = "list";
+  state.selectedServer = "";
+  delete state.mcp.tests[id];
+  flash(id + " removal staged. Save and apply to disconnect it.");
+  editDraft("mcpServers." + id, undefined);
+}
+
+function openAdd() {
+  const m = state.mcp;
+  m.view = "add";
+  m.add = { id: "", touched: false, server: { type: "http", url: "" } };
+  m.addErrors = [];
+  delete m.tests.add;
+  for (const key of Object.keys(m.rows)) if (key.startsWith("add.")) delete m.rows[key];
+  focusAfterRender = "sf-name";
+  render();
+}
+
+function addFormErrors() {
+  const { id, server } = state.mcp.add;
+  const base = "mcpServers." + id;
+  const errors = [];
+  if (!id) errors.push({ path: "mcpServers", message: "Enter a name." });
+  else if (!SERVER_ID_RE.test(id) || id.includes("__")) errors.push({ path: "mcpServers", message: "Use 1 to 20 lowercase letters, digits, dashes, or underscores, with no double underscore." });
+  else if (id in draftServers()) errors.push({ path: "mcpServers", message: "A server named " + id + " already exists." });
+  if (server.type === "stdio" && !String(server.command || "").trim()) errors.push({ path: base + ".command", message: "Enter a command." });
+  if (server.type === "http" && !/^https?:\/\/\S+$/.test(String(server.url || ""))) {
+    errors.push({ path: base + ".url", message: server.url ? "Must start with http:// or https://" : "Enter a URL." });
+  }
+  return errors;
+}
+
+function commitAdd() {
+  const m = state.mcp;
+  const errors = addFormErrors();
+  if (errors.length) {
+    m.add.touched = true;
+    m.addErrors = errors;
+    render();
+    return;
+  }
+  const id = m.add.id;
+  const server = clone(m.add.server);
+  tidyServer(server, undefined);
+  if (m.tests.add) m.tests[id] = m.tests.add;
+  delete m.tests.add;
+  m.view = "detail";
+  state.selectedServer = id;
+  flash(id + " staged. Save and apply to connect.");
+  editDraft("mcpServers." + id, server);
+}
+
+/* ---------- MCP: server form ---------- */
+
+// Drop empty optional fields, except those the saved entry also has, so they do not count as changes.
+function tidyServer(server, saved) {
+  for (const key of ["args", "env", "headers", "disabled", "oauth"]) {
+    const value = server[key];
+    const empty = Array.isArray(value) ? value.length === 0 : isObject(value) ? Object.keys(value).length === 0 : value === undefined;
+    if (empty && !(saved && key in saved)) delete server[key];
+  }
+}
+
+// The form edits either the add form's server or one draft entry.
+function formTarget(key) {
+  const m = state.mcp;
+  if (key === "add") {
+    return {
+      key, id: m.add.id, add: true, saved: undefined,
+      get: () => m.add.server,
+      errors: () => m.addErrors,
+      set: (server) => {
+        m.add.server = server;
+        delete m.tests.add;
+        m.addErrors = m.add.touched ? addFormErrors() : [];
+        render();
+      },
+    };
+  }
+  const id = key;
+  const base = "mcpServers." + id;
+  return {
+    key, id, add: false, saved: savedServer(id),
+    get: () => draftServers()[id],
+    errors: () => state.errors,
+    set: (server, field) => {
+      setAt(state.draft, base, server);
+      state.errors = state.errors.filter((e) => e.path !== base && !ownsPath(base + "." + field, e.path));
+      state.validOk = false;
+      render();
+    },
+  };
+}
+
+function updateServer(target, field, change) {
+  const server = clone(target.get());
+  change(server);
+  tidyServer(server, target.saved);
+  target.set(server, field);
+}
+
+function formErrors(target, field) {
+  const base = "mcpServers." + target.id + "." + field;
+  return target.errors().filter((e) => ownsPath(base, e.path))
+    .map((e) => (e.path === base ? "" : e.path.slice(base.length + 1) + ": ") + e.message).join("; ");
+}
+
+function formChanged(target, field) {
+  return target.saved !== undefined && !same(target.get()[field], target.saved[field]);
+}
+
+function authHeaderKey(headers) {
+  return Object.keys(headers || {}).find((k) => k.toLowerCase() === "authorization") || "";
+}
+
+function isAuthKey(field, name) {
+  return field === "headers" && name.toLowerCase() === "authorization";
+}
+
+function rowsToDict(rows, field) {
+  const out = {};
+  for (const row of rows) if (row.k !== "" && !isAuthKey(field, row.k)) out[row.k] = row.v;
+  return out;
+}
+
+// Rows for env or headers. They are rebuilt from the config when it changed elsewhere (for example Discard).
+function kvRows(target, field) {
+  const rowsKey = target.key + "." + field;
+  const value = target.get()[field];
+  const dict = {};
+  if (isObject(value)) for (const [k, v] of Object.entries(value)) if (!isAuthKey(field, k)) dict[k] = String(v);
+  let rows = state.mcp.rows[rowsKey];
+  if (!rows || !same(rowsToDict(rows, field), dict)) {
+    rows = Object.entries(dict).map(([k, v]) => ({ k, mode: SECRET_REF_RE.test(v) ? "secret" : "text", v }));
+    state.mcp.rows[rowsKey] = rows;
+  }
+  return rows;
+}
+
+function writeKv(target, field, rows) {
+  updateServer(target, field, (server) => {
+    const current = isObject(server[field]) ? server[field] : {};
+    const authKey = field === "headers" ? authHeaderKey(current) : "";
+    const next = authKey ? { [authKey]: current[authKey] } : {};
+    server[field] = Object.assign(next, rowsToDict(rows, field));
+  });
+}
+
+function kvEditor(target, field) {
+  const rows = kvRows(target, field);
+  const prefix = "sf-" + target.key + "-" + field;
+  const write = () => writeKv(target, field, rows);
+  const lines = rows.map((row, i) => {
+    const n = i + 1;
+    const rowId = prefix + "-" + i;
+    const value = row.mode === "secret"
+      ? secretSelect(secretRefName(row.v), "Choose a secret", (name) => { row.v = name ? "${" + name + "}" : ""; write(); },
+        { id: rowId + "-v", "aria-label": "Secret " + n })
+      : el("input", { id: rowId + "-v", class: "input mono", type: "text", spellcheck: "false", autocomplete: "off", "aria-label": "Value " + n, value: row.v,
+        oninput: (e) => { row.v = e.target.value; write(); } });
+    return [
+      el("div", { class: "kvrow" },
+        el("input", { id: rowId + "-k", class: "input mono", type: "text", spellcheck: "false", autocomplete: "off", "aria-label": "Name " + n, value: row.k,
+          oninput: (e) => { row.k = e.target.value; write(); } }),
+        el("select", { id: rowId + "-mode", class: "select", "aria-label": "Value type " + n, value: row.mode,
+          onchange: (e) => { row.mode = e.target.value; row.v = ""; write(); } },
+        el("option", { value: "text", text: "Text" }), el("option", { value: "secret", text: "Secret" })),
+        value,
+        el("button", { type: "button", class: "icon-btn", "aria-label": "Remove row " + n, text: "×",
+          onclick: () => { rows.splice(i, 1); focusAfterRender = prefix + "-add"; write(); } })),
+      isAuthKey(field, row.k) ? errMsg("Set the Authorization header under Authentication below.") : null,
+    ];
+  });
+  return [
+    rows.length ? el("div", { class: "kvhead", "aria-hidden": "true" }, el("span", { text: "Name" }), el("span", { text: "Value type" }), el("span", { text: "Value" }), el("span")) : null,
+    lines,
+    el("div", null, button(field === "env" ? "Add variable" : "Add header", () => {
+      rows.push({ k: "", mode: "text", v: "" });
+      focusAfterRender = prefix + "-" + (rows.length - 1) + "-k";
+      render();
+    }, { id: prefix + "-add", class: "btn sm" })),
+  ];
+}
+
+function argsEditor(target) {
+  const args = listOf(target.get().args).map(String);
+  const prefix = "sf-" + target.key + "-arg";
+  const write = (next) => updateServer(target, "args", (server) => { server.args = next; });
+  return [
+    args.map((arg, i) => el("div", { class: "kvrow args" },
+      el("input", { id: prefix + "-" + i, class: "input mono", type: "text", spellcheck: "false", autocomplete: "off", "aria-label": "Argument " + (i + 1), value: arg,
+        oninput: (e) => { const next = args.slice(); next[i] = e.target.value; write(next); } }),
+      el("button", { type: "button", class: "icon-btn", "aria-label": "Remove argument " + (i + 1), text: "×",
+        onclick: () => { focusAfterRender = prefix + "-add"; write(args.filter((_, j) => j !== i)); } }))),
+    el("div", null, button("Add argument", () => { focusAfterRender = prefix + "-" + args.length; write(args.concat([""])); }, { id: prefix + "-add", class: "btn sm" })),
+  ];
+}
+
+function segmented(id, label, options, current, onpick) {
+  return el("div", { class: "seg", role: "group", "aria-label": label },
+    options.map(([value, text]) => el("button", {
+      type: "button", id: id + "-" + value, class: current === value ? "on" : "", "aria-pressed": current === value ? "true" : "false",
+      text, onclick: () => { if (current !== value) onpick(value); },
+    })));
+}
+
+function setServerType(target, type) {
+  updateServer(target, "type", (server) => {
+    for (const key of FORM_FIELDS) delete server[key];
+    server.type = type;
+    if (type === "stdio") server.command = "";
+    else server.url = "";
+  });
+}
+
+function authSection(target) {
+  const server = target.get();
+  const headers = isObject(server.headers) ? server.headers : {};
+  const key = authHeaderKey(headers);
+  const prefix = "sf-" + target.key + "-auth";
+  const setHeader = (value) => updateServer(target, "headers", (s) => {
+    const next = Object.assign({}, isObject(s.headers) ? s.headers : {});
+    const name = authHeaderKey(next) || "Authorization";
+    if (value === undefined) delete next[name];
+    else next[name] = value;
+    s.headers = next;
+  });
+  const bearer = key ? BEARER_REF_RE.exec(String(headers[key])) : null;
+  const current = bearer ? bearer[1] : key && headers[key] ? LITERAL_KEY : "";
+  const oauth = isObject(server.oauth) ? server.oauth : {};
+  const setOauth = (field, value) => updateServer(target, "oauth", (s) => {
+    const next = Object.assign({}, isObject(s.oauth) ? s.oauth : {});
+    if (value) next[field] = value;
+    else delete next[field];
+    s.oauth = next;
+  });
+  const oauthError = formErrors(target, "oauth");
+  const stored = state.mcp.oauthOpen[target.key];
+  const oauthOpen = stored !== undefined ? stored : Boolean(oauth.clientId || oauth.clientSecret || oauthError);
+  const control = [
+    segmented(prefix, "Authentication", [["none", "None"], ["header", "Header / API key"]], key ? "header" : "none",
+      (mode) => setHeader(mode === "header" ? "" : undefined)),
+  ];
+  if (key) {
+    control.push(el("div", { style: "display: flex; flex-direction: column; gap: 4px; max-width: 420px; margin-top: 4px" },
+      el("label", { class: "def", for: prefix + "-secret", text: "Secret, sent as " + key + ": Bearer <secret>" }),
+      secretSelect(current, "Choose a secret", (name) => setHeader(name ? "Bearer ${" + name + "}" : ""), { id: prefix + "-secret" })));
+  } else {
+    control.push(
+      el("p", { class: "desc", text: "If the server requires sign-in, a Connect button appears after you apply." }),
+      el("details", {
+        class: "disclosure", open: oauthOpen,
+        ontoggle: (e) => { state.mcp.oauthOpen[target.key] = e.target.open; },
+      },
+      el("summary", { text: "OAuth client (optional)" }),
+      el("p", { class: "desc", text: "Only for providers that do not support automatic client registration." }),
+      el("div", { style: "display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; max-width: 560px" },
+        el("div", { style: "display: flex; flex-direction: column; gap: 4px" },
+          el("label", { class: "def", for: prefix + "-cid", text: "Client ID" }),
+          el("input", { id: prefix + "-cid", class: "input mono", type: "text", spellcheck: "false", autocomplete: "off", value: String(oauth.clientId || ""),
+            oninput: (e) => setOauth("clientId", e.target.value) })),
+        el("div", { style: "display: flex; flex-direction: column; gap: 4px" },
+          el("label", { class: "def", for: prefix + "-csec", text: "Client secret" }),
+          secretSelect(secretRefName(oauth.clientSecret), "None", (name) => setOauth("clientSecret", name ? "${" + name + "}" : ""), { id: prefix + "-csec" }))),
+      oauthError ? errMsg(oauthError) : null));
+  }
+  return fieldRow({
+    id: prefix + "-" + (key ? "header" : "none"), label: "Authentication",
+    desc: "How the backend proves who it is to this server.",
+    changed: formChanged(target, "headers") || formChanged(target, "oauth"),
+    control,
+  });
+}
+
+function serverForm(target) {
+  const server = target.get();
+  const prefix = "sf-" + target.key;
+  const base = "mcpServers." + target.id;
+  const rows = [];
+  if (target.add) {
+    const nameErr = target.errors().filter((e) => e.path === "mcpServers").map((e) => e.message).join("; ");
+    rows.push(fieldRow({
+      id: "sf-name", label: "Name", desc: "Lowercase id. The model sees its tools as name__tool.", error: nameErr,
+      control: el("input", {
+        id: "sf-name", class: "input mono" + (nameErr ? " invalid" : ""), type: "text", spellcheck: "false", autocomplete: "off",
+        placeholder: "e.g. home-assistant", style: "max-width: 360px", value: state.mcp.add.id,
+        oninput: (e) => {
+          const m = state.mcp;
+          m.add.id = e.target.value;
+          delete m.tests.add;
+          m.addErrors = m.add.touched ? addFormErrors() : [];
+          render();
+        },
+      }),
+    }));
+  }
+  rows.push(fieldRow({
+    id: prefix + "-type-" + server.type, label: "Type", desc: "stdio runs a command inside the container. http connects to a URL.",
+    changed: formChanged(target, "type"), error: formErrors(target, "type"),
+    control: segmented(prefix + "-type", "Type", [["stdio", "stdio"], ["http", "http"]], server.type, (type) => setServerType(target, type)),
+  }));
+  if (server.type === "stdio") {
+    const error = formErrors(target, "command");
+    rows.push(fieldRow({
+      id: prefix + "-command", label: "Command", desc: "Executable on the container's PATH, or a full path.",
+      changed: formChanged(target, "command"), error,
+      control: el("input", {
+        id: prefix + "-command", class: "input mono" + (error ? " invalid" : ""), type: "text", spellcheck: "false", autocomplete: "off",
+        placeholder: "uvx", style: "max-width: 360px", value: String(server.command || ""),
+        oninput: (e) => updateServer(target, "command", (s) => { s.command = e.target.value; }),
+      }),
+    }));
+    rows.push(fieldRow({
+      id: prefix + "-arg-add", label: "Arguments", desc: "One argument per row, passed as is (no shell).",
+      changed: formChanged(target, "args"), error: formErrors(target, "args"), control: argsEditor(target),
+    }));
+    rows.push(fieldRow({
+      id: prefix + "-env-add", label: "Environment", desc: "Variables for the process. A value can be text or a secret.",
+      changed: formChanged(target, "env"), error: formErrors(target, "env"), control: kvEditor(target, "env"),
+    }));
+  } else {
+    const error = formErrors(target, "url");
+    rows.push(fieldRow({
+      id: prefix + "-url", label: "URL", desc: "Streamable HTTP endpoint of the MCP server.",
+      changed: formChanged(target, "url"), error,
+      control: el("input", {
+        id: prefix + "-url", class: "input mono" + (error ? " invalid" : ""), type: "text", spellcheck: "false", autocomplete: "off",
+        placeholder: "https://example.com/mcp", value: String(server.url || ""),
+        oninput: (e) => updateServer(target, "url", (s) => { s.url = e.target.value; }),
+      }),
+    }));
+    rows.push(fieldRow({
+      id: prefix + "-headers-add", label: "Headers", desc: "Extra request headers. A value can be text or a secret.",
+      changed: formChanged(target, "headers"), error: formErrors(target, "headers"), control: kvEditor(target, "headers"),
+    }));
+    rows.push(authSection(target));
+  }
+  // Errors on the entry itself or on fields this form does not show
+  const other = target.errors().filter((e) => ownsPath(base, e.path) && !FORM_FIELDS.some((f) => ownsPath(base + "." + f, e.path)));
+  return el("section", { class: "card" },
+    cardHead("Configuration", target.add ? "New server" : "Edits are staged"),
+    other.length ? el("div", { class: "card-body" }, el("ul", { class: "errlist" }, other.map((e) => el("li", null,
+      el("span", { class: "mono", text: e.path === base ? target.id : e.path.slice(base.length + 1) }),
+      el("span", { class: "err-msg", text: e.message }))))) : null,
+    rows,
+    target.add ? el("div", { class: "form-foot" },
+      testNote("add", "margin-right: auto"),
+      button("Cancel", backToList),
+      button(testLabel("add"), () => testServer("add", state.mcp.add.id, state.mcp.add.server), { id: "add-test", disabled: Boolean((state.mcp.tests.add || {}).busy) }),
+      button("Add server", commitAdd, { id: "add-commit", class: "btn primary" })) : null);
+}
+
+function testLabel(key) {
+  return (state.mcp.tests[key] || {}).busy ? "Testing..." : "Test connection";
+}
+
+function testNote(key, style) {
+  const test = state.mcp.tests[key];
+  if (!test || test.busy) return null;
+  return el("p", { class: test.cls, style: style || null, role: "status", text: test.msg });
+}
+
+/* ---------- MCP: views ---------- */
+
+function renderMcp() {
+  if (!isObject(state.draft)) {
+    return [pageHead("MCP servers", ""), el("section", { class: "card" }, el("div", { class: "card-body" },
+      el("p", { class: "muted", text: "config.yaml cannot be loaded, so servers cannot be edited here." }),
+      el("div", { class: "actions" }, button("Fix in General settings", () => go("general"), { class: "btn sm primary" }))))];
+  }
+  const m = state.mcp;
+  if (m.view === "add" && m.add) return renderAddServer();
+  if (m.view === "detail" && state.selectedServer in draftServers()) return renderServerDetail(state.selectedServer);
+  return renderServerList();
+}
+
+function toolsLine(id) {
+  const status = runtimeServer(id);
+  if (!status) return "Not connected yet";
+  if (status.state === "stopped") return "Backend stopped";
+  if (status.state === "connecting") return "Connecting";
+  const n = listOf(status.tools).length;
+  if (status.state !== "connected") return n ? plural(n, "tool") + " unavailable" : "No tools available";
+  const loaded = ((state.data && state.data.tools) || []).filter((t) => t.server === id && LOADED_STATES.includes(t.state)).length;
+  return plural(n, "tool") + " · " + loaded + " loaded up front";
+}
+
+function canUseRuntime(status) {
+  return Boolean(status) && !state.data.runtime_error && status.state !== "stopped";
+}
+
+function serverCard(id) {
+  const config = draftServers()[id];
+  const status = runtimeServer(id);
+  const flow = state.mcp.flows[id];
+  const [cls, label] = serverView(id);
+  const error = serverError(id);
+  let message = null;
+  if (error) message = el("pre", { class: "srv-msg errbox", text: (error.path === "mcpServers." + id ? "" : error.path.slice(("mcpServers." + id).length + 1) + ": ") + error.message });
+  else if (status && status.state === "error") message = el("pre", { class: "srv-msg errbox", text: String(status.error || "Connection failed.") });
+  else if (status && status.state === "needs_login" && !flow) message = el("p", { class: "srv-msg warnbox", text: firstLine(status.error) || "Sign in to use this server." });
+  const needsLogin = status && status.state === "needs_login" && !flow && canUseRuntime(status);
+  return el("section", { class: "card srv" },
+    el("div", { class: "srv-top" },
+      el("div", { class: "srv-name" }, el("span", { class: "mono", text: id }), el("span", { class: "tag", text: String(config.type || "?") })),
+      badge(cls, label)),
+    el("div", { class: "srv-target", title: serverTarget(config), text: serverTarget(config) }),
+    message,
+    renderFlow(id, "card"),
+    el("div", { class: "srv-foot" },
+      el("span", { class: "muted", text: toolsLine(id) }),
+      el("div", { class: "actions" },
+        needsLogin ? button("Connect", () => startLogin(id), { id: "connect-card-" + id, class: "btn sm primary" }) : null,
+        canUseRuntime(status) && (status.state === "error" || status.state === "connected")
+          ? button("Reconnect", () => reconnectServer(id), { id: "reconnect-card-" + id, class: "btn sm" }) : null,
+        button("Details", () => { state.selectedServer = id; state.mcp.view = "detail"; focusAfterRender = "srv-back"; render(); }, { id: "details-" + id, class: "btn sm" }))));
+}
+
+function renderServerList() {
+  const ids = Object.keys(draftServers());
+  const states = ids.map((id) => (runtimeServer(id) || {}).state);
+  const connected = states.filter((s) => s === "connected").length;
+  const attention = states.filter((s) => s === "error" || s === "needs_login").length;
+  const sub = ids.length
+    ? connected + " of " + ids.length + " connected" + (attention ? " · " + attention + " need attention" : "")
+    : "Servers give the assistant tools.";
+  const nodes = [pageHead("MCP servers", sub, button("Add server", openAdd, { id: "add-server", class: "btn primary" }))];
+  if (ids.length) nodes.push(el("div", { class: "srv-grid" }, ids.map(serverCard)));
+  else nodes.push(el("section", { class: "card" }, el("div", { class: "card-body" },
+    el("p", { class: "muted", text: "No MCP servers configured. Add one to give the assistant tools, such as Home Assistant or a notes folder." }))));
+  const removed = servers().map((s) => s.name).filter((id) => !(id in draftServers()));
+  if (removed.length) nodes.push(el("p", { class: "muted", text: "Removal staged: " + removed.join(", ") + ". They disconnect after you save and apply." }));
+  return nodes;
+}
+
+function renderAddServer() {
+  return [
+    el("div", null,
+      el("div", { class: "crumbs" }, el("button", { type: "button", id: "srv-back", text: "MCP servers", onclick: backToList }), el("span", { text: "/" }), el("span", { text: "Add server" })),
+      pageHead("Add server", "Staged with your other changes. Test the connection before saving.")),
+    serverForm(formTarget("add")),
+  ];
+}
+
+function connectionCard(id) {
+  const config = draftServers()[id];
+  const status = runtimeServer(id);
+  const flow = state.mcp.flows[id];
+  const body = [];
+  if (!status) {
+    body.push(el("p", { class: "muted", text: "This server is staged. It connects after you save and apply." }));
+  } else if (status.state === "stopped") {
+    body.push(el("p", { class: "muted", text: "The backend is stopped because of a config error, so no MCP servers are connected. Fix the config and save to start it." }));
+  } else if (status.state === "connected") {
+    const parts = [];
+    if (status.connected_since) parts.push("Since " + fmtDate(status.connected_since));
+    if (typeof status.connect_ms === "number") parts.push("handshake " + status.connect_ms + " ms");
+    parts.push(plural(listOf(status.tools).length, "tool"));
+    const conn = el("div", { class: "conn" },
+      el("div", { class: "conn-main" }, el("span", { class: "conn-title", text: "Connected" }), el("span", { class: "muted", text: parts.join(" · ") })));
+    if (status.auth === "oauth") {
+      const expires = fmtDate(status.token_expires_at);
+      conn.append(
+        el("div", { class: "conn-main" },
+          el("span", { class: "conn-title", text: "Signed in with OAuth" }),
+          el("span", { class: "muted", text: (expires ? "Token expires " + expires + ". " : "") + "It refreshes automatically while the server is reachable." })),
+        button("Disconnect", () => disconnectServer(id), { id: "disconnect-" + id, class: "btn sm" }));
+    } else if (status.auth === "header") {
+      conn.append(el("div", { class: "conn-main" },
+        el("span", { class: "conn-title", text: "Authorization header" }),
+        el("span", { class: "muted", text: "Sent with every request. Change the secret under Configuration." })));
+    }
+    body.push(conn);
+  } else if (status.state === "needs_login") {
+    if (!flow) {
+      body.push(el("div", { class: "conn" },
+        el("div", { class: "conn-main" },
+          el("span", { class: "conn-title", text: "Sign-in needed" }),
+          status.error ? el("span", { class: "muted", text: firstLine(status.error) }) : null,
+          el("span", { class: "muted", text: "Connect opens the provider's sign-in page in a new tab. You then paste the URL you land on back here. Tokens are stored by the backend, not in Secrets." })),
+        canUseRuntime(status) ? button("Connect", () => startLogin(id), { id: "connect-" + id, class: "btn primary" }) : null));
+    }
+  } else if (status.state === "connecting") {
+    body.push(el("div", { class: "conn" }, badge("info busy", "Connecting"), el("span", { class: "muted", text: "Starting the server and listing tools." })));
+  } else if (status.state === "error") {
+    body.push(
+      el("pre", { class: "errbox", text: String(status.error || "Connection failed.") }),
+      el("p", { class: "muted", text: (status.last_attempt ? "Last attempt " + fmtDate(status.last_attempt) + ". " : "") + "The backend retries with backoff, up to every 60 s." }));
+  }
+  if (status) body.push(renderFlow(id, "detail"));
+  if (status) for (const warning of listOf(status.warnings)) body.push(el("p", { class: "warnbox", text: String(warning) }));
+  const hint = config.type === "http" ? "http" + (status && status.auth !== "none" ? " · " + status.auth : "") : "stdio · runs in the container";
+  return el("section", { class: "card" }, cardHead("Connection", hint), el("div", { class: "card-body" }, body));
+}
+
+function serverToolsCard(id) {
+  const tools = serverTools(id);
+  const status = runtimeServer(id);
+  const editable = isObject(draftServers()[id]);
+  const windowSize = usesWindow();
+  const rows = tools.map((tool) => {
+    const toolState = draftToolState(id, tool.name, tool.exposed_name);
+    const uses = (runtimeTool(tool.exposed_name) || {}).uses || 0;
+    return el("div", { class: "tool-row" + (toolState === "disabled" ? " dim" : "") },
+      el("div", { style: "min-width: 0" },
+        el("div", { style: "display: flex; gap: 8px; align-items: center; flex-wrap: wrap" },
+          el("span", { class: "tool-name", title: tool.exposed_name, text: tool.name }), toolBadge(toolState)),
+        tool.description ? el("p", { class: "tool-desc", text: tool.description }) : null),
+      el("span", { class: "uses", text: plural(uses, "use") + " in last " + windowSize + " sessions" }),
+      editable ? el("div", { class: "tool-switches" }, toolSwitches("td", id, tool, toolState, false)) : el("span"));
+  });
+  const skipped = status ? listOf(status.skipped) : [];
+  const hint = tools.length ? plural(tools.length, "tool") + " · all enabled by default · Always load skips deferral" : "";
+  return el("section", { class: "card" },
+    cardHead("Tools", hint),
+    el("div", { class: "rows" }, rows.length ? rows : el("p", { class: "muted", style: "padding: 16px 18px", text: status
+      ? "No tools listed yet."
+      : "No tools listed. The server has not connected since it was added. Test the connection to list them." })),
+    skipped.length ? el("div", { class: "card-note", text: "Skipped: " + skipped.join(", ") }) : null);
+}
+
+function renderServerDetail(id) {
+  const m = state.mcp;
+  const config = draftServers()[id];
+  const status = runtimeServer(id);
+  const [cls, label] = serverView(id);
+  const nodes = [
+    el("div", null,
+      el("div", { class: "crumbs" }, el("button", { type: "button", id: "srv-back", text: "MCP servers", onclick: backToList }), el("span", { text: "/" }), el("span", { class: "mono", text: id })),
+      el("div", { class: "page-head" },
+        el("div", { style: "display: flex; align-items: center; gap: 10px; flex-wrap: wrap" },
+          el("h1", { class: "mono", style: "font-size: 19px", text: id }), el("span", { class: "tag", text: String(config.type || "?") }), badge(cls, label)),
+        el("div", { class: "actions" },
+          button(testLabel(id), () => testServer(id, id, draftServers()[id]), { id: "srv-test", class: "btn sm", disabled: Boolean((m.tests[id] || {}).busy) }),
+          canUseRuntime(status) ? button("Reconnect", () => reconnectServer(id), { id: "srv-reconnect", class: "btn sm" }) : null,
+          button("Remove", () => { m.confirmRemove = id; focusAfterRender = "srv-remove-yes"; render(); }, { id: "srv-remove", class: "btn sm danger" })))),
+  ];
+  if (m.confirmRemove === id) {
+    nodes.push(el("div", { class: "confirm", role: "alertdialog", "aria-label": "Confirm remove" },
+      el("p", { class: "confirm-text" }, el("strong", { text: "Remove " + id + "? " }),
+        "Its " + plural(serverTools(id).length, "tool") + " will stop being available. This is staged; nothing changes until you save and apply."),
+      button("Cancel", () => { m.confirmRemove = ""; focusAfterRender = "srv-remove"; render(); }, { class: "btn sm" }),
+      button("Remove server", () => removeServer(id), { id: "srv-remove-yes", class: "btn sm danger-solid" })));
+  }
+  nodes.push(testNote(id), connectionCard(id), serverForm(formTarget(id)), serverToolsCard(id));
+  return nodes;
+}
+
+/* ---------- tools ---------- */
+
+const TOOL_TABS = [["all", "All"], ["always", "Always"], ["promoted", "Promoted"], ["deferred", "Deferred"], ["disabled", "Disabled"]];
+
+function toolRows() {
+  const rows = [];
+  for (const t of (state.data && state.data.tools) || []) {
+    if (t.server === "built-in") rows.push({ name: String(t.name), server: "built-in", description: t.description, uses: t.uses || 0, state: "always", builtIn: true });
+  }
+  for (const status of servers()) {
+    for (const tool of listOf(status.tools)) {
+      rows.push({
+        name: String(tool.exposed_name), server: status.name, description: tool.description, tool,
+        uses: (runtimeTool(tool.exposed_name) || {}).uses || 0,
+        state: draftToolState(status.name, tool.name, tool.exposed_name),
+      });
+    }
+  }
+  return rows;
+}
+
+function stateMatches(filter, toolState) {
+  if (filter === "all") return true;
+  if (filter === "always") return toolState === "always" || toolState === "all";
+  return filter === toolState;
+}
+
+function renderTools() {
+  const f = state.tools;
+  const all = toolRows();
+  const count = (filter) => all.filter((r) => stateMatches(filter, r.state)).length;
+  const sources = new Set(all.map((r) => r.server)).size;
+  const summary = plural(all.length, "tool") + " from " + plural(sources, "source") + " · " + count("always") + " always · " +
+    count("promoted") + " promoted · " + count("deferred") + " deferred" + (count("disabled") ? " · " + count("disabled") + " disabled" : "");
+  const serverNames = ["built-in"].concat(servers().map((s) => s.name));
+  if (f.server !== "all" && !serverNames.includes(f.server)) f.server = "all";
+  const query = f.q.trim().toLowerCase();
+  const shown = all.filter((r) => (f.server === "all" || r.server === f.server) && stateMatches(f.state, r.state) &&
+    (!query || r.name.toLowerCase().includes(query)));
+  const maxUses = Math.max(1, ...all.map((r) => r.uses));
+  const windowSize = usesWindow();
+
+  const body = shown.map((r) => {
+    const editable = !r.builtIn && isObject(draftServers()[r.server]);
+    const cells = [
+      el("td", null, el("div", { class: "tool-name", text: r.name }), r.description ? el("div", { class: "tool-desc", text: r.description }) : null),
+      el("td", null, el("span", { class: "mono muted", text: r.server })),
+      el("td", null, toolBadge(r.state)),
+      el("td", { class: "num" }, el("span", { class: "usebar" }, el("span", { text: r.uses }),
+        el("span", { class: "bar" }, el("span", { style: "width: " + Math.round((r.uses / maxUses) * 100) + "%" })))),
+    ];
+    if (editable) {
+      const [enabled, always] = toolSwitches("tt", r.server, r.tool, r.state, true);
+      cells.push(el("td", { class: "sw" }, enabled), el("td", { class: "sw" }, always));
+    } else {
+      cells.push(el("td", { colspan: "2", class: "muted", text: r.builtIn ? "Built-in, always loaded" : "Removal staged" }));
+    }
+    return el("tr", { class: r.state === "disabled" ? "dim" : null }, cells);
+  });
+
+  let empty = null;
+  if (!all.some((r) => !r.builtIn) && !shown.length) empty = "No MCP tools yet. Add a server under MCP servers.";
+  else if (!shown.length) empty = "No tools match these filters.";
+  const loading = (key) => {
+    const value = getAt(state.saved, "tool_loading." + key);
+    if (typeof value === "number") return value;
+    const node = schemaAt("tool_loading." + key);
+    return node ? node.default : "?";
+  };
+  return [
+    pageHead("Tools", summary),
+    el("section", { class: "card" },
+      el("div", { class: "toolbar" },
+        el("label", { class: "sr", for: "tf-q", text: "Search tools" }),
+        el("input", { id: "tf-q", class: "input mono", type: "search", placeholder: "Search by name", value: f.q,
+          oninput: (e) => { f.q = e.target.value; render(); } }),
+        el("label", { class: "sr", for: "tf-s", text: "Server" }),
+        el("select", { id: "tf-s", class: "select", value: f.server, onchange: (e) => { f.server = e.target.value; render(); } },
+          el("option", { value: "all", text: "All servers" }), serverNames.map((n) => el("option", { value: n, text: n }))),
+        el("div", { class: "seg", role: "group", "aria-label": "State" }, TOOL_TABS.map(([value, label]) => el("button", {
+          type: "button", id: "tf-state-" + value, class: f.state === value ? "on" : "", "aria-pressed": f.state === value ? "true" : "false",
+          text: label, onclick: () => { f.state = value; render(); },
+        })))),
+      el("div", { class: "table-wrap" },
+        el("table", { class: "t" },
+          el("thead", null, el("tr", null,
+            el("th", { scope: "col", text: "Tool" }),
+            el("th", { scope: "col", text: "Server" }),
+            el("th", { scope: "col", text: "State" }),
+            el("th", { scope: "col", class: "num", text: "Uses, last " + windowSize + " sessions" }),
+            el("th", { scope: "col", text: "Enabled" }),
+            el("th", { scope: "col", text: "Always load" }))),
+          el("tbody", null, body)),
+        empty ? el("p", { class: "muted", style: "padding: 18px", text: empty }) : null),
+      el("div", { class: "card-note", text: "Promoted = used in at least " + loading("promote_min_sessions") + " of the last " + loading("promote_window") +
+        " sessions, capped at " + loading("promote_max_tools") + ". Deferred tools are listed to the model by name and loaded on demand. Switch changes are staged until you save and apply." })),
+  ];
+}
+
+/* ---------- debug ---------- */
+
+const TOKEN_PARTS = [
+  ["system", "System prompt"],
+  ["memory", "Memory"],
+  ["summaries", "Session summaries"],
+  ["tools", "Tools"],
+  ["conversation", "Conversation"],
+];
+const LOG_LEVELS = { DEBUG: 10, INFO: 20, WARNING: 30, ERROR: 40, CRITICAL: 50 };
+const LOG_FILTERS = [["debug", "Debug and up", 10], ["info", "Info and up", 20], ["warn", "Warnings and errors", 30], ["error", "Errors only", 40]];
+const LOG_MAX = 1000;
+const RESULT_PREVIEW = 400;
+
+let eventSource = null;
+let logRetryTimer = 0;
+let logRenderQueued = false;
+
+async function loadTurns() {
+  const d = state.debug;
+  try {
+    const result = await api("GET", "/api/debug/turns");
+    if (!result.ok) throw new Error(apiError(result));
+    if (!Array.isArray(result.body)) throw new Error("unexpected response");
+    if (same(result.body, d.turns) && !d.turnsError) return;
+    d.turns = result.body;
+    d.turnsError = "";
+  } catch (exc) {
+    d.turnsError = "Could not load turns: " + exc.message;
+  }
+  if (state.section === "debug") render();
+}
+
+function startLogStream() {
+  if (eventSource) return;
+  clearTimeout(logRetryTimer);
+  const d = state.debug;
+  d.stream = "connecting";
+  eventSource = new EventSource("/api/debug/logs/stream?after=" + d.lastSeq);
+  eventSource.onopen = () => { d.stream = "open"; renderLogStatus(); };
+  eventSource.onmessage = (event) => {
+    let record;
+    try { record = JSON.parse(event.data); } catch (e) { return; }
+    addLogRecord(record);
+  };
+  eventSource.onerror = () => {
+    // Reopen with the newest seq, so the replayed backlog starts after the lines already shown
+    stopLogStream();
+    d.stream = "error";
+    renderLogStatus();
+    logRetryTimer = setTimeout(() => { if (state.section === "debug") startLogStream(); }, 3000);
+  };
+}
+
+function stopLogStream() {
+  clearTimeout(logRetryTimer);
+  if (eventSource) eventSource.close();
+  eventSource = null;
+  state.debug.stream = "off";
+}
+
+// A restarted backend numbers its log lines from 1 again
+function restartLogStream() {
+  state.debug.lastSeq = 0;
+  if (eventSource) {
+    stopLogStream();
+    startLogStream();
+  }
+}
+
+function addLogRecord(record) {
+  const d = state.debug;
+  if (!isObject(record) || typeof record.seq !== "number" || record.seq <= d.lastSeq) return;
+  d.lastSeq = record.seq;
+  d.logs.push(record);
+  if (d.logs.length > LOG_MAX) d.logs.splice(0, d.logs.length - LOG_MAX);
+  if (d.paused || logRenderQueued) return;
+  logRenderQueued = true;
+  requestAnimationFrame(() => { logRenderQueued = false; renderLogLines(); });
+}
+
+function logClass(level) {
+  const rank = LOG_LEVELS[level] || 0;
+  if (rank >= 40) return "error";
+  if (rank >= 30) return "warn";
+  if (rank >= 20) return "info";
+  return "debug";
+}
+
+function logTime(iso) {
+  const date = new Date(iso);
+  if (!iso || isNaN(date)) return "";
+  const pad = (n, w) => String(n).padStart(w || 2, "0");
+  return pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds()) + "." + pad(date.getMilliseconds(), 3);
+}
+
+function visibleLogs() {
+  const d = state.debug;
+  const source = d.paused && d.frozen ? d.frozen : d.logs;
+  const min = (LOG_FILTERS.find((f) => f[0] === d.level) || LOG_FILTERS[0])[2];
+  const query = d.q.trim().toLowerCase();
+  const shown = source.filter((r) => (LOG_LEVELS[r.level] || 0) >= min &&
+    (!query || (String(r.logger) + " " + String(r.message)).toLowerCase().includes(query)));
+  return { shown, total: source.length };
+}
+
+function logLineNodes(shown) {
+  return shown.map((r) => el("div", { class: "log-line " + logClass(r.level) },
+    el("span", { class: "lt", text: logTime(r.time) }),
+    el("span", { class: "ll", text: String(r.level) }),
+    el("span", { class: "ls", title: String(r.logger), text: String(r.logger) }),
+    el("span", { class: "lm", text: String(r.message) })));
+}
+
+function logFootText(shown, total) {
+  return shown.length + " of " + plural(total, "line") + " shown" + (state.debug.paused ? ". Paused: new lines are kept and shown when you resume." : "");
+}
+
+const STREAM_STATES = { open: ["ok", "Streaming"], connecting: ["busy", "Connecting"], error: ["warn", "Reconnecting"], off: ["", "Stopped"] };
+
+function logStatusPill() {
+  const d = state.debug;
+  const [cls, label] = d.paused ? ["", "Paused"] : STREAM_STATES[d.stream];
+  return el("span", { id: "log-status", class: "pill " + cls }, el("span", { class: "dot" }), label);
+}
+
+function renderLogStatus() {
+  const node = document.getElementById("log-status");
+  if (node) node.replaceWith(logStatusPill());
+}
+
+function renderLogLines() {
+  const box = document.getElementById("log-lines");
+  if (!box) return;
+  const { shown, total } = visibleLogs();
+  box.replaceChildren(...logLineNodes(shown));
+  const foot = document.getElementById("log-foot");
+  if (foot) foot.textContent = logFootText(shown, total);
+  if (state.debug.autoScroll) box.scrollTop = box.scrollHeight;
+}
+
+function lastRound(turn) {
+  const rounds = listOf(turn.rounds);
+  return rounds.length ? rounds[rounds.length - 1] : null;
+}
+
+function tokenCount(round, part) {
+  const value = round && isObject(round.tokens) ? round.tokens[part] : 0;
+  return typeof value === "number" ? value : 0;
+}
+
+function roundTotal(round) {
+  return TOKEN_PARTS.reduce((sum, [part]) => sum + tokenCount(round, part), 0);
+}
+
+function fmtNumber(n) {
+  return Number(n).toLocaleString("en-US");
+}
+
+function turnBudget(turn) {
+  return typeof turn.budget === "number" && turn.budget > 0 ? turn.budget : 100000;
+}
+
+function tokenLabel(turn) {
+  const round = lastRound(turn);
+  if (!round) return "No request sent";
+  const total = roundTotal(round);
+  const budget = turnBudget(turn);
+  return fmtNumber(total) + " / " + fmtNumber(budget) + " (" + Math.round((total / budget) * 100) + "%)";
+}
+
+function fmtDuration(ms) {
+  if (typeof ms !== "number") return "running";
+  return ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(2) + " s";
+}
+
+function prettyJson(text) {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch (e) {
+    return String(text === undefined || text === null ? "" : text);
+  }
+}
+
+function messageText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map((p) => (isObject(p) && typeof p.text === "string" ? p.text : JSON.stringify(p))).join("\n");
+  return content === null || content === undefined ? "" : JSON.stringify(content);
+}
+
+function formatMessages(messages) {
+  return messages.map((msg) => {
+    if (!isObject(msg)) return String(msg);
+    const role = String(msg.role || "?");
+    const head = role === "tool" ? "tool result" + (msg.tool_call_id ? " " + msg.tool_call_id : "") : role;
+    const text = messageText(msg.content);
+    const lines = ["[" + head + "]" + (text ? " " + text : "")];
+    for (const call of listOf(msg.tool_calls)) {
+      const fn = isObject(call) && isObject(call.function) ? call.function : {};
+      lines.push("  calls " + String(fn.name || "?") + " " + String(fn.arguments || ""));
+    }
+    return lines.join("\n");
+  }).join("\n\n");
+}
+
+// The texts of the last request in a turn, one per token part.
+function partTexts(turn, round) {
+  const parts = isObject(round.parts) ? round.parts : {};
+  const history = listOf(turn.history);
+  const sent = typeof round.messages === "number" ? history.slice(0, round.messages) : history;
+  const loaded = listOf(round.tools);
+  return {
+    system: messageText(parts.system),
+    memory: messageText(parts.memory),
+    summaries: messageText(parts.summaries),
+    tools: (loaded.length ? "Loaded tools: " + loaded.join(", ") : "No tools loaded.") + (parts.tools ? "\n\n" + messageText(parts.tools) : ""),
+    conversation: (typeof round.messages === "number" ? "" : "Earlier history was compacted; this is the history after compaction.\n\n") + formatMessages(sent),
+  };
+}
+
+function tokenBar(turn, round) {
+  const budget = turnBudget(turn);
+  return el("div", { class: "tokbar", role: "img", "aria-label": fmtNumber(roundTotal(round)) + " of " + fmtNumber(budget) + " tokens" },
+    TOKEN_PARTS.map(([part], i) => el("span", { class: "s" + (i + 1), style: "width: " + Math.min(100, (tokenCount(round, part) / budget) * 100).toFixed(2) + "%" })));
+}
+
+function detailsToggle(store, key, fallback) {
+  return {
+    open: key in store ? store[key] : fallback,
+    ontoggle: (e) => {
+      const open = e.target.open;
+      const current = key in store ? store[key] : fallback;
+      if (open !== current) { store[key] = open; render(); }
+    },
+  };
+}
+
+function renderCall(turn, call, index) {
+  const d = state.debug;
+  const key = turn.id + ":" + index;
+  const result = String(call.result === undefined || call.result === null ? "" : call.result);
+  const long = result.length > RESULT_PREVIEW;
+  const expanded = Boolean(d.expanded[key]);
+  const failed = call.ok === false;
+  return el("div", { class: "call" + (failed ? " failed" : "") },
+    el("div", { class: "call-head" },
+      el("span", { class: "mono", text: String(call.name) }),
+      badge(failed ? "err" : "ok", failed ? "Error" : "OK"),
+      el("span", { class: "mono muted", text: fmtDuration(call.duration_ms) })),
+    el("div", { class: "call-grid" },
+      el("div", null, el("div", { class: "lbl", text: "Arguments" }), el("pre", { class: "code", text: prettyJson(call.arguments) })),
+      el("div", null,
+        el("div", { class: "lbl", text: "Result" }),
+        el("pre", { class: "code", text: result === "" ? "(no result)" : long && !expanded ? result.slice(0, RESULT_PREVIEW) + " ..." : result }),
+        long ? el("button", {
+          type: "button", id: "more-" + key, class: "link", style: "margin-top: 6px",
+          text: expanded ? "Show less" : "Show more (" + fmtNumber(result.length) + " chars)",
+          onclick: () => { d.expanded[key] = !expanded; render(); },
+        }) : null)));
+}
+
+function renderTurnBody(turn) {
+  const d = state.debug;
+  const round = lastRound(turn);
+  const calls = listOf(turn.calls);
+  const body = [];
+  if (round) {
+    body.push(el("div", { style: "display: flex; flex-direction: column; gap: 6px" },
+      tokenBar(turn, round),
+      el("div", { class: "legend" },
+        TOKEN_PARTS.map(([part, label], i) => el("span", null, el("i", { class: "s" + (i + 1) }), label + " " + fmtNumber(tokenCount(round, part)))),
+        el("span", { text: "· " + tokenLabel(turn) }))));
+    const rounds = listOf(turn.rounds);
+    if (rounds.length > 1) {
+      body.push(el("p", { class: "muted", text: rounds.map((r, i) => "Request " + (i + 1) + ": " + fmtNumber(roundTotal(r)) + " tokens").join(" · ") }));
+    }
+    body.push(el("h3", { text: rounds.length > 1 ? "Sent to the model in the last request" : "Sent to the model" }));
+    const texts = partTexts(turn, round);
+    for (const [part, label] of TOKEN_PARTS) {
+      const toggle = detailsToggle(d.open, turn.id + ":" + part, false);
+      body.push(el("details", Object.assign({ class: "part" }, toggle),
+        el("summary", { id: "part-" + turn.id + "-" + part }, el("span", { text: label }), el("span", { class: "mono muted", text: fmtNumber(tokenCount(round, part)) + " tokens" })),
+        toggle.open ? el("pre", { class: "code", text: texts[part] || "(empty)" }) : null));
+    }
+  } else {
+    body.push(el("p", { class: "muted", text: "No request was sent to the model." }));
+  }
+  body.push(el("h3", { text: "Tool calls" }));
+  body.push(calls.length ? calls.map((call, i) => renderCall(turn, call, i)) : el("p", { class: "muted", text: "No tool calls." }));
+  if (turn.error) body.push(el("h3", { text: "Error" }), el("pre", { class: "errbox", text: String(turn.error) }));
+  body.push(el("h3", { text: "Reply" }), turn.reply ? el("p", { class: "reply", text: String(turn.reply) }) : el("p", { class: "muted", text: "No reply." }));
+  return el("div", { class: "turn-body" }, body);
+}
+
+function renderDebug() {
+  const d = state.debug;
+  const turns = d.turns || [];
+  const nodes = [pageHead("Debug", "Exactly what the model saw, what it did, and what the backend is logging.",
+    button("Refresh turns", loadTurns, { id: "turns-refresh", class: "btn sm" }))];
+  if (d.turnsError) nodes.push(el("p", { class: "errbox", text: d.turnsError }));
+
+  const emptyText = d.turns === null ? "Loading turns..." : "No turns yet. Talk to the assistant and they show up here.";
+  nodes.push(el("section", { class: "card" },
+    cardHead("Token usage per turn", "Last request of each turn, against its context budget"),
+    turns.length ? el("div", { class: "tok-rows" }, turns.map((turn) => {
+      const round = lastRound(turn);
+      const pct = round ? Math.round((roundTotal(round) / turnBudget(turn)) * 100) : 0;
+      return el("div", { class: "tok-row" },
+        el("span", { class: "mono", text: "#" + turn.id }),
+        el("div", { class: "tok-track", role: "img", "aria-label": tokenLabel(turn) },
+          el("span", { class: "tok-fill" + (pct > 80 ? " high" : ""), style: "width: " + Math.min(100, pct) + "%" })),
+        el("span", { class: "tok-val", text: tokenLabel(turn) }));
+    })) : el("div", { class: "card-body" }, el("p", { class: "muted", text: emptyText }))));
+
+  nodes.push(el("section", { class: "card" },
+    cardHead("Recent turns", "Newest first, last 20 kept in memory"),
+    turns.length ? turns.map((turn, i) => {
+      const calls = listOf(turn.calls);
+      const failed = Boolean(turn.error) || calls.some((c) => c.ok === false);
+      // The newest turn starts open; afterwards it keeps whatever the user chose
+      if (i === 0 && !(String(turn.id) in d.open)) d.open[String(turn.id)] = true;
+      const toggle = detailsToggle(d.open, String(turn.id), false);
+      return el("details", Object.assign({ class: "turn" }, toggle),
+        el("summary", { id: "turn-" + turn.id },
+          el("span", { class: "mono turn-id", text: "#" + turn.id }),
+          el("span", { class: "mono turn-time", text: logTime(turn.time).slice(0, 8) }),
+          el("span", { class: "turn-user", text: "“" + String(turn.user || "") + "”" }),
+          el("span", { class: "turn-meta", text: plural(calls.length, "tool call") + " · " + fmtDuration(turn.duration_ms) + " · session " + String(turn.session_id || "") }),
+          failed ? badge("err", "Error") : null),
+        toggle.open ? renderTurnBody(turn) : null);
+    }) : el("div", { class: "card-body" }, el("p", { class: "muted", text: emptyText }))));
+
+  const { shown, total } = visibleLogs();
+  nodes.push(el("section", { class: "card" },
+    cardHead("Live log", "", logStatusPill()),
+    el("div", { class: "toolbar" },
+      el("label", { class: "sr", for: "log-lvl", text: "Minimum level" }),
+      el("select", { id: "log-lvl", class: "select", value: d.level, onchange: (e) => { d.level = e.target.value; renderLogLines(); } },
+        LOG_FILTERS.map(([value, label]) => el("option", { value, text: label }))),
+      el("label", { class: "sr", for: "log-q", text: "Filter log" }),
+      el("input", { id: "log-q", class: "input mono", type: "search", placeholder: "Filter text, e.g. mcp_manager", value: d.q,
+        oninput: (e) => { d.q = e.target.value; renderLogLines(); } }),
+      button(d.paused ? "Resume" : "Pause", () => {
+        d.paused = !d.paused;
+        d.frozen = d.paused ? d.logs.slice() : null;
+        render();
+      }, { id: "log-pause", class: "btn sm" }),
+      el("label", { class: "check" },
+        el("input", { type: "checkbox", id: "log-auto", checked: d.autoScroll, onchange: (e) => { d.autoScroll = e.target.checked; renderLogLines(); } }),
+        "Auto-scroll"),
+      button("Clear", () => {
+        d.logs = [];
+        if (d.frozen) d.frozen = [];
+        renderLogLines();
+      }, { id: "log-clear", class: "btn sm ghost" })),
+    el("div", { id: "log-lines", class: "log", role: "log", "aria-live": "off" }, logLineNodes(shown)),
+    el("div", { class: "log-foot" }, el("span", { id: "log-foot", text: logFootText(shown, total) }))));
+  return nodes;
 }
 
 const SECTION_RENDERERS = {
   overview: renderOverview,
   general: renderGeneral,
-  mcp: renderPlaceholder("MCP servers"),
+  mcp: renderMcp,
   secrets: renderSecrets,
-  tools: renderPlaceholder("Tools"),
-  debug: renderPlaceholder("Debug"),
+  tools: renderTools,
+  debug: renderDebug,
 };
 
 /* ---------- save bar ---------- */
@@ -1706,11 +3135,14 @@ function renderContent() {
     }
     return [el("p", { class: "muted", text: "Loading settings..." })];
   }
-  return SECTION_RENDERERS[state.section]();
+  // Renderers may leave out optional parts as null
+  return SECTION_RENDERERS[state.section]().flat(Infinity).filter((node) => node !== null && node !== undefined && node !== false);
 }
 
 function render() {
   if (rendering) return;
+  const logBox = document.getElementById("log-lines");
+  const logScroll = logBox ? logBox.scrollTop : null;
   const active = document.activeElement;
   const focusId = focusAfterRender || (active && active.id) || "";
   let selection = null;
@@ -1735,6 +3167,8 @@ function render() {
     }
     const option = document.querySelector(".combo-opt.active");
     if (option) option.scrollIntoView({ block: "nearest" });
+    const newLogBox = document.getElementById("log-lines");
+    if (newLogBox) newLogBox.scrollTop = state.debug.autoScroll || logScroll === null ? newLogBox.scrollHeight : logScroll;
   } finally {
     rendering = false;
   }
@@ -1758,6 +3192,7 @@ state.theme = initialTheme();
 render();
 load(true);
 setInterval(poll, POLL_MS);
+setInterval(tickFlows, 1000);
 </script>
 </body>
 </html>

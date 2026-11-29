@@ -546,6 +546,22 @@ def test_settings_page_shell(tmp_path):
             assert text in page
 
 
+def test_settings_page_mcp_tools_and_debug_views(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        for text in (
+            "After you sign in, your browser lands on a page that fails to load.",
+            "Finish login",
+            "OAuth client (optional)",
+            "Always load",
+            "Enabled",
+            "Live log",
+            "No MCP tools",
+        ):
+            assert text in page
+        assert "Coming in the next step." not in page
+
+
 def test_settings_page_has_no_svg_fonts_or_inner_html(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
         page = client.get("/settings").text
@@ -562,6 +578,14 @@ def test_settings_page_uses_settings_routes(tmp_path):
             "/api/settings/config",
             "/api/settings/config/raw",
             "/api/settings/secrets/",
+            "/api/settings/mcp/test",
+            "/reconnect",
+            "/oauth/start",
+            "/oauth/finish",
+            "/oauth/pending",
+            "/api/debug/turns",
+            "/api/debug/logs",
+            "/api/debug/logs/stream",
         ):
             assert route in page
 
