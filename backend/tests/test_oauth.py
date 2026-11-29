@@ -307,8 +307,10 @@ async def test_finish_with_wrong_state_fails(
         with caplog.at_level(logging.DEBUG):
             with pytest.raises(OAuthLoginError) as err:
                 await logins.finish("o", with_query(location, state="tampered-state"))
-        assert str(err.value) == "Login failed: the state did not match. Start again."
-        assert logins.pending("o") is None
+        assert str(err.value) == (
+            "This URL is from a different login. Paste the URL from the latest sign-in."
+        )
+        assert logins.pending("o") == pending
         assert woken == []
         assert not FileTokenStorage(tmp_path / "oauth" / "o.json").has_tokens()
         logged = caplog.text
@@ -319,7 +321,7 @@ async def test_finish_with_wrong_state_fails(
 
 @pytest.mark.anyio
 async def test_finish_with_url_from_older_login_fails(tmp_path: Path, oauth_mcp: OAuthMcp) -> None:
-    logins, _ = logins_with(tmp_path)
+    logins, woken = logins_with(tmp_path)
     cfg = McpServerConfig(type="http", url=oauth_mcp.url)
     try:
         first = await logins.start("o", cfg)
@@ -329,8 +331,12 @@ async def test_finish_with_url_from_older_login_fails(tmp_path: Path, oauth_mcp:
         assert logins.pending("o") == second
         with pytest.raises(OAuthLoginError) as err:
             await logins.finish("o", old_location)
-        assert str(err.value) == "Login failed: the state did not match. Start again."
-        assert logins.pending("o") is None
+        assert str(err.value) == (
+            "This URL is from a different login. Paste the URL from the latest sign-in."
+        )
+        assert logins.pending("o") == second
+        assert await logins.finish("o", await follow(second.authorization_url)) is not None
+        assert woken == ["o"]
     finally:
         logins.cancel_all()
 

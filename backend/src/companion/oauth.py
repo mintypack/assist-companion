@@ -312,6 +312,10 @@ def _login_failure(exc: BaseException) -> str:
     return f"{type(first).__name__}: {text}" if text else type(first).__name__
 
 
+def _state(url: str) -> str | None:
+    return parse_qs(urlsplit(url).query).get("state", [None])[0]
+
+
 def _retrieve(task: asyncio.Task[None]) -> None:
     # Mark a failure as seen when no finish ever awaits the task
     if not task.cancelled():
@@ -379,6 +383,11 @@ class OAuthLogins:
             raise OAuthLoginError("That URL has no code parameter. Copy the whole address bar.")
         if login.code.done():
             raise OAuthLoginError("This login is already finishing.")
+        # A URL from an older login would fail the SDK's state check and end this login
+        if query.get("state", [None])[0] != _state(login.pending.authorization_url):
+            raise OAuthLoginError(
+                "This URL is from a different login. Paste the URL from the latest sign-in."
+            )
         login.code.set_result(
             AuthorizationCodeResult(
                 code=codes[0],
