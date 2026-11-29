@@ -70,6 +70,14 @@ class LLMConfig(_Strict):
         default=None, description="Optional cheaper model used for session summaries."
     )
 
+    @field_validator("base_url", "model")
+    @classmethod
+    def _check_not_empty(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be empty")
+        return value
+
 
 class SessionConfig(_Strict):
     idle_timeout_minutes: int = Field(

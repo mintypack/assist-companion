@@ -35,10 +35,11 @@ from companion.config import (
     write_config_text,
 )
 from companion.debug import Redact
-from companion.mcp_manager import ServerStatus, auth_kind
+from companion.llm import list_models
+from companion.mcp_manager import ServerStatus, auth_kind, describe_error
 from companion.oauth import FileTokenStorage, OAuthLoginError, TokenFileError, has_auth_header
 from companion.runtime import Runtime, RuntimeHolder
-from companion.secret_store import SecretStore
+from companion.secret_store import MissingSecretError, SecretStore
 from companion.validation import probe_server, validate
 
 AUTH_CHALLENGE = {"WWW-Authenticate": 'Basic realm="assist-companion settings"'}
@@ -63,6 +64,11 @@ class ValidateBody(BaseModel):
 class ServerTestBody(BaseModel):
     id: str
     server: Any
+
+
+class ModelsBody(BaseModel):
+    base_url: str
+    api_key: str
 
 
 class FinishBody(BaseModel):
@@ -170,7 +176,7 @@ def secret_entries(store: SecretStore, config_file: ConfigFile) -> list[dict[str
         for name in store.referenced(value):
             used_by.setdefault(name, []).append(path)
     try:
-        names = set(store.referenced(config_file.raw)) | set(store.file_names())
+        names = set(used_by) | set(store.file_names())
         return [
             {"name": name, "source": store.source(name), "used_by": used_by.get(name, [])}
             for name in sorted(names)
@@ -312,13 +318,37 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
 
     @router.put("/api/settings/config", response_model=None)
     async def put_config(request: Request, body: ConfigBody) -> dict[str, Any] | JSONResponse:
-        # Only schema errors block a save; secrets and the character show as the runtime error
+        # MCP test connects never block a save
+        paths = holder.paths
+        result = await validate(
+            body.config, holder.current.secrets, paths.characters, paths.data / "oauth", False
+        )
+        if result["errors"]:
+            return JSONResponse({"errors": result["errors"]}, status_code=400)
         try:
             write_config_data(holder.paths.config, body.config)
         except ConfigError as exc:
             return JSONResponse({"errors": field_errors(exc.errors)}, status_code=400)
         await holder.reload()
         return settings_state(holder, client_count(request))
+
+    @router.post("/api/settings/llm/models", response_model=None)
+    async def llm_models(body: ModelsBody) -> dict[str, Any] | JSONResponse:
+        base_url = body.base_url.strip()
+        if not base_url:
+            return error("Set the base URL first.", 400)
+        try:
+            api_key = holder.current.secrets.resolve(body.api_key)
+        except MissingSecretError as exc:
+            return error(f"Secret {exc.name} is not set.", 400)
+        except (ValueError, OSError):
+            return error("The secrets file cannot be read.", 400)
+        try:
+            models = await list_models(base_url, api_key)
+        except Exception as exc:
+            message = holder.debug.redact(describe_error(exc))
+            return error(f"Could not list models: {message}", 400)
+        return {"models": models}
 
     @router.put("/api/settings/config/raw", response_model=None)
     async def put_config_raw(

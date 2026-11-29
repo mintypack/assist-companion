@@ -255,6 +255,15 @@ def test_bad_timezone_rejected():
         parse_config(minimal(extra={"timezone": "Mars/Base"}))
 
 
+@pytest.mark.parametrize("field", ["base_url", "model"])
+@pytest.mark.parametrize("value", ["", "  "])
+def test_empty_model_and_base_url_rejected(field, value):
+    llm = {"base_url": "http://llm", "model": "m", field: value}
+    with pytest.raises(ConfigError) as info:
+        parse_config(yaml.safe_dump({"llm": llm}))
+    assert info.value.errors == [FieldError(f"llm.{field}", "must not be empty")]
+
+
 def test_missing_llm_field_names_path():
     with pytest.raises(ConfigError, match="llm"):
         parse_config("llm: {}\n")

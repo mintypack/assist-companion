@@ -14,7 +14,7 @@ import pytest
 import uvicorn
 import yaml
 from fastapi.testclient import TestClient
-from fixtures import http_server, oauth_server
+from fixtures import http_server, models_server, oauth_server
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 from starlette.types import ASGIApp
@@ -128,6 +128,15 @@ def serve_app(app: ASGIApp, port: int) -> Iterator[None]:
 def serve_http_mcp(port: int, seen: list[str] | None = None) -> Iterator[str]:
     with serve_app(http_server.create_app(seen), port):
         yield f"http://127.0.0.1:{port}/mcp"
+
+
+@contextlib.contextmanager
+def serve_models(
+    seen_auth: list[str | None], status: int = 200, body: str | None = None
+) -> Iterator[str]:
+    port = free_port()
+    with serve_app(models_server.create_app(seen_auth, status, body), port):
+        yield f"http://127.0.0.1:{port}/v1"
 
 
 @pytest.fixture

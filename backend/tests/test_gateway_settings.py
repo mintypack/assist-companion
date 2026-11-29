@@ -6,7 +6,14 @@ from pathlib import Path
 
 import httpx2
 import yaml
-from conftest import VALID, OAuthMcp, app_client, app_client_with_paths, write_paths
+from conftest import (
+    VALID,
+    OAuthMcp,
+    app_client,
+    app_client_with_paths,
+    serve_models,
+    write_paths,
+)
 from fakes import FakeLLM
 from fastapi.testclient import TestClient
 
@@ -159,14 +166,28 @@ def test_put_invalid_config_returns_field_errors_and_keeps_file(tmp_path):
         assert r.status_code == 400 and r.json()["errors"][0]["path"] == ""
 
 
-def test_put_config_saves_despite_unknown_character(tmp_path):
+def test_put_config_refuses_unset_secret_and_unknown_character(tmp_path):
     client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
     with client:
-        r = client.put("/api/settings/config", json={"config": config_data(character="nobody")})
+        before_text = paths.config.read_text()
+        before = current(client)
+        data = config_data(character="nobody")
+        data["llm"] = {"base_url": "http://llm.invalid/v1", "model": "m", "api_key": "${UNSET_KEY}"}
+        r = client.put("/api/settings/config", json={"config": data})
+        assert r.status_code == 400
+        assert sorted(e["path"] for e in r.json()["errors"]) == ["character", "llm.api_key"]
+        assert paths.config.read_text() == before_text
+        assert current(client) is before
+
+
+def test_put_config_allows_unreachable_mcp_server(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        servers = {"gone": {"type": "stdio", "command": "/nonexistent/command"}}
+        data = config_data(mcpServers=servers)
+        r = client.put("/api/settings/config", json={"config": data})
         assert r.status_code == 200
-        assert yaml.safe_load(paths.config.read_text())["character"] == "nobody"
-        body = r.json()
-        assert body["errors"] == [] and "nobody" in body["runtime_error"]
+        assert yaml.safe_load(paths.config.read_text()) == data
 
 
 def test_put_config_fixes_error_runtime(tmp_path):
@@ -749,3 +770,48 @@ def test_runtime_error_is_redacted(tmp_path):
     with TestClient(create_app(holder), base_url="http://127.0.0.1") as client:
         body = client.get("/api/settings").json()
         assert body["runtime_error"] == "RuntimeError: bad key [secret S] for [oauth token]"
+
+
+def models_body(base_url: str, api_key: str = "") -> dict[str, str]:
+    return {"base_url": base_url, "api_key": api_key}
+
+
+def test_list_models_route(tmp_path):
+    seen: list[str | None] = []
+    with serve_models(seen) as url:
+        with app_client(tmp_path, FakeLLM([]), secrets={"KEY": "the-key-value"}) as client:
+            r = client.post("/api/settings/llm/models", json=models_body(url, "${KEY}"))
+            assert r.status_code == 200
+            assert r.json() == {"models": ["A", "b"]}
+            assert seen == ["Bearer the-key-value"]
+            r = client.post("/api/settings/llm/models", json=models_body(url))
+            assert r.json() == {"models": ["A", "b"]}
+
+
+def test_list_models_errors(tmp_path):
+    seen: list[str | None] = []
+    secrets = {"KEY": "the-key-value"}
+    with app_client(tmp_path, FakeLLM([]), secrets=secrets) as client:
+        path = "/api/settings/llm/models"
+        r = client.post(path, json=models_body("http://127.0.0.1:1/v1", "${KEY}"))
+        assert r.status_code == 400
+        assert r.json()["error"].startswith("Could not list models: ")
+        assert "the-key-value" not in r.text
+        with serve_models(seen, status=401) as url:
+            r = client.post(path, json=models_body(url, "${KEY}"))
+            assert r.status_code == 400
+            assert r.json()["error"].startswith("Could not list models: ")
+            assert "the-key-value" not in r.text
+        with serve_models(seen, body="<html>not json</html>") as url:
+            r = client.post(path, json=models_body(url, "${KEY}"))
+            assert r.status_code == 400 and "error" in r.json()
+        r = client.post(path, json=models_body("  "))
+        assert r.status_code == 400 and r.json() == {"error": "Set the base URL first."}
+        r = client.post(path, json=models_body("http://127.0.0.1:1/v1", "${NOPE}"))
+        assert r.status_code == 400 and r.json() == {"error": "Secret NOPE is not set."}
+
+
+def test_comment_reference_is_not_a_secret(tmp_path):
+    text = VALID + "# use ${NAME} here\n"
+    with app_client(tmp_path, FakeLLM([]), config_text=text) as client:
+        assert client.get("/api/settings").json()["secrets"] == []

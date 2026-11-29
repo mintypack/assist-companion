@@ -96,3 +96,13 @@ class OpenAIChatClient:
         }
         response = await self._summary_client.chat.completions.create(**kwargs)
         return response.choices[0].message.content or ""
+
+
+async def list_models(base_url: str, api_key: str, timeout: float = 10) -> list[str]:  # noqa: ASYNC109
+    """List the model ids offered by an OpenAI-compatible endpoint, sorted ignoring case."""
+    client = AsyncOpenAI(base_url=base_url, api_key=api_key or "unused", timeout=timeout)
+    try:
+        ids = [model.id async for model in client.models.list()]
+    finally:
+        await client.close()
+    return sorted(ids, key=lambda model_id: (model_id.lower(), model_id))
