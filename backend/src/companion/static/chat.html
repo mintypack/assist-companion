@@ -5,53 +5,166 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Companion chat</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 0; background: #f6f6f6; color: #222; }
-  main { max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; }
-  header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
-  h1 { font-size: 1.2rem; margin: 0; }
-  #status { font-size: 0.9rem; color: #555; }
-  #messages { flex: 1; overflow-y: auto; background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 12px; }
-  .msg { margin: 6px 0; white-space: pre-wrap; }
-  .user { color: #0b4f8a; }
-  .assistant { color: #222; }
-  .tool { color: #888; font-size: 0.8rem; }
-  .error { color: #a01010; }
-  form { display: flex; gap: 8px; margin-top: 8px; }
-  #input { flex: 1; padding: 8px; font-size: 1rem; }
-  button { padding: 8px 14px; font-size: 1rem; }
-  #token { flex: 1; padding: 8px; font-size: 1rem; }
-  .hidden { display: none; }
+html,body{margin:0;height:100%}
+.app{
+  --bg:#f6f6f7;--panel:#ffffff;--panel-2:#f1f1f3;--hover:#ececef;
+  --border:#e3e3e7;--border-strong:#d2d2d8;
+  --text:#18181b;--muted:#5d5f67;--faint:#6e7179;
+  --accent:#4c4fd0;--accent-hover:#3f42bb;--accent-soft:#ecedff;--accent-text:#3a3db3;--on-accent:#ffffff;
+  --ok:#157a3a;--ok-soft:#e6f5eb;--ok-dot:#22a355;
+  --warn:#965400;--warn-soft:#fdf2dd;--warn-dot:#e29a1a;
+  --err:#c02626;--err-soft:#fdeceb;--err-dot:#e0443e;
+  --shadow:0 1px 2px rgba(16,16,20,.05),0 1px 1px rgba(16,16,20,.03);
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono","Cascadia Mono",Menlo,Consolas,monospace;
+  font-family:var(--sans);font-size:14px;line-height:1.45;color:var(--text);background:var(--bg);
+  -webkit-font-smoothing:antialiased;height:100%;display:flex;flex-direction:column;
+}
+.app.dark{
+  --bg:#0c0d0f;--panel:#141518;--panel-2:#1a1b1f;--hover:#212227;
+  --border:#25272c;--border-strong:#33353c;
+  --text:#ececef;--muted:#a3a5ad;--faint:#8f929a;
+  --accent:#8e91f7;--accent-hover:#a3a6ff;--accent-soft:#23244a;--accent-text:#b7b9ff;--on-accent:#0c0d0f;
+  --ok:#5fd88a;--ok-soft:#10291a;--ok-dot:#3fc46f;
+  --warn:#f4b851;--warn-soft:#302410;--warn-dot:#e6a33a;
+  --err:#ff8a84;--err-soft:#371618;--err-dot:#f0605a;
+  --shadow:none;
+  color-scheme:dark;
+}
+.app *{box-sizing:border-box}
+.app button{font:inherit;color:inherit}
+.app a{color:var(--accent-text)}
+
+/* Header */
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--border)}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{width:22px;height:22px;border-radius:7px;background:var(--accent);position:relative;flex:none}
+.logo::after{content:"";position:absolute;left:6px;top:7px;width:10px;height:5px;border-radius:0 0 6px 6px;background:var(--on-accent)}
+.brand-name{font-weight:650;letter-spacing:-.01em}
+.brand-sub{color:var(--muted);font-size:13px;padding-left:10px;border-left:1px solid var(--border)}
+.top-right{display:flex;align-items:center;gap:8px}
+
+/* Status pill */
+.pill{display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 10px;border-radius:999px;font-size:12.5px;font-weight:550;
+  border:1px solid var(--border);background:var(--panel-2);color:var(--text);white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+.pill.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+.pill.ok .dot{background:var(--ok-dot)}
+.pill.err{background:var(--err-soft);border-color:transparent;color:var(--err)}
+.pill.err .dot{background:var(--err-dot)}
+.pill.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.pill.warn .dot{background:var(--warn-dot)}
+.pill.busy{background:var(--accent-soft);border-color:transparent;color:var(--accent-text)}
+.pill.busy .dot{background:var(--accent);animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.25}}
+
+/* Buttons and inputs */
+.btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;border-radius:8px;
+  border:1px solid var(--border-strong);background:var(--panel);color:var(--text);font-weight:550;font-size:13px;cursor:pointer;text-decoration:none;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.sm{height:28px;padding:0 10px;font-size:12.5px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.primary:hover{background:var(--accent-hover)}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+.app a.btn{color:var(--text)}
+.btn:focus-visible,.input:focus-visible,.theme-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.input{flex:1;min-width:0;height:36px;padding:0 12px;border-radius:8px;border:1px solid var(--border-strong);background:var(--panel);color:var(--text);font:inherit;font-size:14px}
+.input::placeholder{color:var(--faint)}
+.input:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
+.theme-btn{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
+.theme-btn:hover{background:var(--hover);color:var(--text)}
+.ic-moon{width:14px;height:14px;border-radius:50%;box-shadow:inset 5px -3px 0 0 currentColor;transform:rotate(-20deg)}
+.ic-sun{width:8px;height:8px;border-radius:50%;background:currentColor;
+  box-shadow:0 -6px 0 -2.5px currentColor,0 6px 0 -2.5px currentColor,6px 0 0 -2.5px currentColor,-6px 0 0 -2.5px currentColor,
+  4.3px 4.3px 0 -2.5px currentColor,-4.3px 4.3px 0 -2.5px currentColor,4.3px -4.3px 0 -2.5px currentColor,-4.3px -4.3px 0 -2.5px currentColor}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.hidden{display:none !important}
+
+/* Conversation */
+.chat{flex:1;min-height:0;width:100%;max-width:820px;margin:0 auto;display:flex;flex-direction:column;padding:16px 20px 20px;gap:12px}
+.messages{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:4px 2px}
+.empty{margin:auto;color:var(--muted);text-align:center}
+.msg{max-width:85%;padding:9px 13px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.user{align-self:flex-end;background:var(--accent);color:var(--on-accent);border-bottom-right-radius:4px}
+.msg.assistant{align-self:flex-start;background:var(--panel);border:1px solid var(--border);box-shadow:var(--shadow);border-bottom-left-radius:4px}
+.msg.tool{align-self:flex-start;padding:2px 4px;color:var(--muted);font-family:var(--mono);font-size:12px}
+.msg.tool.failed{color:var(--err)}
+.msg.error{align-self:stretch;max-width:none;background:var(--err-soft);color:var(--err);font-size:13px}
+.composer{display:flex;gap:8px;padding:8px;background:var(--panel);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow)}
+.composer .input{border-color:transparent;background:transparent}
+.composer .input:focus{outline:none}
+.token-card{display:flex;flex-direction:column;gap:8px;padding:14px;background:var(--warn-soft);border-radius:12px;color:var(--text)}
+.token-row{display:flex;gap:8px}
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <h1>Companion</h1>
-    <span>Status: <span id="status">connecting</span> | <a href="/settings">Settings</a></span>
+<div class="app" id="app">
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <span class="brand-name">Companion</span>
+      <span class="brand-sub">Chat</span>
+    </div>
+    <div class="top-right">
+      <span class="pill" id="status" role="status"><span class="dot"></span><span id="status-text">Connecting</span></span>
+      <button type="button" class="theme-btn" id="theme" aria-label="Switch theme"><span id="theme-icon" class="ic-moon" aria-hidden="true"></span></button>
+      <a class="btn sm" href="/settings">Settings</a>
+    </div>
   </header>
-  <form id="token-form" class="hidden">
-    <input id="token" type="password" autocomplete="off" placeholder="Access token (WS_TOKEN)">
-    <button type="submit">Connect</button>
-  </form>
-  <div id="messages"></div>
-  <form id="form">
-    <input id="input" autocomplete="off" placeholder="Type a message">
-    <button type="submit">Send</button>
-    <button type="button" id="stop">Stop</button>
-  </form>
-</main>
+
+  <main class="chat">
+    <form id="token-form" class="token-card hidden">
+      <label for="token"><strong>Access token required.</strong> Enter the WS_TOKEN set on the backend.</label>
+      <div class="token-row">
+        <input id="token" class="input" type="password" autocomplete="off" placeholder="Access token">
+        <button type="submit" class="btn primary">Connect</button>
+      </div>
+    </form>
+    <div id="messages" class="messages" role="log" aria-live="polite">
+      <p id="empty" class="empty">Send a message to test the backend.</p>
+    </div>
+    <form id="form" class="composer">
+      <label class="sr" for="input">Message</label>
+      <input id="input" class="input" autocomplete="off" placeholder="Type a message">
+      <button type="button" class="btn" id="stop" disabled>Stop</button>
+      <button type="submit" class="btn primary">Send</button>
+    </form>
+  </main>
+</div>
 <script>
+  const app = document.getElementById("app");
   const messages = document.getElementById("messages");
-  const statusLabel = document.getElementById("status");
+  const empty = document.getElementById("empty");
+  const statusPill = document.getElementById("status");
+  const statusText = document.getElementById("status-text");
+  const stopButton = document.getElementById("stop");
   const input = document.getElementById("input");
   const tokenForm = document.getElementById("token-form");
   const tokenInput = document.getElementById("token");
   const TOKEN_KEY = "companion-token";
+  const THEME_KEY = "companion-settings-theme";
   const UNAUTHORIZED = 4401;
+  const STATES = {
+    connecting: ["", "Connecting"],
+    idle: ["ok", "Idle"],
+    thinking: ["busy", "Thinking"],
+    disconnected: ["err", "Disconnected"],
+    token: ["warn", "Token required"],
+  };
   let socket = null;
   let reply = null;
 
+  // Show the connection or turn state in the header pill
+  function setStatus(key) {
+    const [cls, label] = STATES[key] || ["", key];
+    statusPill.className = "pill" + (cls ? " " + cls : "");
+    statusText.textContent = label;
+    stopButton.disabled = key !== "thinking";
+  }
+
   function addLine(cls, text) {
+    empty.classList.add("hidden");
     const line = document.createElement("div");
     line.className = "msg " + cls;
     line.textContent = text;
@@ -71,7 +184,7 @@
 
   function handle(message) {
     if (message.type === "state") {
-      statusLabel.textContent = message.state;
+      setStatus(message.state);
       if (message.state === "idle") {
         reply = null;
       }
@@ -82,7 +195,9 @@
       reply.textContent += message.delta;
       messages.scrollTop = messages.scrollHeight;
     } else if (message.type === "tool") {
-      addLine("tool", "tool " + message.name + ": " + message.status);
+      const labels = { start: "using", done: "used", error: "failed" };
+      const line = addLine("tool", (labels[message.status] || message.status) + " " + message.name);
+      if (message.status === "error") line.classList.add("failed");
       reply = null;
     } else if (message.type === "error") {
       addLine("error", message.message);
@@ -104,15 +219,34 @@
     socket.onclose = (event) => {
       reply = null;
       if (event.code === UNAUTHORIZED) {
-        statusLabel.textContent = "token required";
+        setStatus("token");
         tokenForm.classList.remove("hidden");
         tokenInput.focus();
         return;
       }
-      statusLabel.textContent = "disconnected";
+      setStatus("disconnected");
       setTimeout(connect, 2000);
     };
   }
+
+  // Theme is shared with the settings page
+  function applyTheme(dark) {
+    app.classList.toggle("dark", dark);
+    document.getElementById("theme-icon").className = dark ? "ic-sun" : "ic-moon";
+  }
+
+  let dark = false;
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+  } catch (e) { /* storage unavailable */ }
+  applyTheme(dark);
+
+  document.getElementById("theme").addEventListener("click", () => {
+    dark = !dark;
+    applyTheme(dark);
+    try { localStorage.setItem(THEME_KEY, dark ? "dark" : "light"); } catch (e) { /* storage unavailable */ }
+  });
 
   document.getElementById("form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -121,7 +255,7 @@
       return;
     }
     if (send({ type: "text", text: text })) {
-      addLine("user", "You: " + text);
+      addLine("user", text);
       input.value = "";
     }
   });
@@ -131,11 +265,11 @@
     localStorage.setItem(TOKEN_KEY, tokenInput.value);
     tokenInput.value = "";
     tokenForm.classList.add("hidden");
-    statusLabel.textContent = "connecting";
+    setStatus("connecting");
     connect();
   });
 
-  document.getElementById("stop").addEventListener("click", () => send({ type: "cancel" }));
+  stopButton.addEventListener("click", () => send({ type: "cancel" }));
 
   connect();
 </script>
