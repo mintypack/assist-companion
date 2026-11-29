@@ -185,6 +185,8 @@
 .combo-list{position:absolute;left:0;right:0;top:38px;z-index:4;max-height:240px;overflow:auto;background:var(--panel);border:1px solid var(--border-strong);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:4px}
 .combo-opt{display:flex;justify-content:space-between;width:100%;padding:7px 9px;border:0;border-radius:6px;background:none;text-align:left;cursor:pointer;font-family:var(--mono);font-size:12.5px}
 .combo-opt:hover,.combo-opt.on,.combo-opt.active{background:var(--accent-soft);color:var(--accent-text)}
+.model-row{display:flex;gap:6px;align-items:flex-start;max-width:520px}
+.model-combo{flex:1;min-width:0}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 4px 0 10px;border-radius:7px;background:var(--panel-2);border:1px solid var(--border);font-family:var(--mono);font-size:12.5px}
 .chip.bad{background:var(--err-soft);border-color:var(--err-dot);color:var(--err)}
@@ -487,7 +489,6 @@ const SUFFIXES = {
 };
 const PLACEHOLDERS = {
   "llm.base_url": "https://openrouter.ai/api/v1",
-  "llm.summary_model": "uses the main model",
   "allowed_hosts": "e.g. companion.lan",
 };
 const DEFAULT_LABELS = {
@@ -498,7 +499,11 @@ const WIDGETS = {
   "character": "character",
   "timezone": "timezone",
   "llm.api_key": "secret",
+  "llm.model": "model",
+  "llm.summary_model": "model",
 };
+const MODEL_MATCH_LIMIT = 50;
+const SAME_AS_MODEL = "Same as conversation model";
 
 const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
 const SECRET_REF_RE = /^\$\{([A-Z][A-Z0-9_]*)\}$/;
@@ -521,7 +526,10 @@ const state = {
   validOk: false,
   busy: "",             // validating | saving | secret | raw
   toast: "",
-  general: { tzOpen: false, tzQuery: "", tzIndex: 0, listDrafts: {}, rawText: null, rawBase: null, rawError: "" },
+  // modelOpen is the path of the open model combobox; modelFilter is false until typing since it opened.
+  general: { tzOpen: false, tzQuery: "", tzIndex: 0, modelOpen: "", modelFilter: false, modelIndex: -1, listDrafts: {}, rawText: null, rawBase: null, rawError: "" },
+  // Model ids from the endpoint; base_url is the base URL list or error belongs to.
+  models: { base_url: "", list: null, loading: false, error: "", autoLoaded: false },
   secrets: { addOpen: false, name: "", value: "", touched: false, error: "", editing: "", deleting: "", editValue: "", rowError: "" },
   // view: list | detail | add. rows holds the env and header rows being edited, keyed by form.
   // flows holds OAuth logins by server id. tests holds Test connection results by server id or "add".
@@ -908,6 +916,7 @@ async function poll() {
 function go(section) {
   state.section = section;
   state.general.tzOpen = false;
+  state.general.modelOpen = "";
   state.selectedServer = "";
   state.mcp.view = "list";
   state.mcp.confirmRemove = "";
@@ -919,6 +928,7 @@ function go(section) {
   } else {
     stopLogStream();
   }
+  if (section === "general") autoLoadModels();
   render();
   window.scrollTo(0, 0);
 }
@@ -1048,6 +1058,7 @@ function goToError(path) {
     return;
   }
   state.section = "general";
+  autoLoadModels();
   const field = fieldForError(path);
   focusAfterRender = field ? fieldId(field) : "general-problems";
   render();
@@ -1274,6 +1285,8 @@ function renderField(path) {
     control = secretPicker(path, value, common, invalid);
   } else if (kind === "timezone") {
     control = timezoneCombo(path, effective, common, invalid);
+  } else if (kind === "model") {
+    control = modelCombobox({ path, value, models: freshModels(), allowSame: path === "llm.summary_model", common, invalid });
   } else if (kind === "list") {
     control = listEditor(path, Array.isArray(value) ? value : [], errors);
   }
@@ -1427,6 +1440,195 @@ function timezoneCombo(path, current, common, invalid) {
     }, el("span", { text: zone }), el("span", { class: "muted", text: tzOffset(zone) }))),
     matches.length ? null : el("p", { class: "muted", style: "padding: 8px", text: "No zone matches." })) : null;
   return el("div", { class: "combo", style: "max-width: 420px" }, input, list);
+}
+
+function draftLlm() {
+  return isObject(state.draft) && isObject(state.draft.llm) ? state.draft.llm : {};
+}
+
+function draftBaseUrl() {
+  const baseUrl = draftLlm().base_url;
+  return typeof baseUrl === "string" ? baseUrl : "";
+}
+
+// The fetched model ids, or null when none are loaded for the draft's base URL.
+function freshModels() {
+  const m = state.models;
+  return m.list !== null && m.base_url === draftBaseUrl() ? m.list : null;
+}
+
+async function loadModels() {
+  const m = state.models;
+  const baseUrl = draftBaseUrl();
+  if (!baseUrl.trim() || m.loading) return;
+  const apiKey = draftLlm().api_key;
+  m.loading = true;
+  m.error = "";
+  render();
+  try {
+    const result = await api("POST", "/api/settings/llm/models", { base_url: baseUrl, api_key: typeof apiKey === "string" ? apiKey : "" });
+    m.base_url = baseUrl;
+    if (result.ok && result.body && Array.isArray(result.body.models)) {
+      m.list = result.body.models.map(String);
+    } else {
+      m.list = null;
+      m.error = apiError(result);
+    }
+  } catch (exc) {
+    m.base_url = baseUrl;
+    m.list = null;
+    m.error = "Could not load models: " + exc.message;
+  } finally {
+    m.loading = false;
+    render();
+  }
+}
+
+// Load the list the first time General opens with a base URL set.
+function autoLoadModels() {
+  if (state.models.autoLoaded || !draftBaseUrl().trim()) return;
+  state.models.autoLoaded = true;
+  loadModels();
+}
+
+function modelStatus() {
+  const m = state.models;
+  const baseUrl = draftBaseUrl();
+  if (m.loading) return "Loading";
+  if (!baseUrl.trim()) return "Set a base URL to list models.";
+  if ((m.list !== null || m.error) && m.base_url !== baseUrl) return "Base URL changed. Reload to list its models.";
+  if (m.error) return m.error;
+  if (m.list !== null) return plural(m.list.length, "model");
+  return "";
+}
+
+function isSubsequence(query, text) {
+  let at = 0;
+  for (const ch of text) {
+    if (ch === query[at]) at++;
+    if (at === query.length) return true;
+  }
+  return false;
+}
+
+// Ids matching the query, case-insensitive: prefix matches, then substring matches by
+// position, then subsequence matches. Each group keeps the list order.
+function rankModels(ids, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return ids.slice();
+  const prefix = [];
+  const substring = [];
+  const subsequence = [];
+  for (const id of ids) {
+    const lower = id.toLowerCase();
+    const at = lower.indexOf(q);
+    if (at === 0) prefix.push(id);
+    else if (at > 0) substring.push([at, id]);
+    else if (isSubsequence(q, lower)) subsequence.push(id);
+  }
+  substring.sort((a, b) => a[0] - b[0]);
+  return prefix.concat(substring.map((pair) => pair[1]), subsequence);
+}
+
+// Options of an open model combobox: {value, label}, where value undefined means "same as".
+function modelOptions(path, models, allowSame) {
+  const g = state.general;
+  const value = getAt(state.draft, path);
+  const query = g.modelFilter && typeof value === "string" ? value : "";
+  const matches = models ? rankModels(models, query) : [];
+  const options = allowSame ? [{ value: undefined, label: SAME_AS_MODEL }] : [];
+  for (const id of matches.slice(0, MODEL_MATCH_LIMIT)) options.push({ value: id, label: id });
+  return { options, total: matches.length };
+}
+
+function pickModel(path, option) {
+  const g = state.general;
+  g.modelOpen = "";
+  g.modelFilter = false;
+  g.modelIndex = -1;
+  editDraft(path, option.value);
+}
+
+// Text input with a filtered list of fetched model ids. Any typed name is kept, listed or not.
+function modelCombobox({ path, value, models, allowSame, common, invalid }) {
+  const g = state.general;
+  const listId = "model-list-" + path;
+  const optId = (i) => "model-opt-" + path + "-" + i;
+  const text = typeof value === "string" ? value : "";
+  const { options, total } = g.modelOpen === path ? modelOptions(path, models, allowSame) : { options: [], total: 0 };
+  const typed = g.modelFilter && text.trim() !== "";
+  const open = g.modelOpen === path && (options.length > 0 || (models !== null && typed));
+  const index = g.modelIndex < options.length ? g.modelIndex : -1;
+  const close = () => { g.modelOpen = ""; g.modelFilter = false; g.modelIndex = -1; };
+
+  const input = el("input", Object.assign({
+    class: "input mono" + invalid, type: "text", role: "combobox", spellcheck: "false", autocomplete: "off",
+    "aria-expanded": open ? "true" : "false", "aria-controls": listId, "aria-autocomplete": "list",
+    "aria-activedescendant": open && index >= 0 ? optId(index) : null,
+    value: text,
+    placeholder: allowSame ? SAME_AS_MODEL : null,
+    onfocus: () => { g.modelOpen = path; g.modelFilter = false; g.modelIndex = -1; render(); },
+    oninput: (e) => {
+      g.modelOpen = path;
+      g.modelFilter = true;
+      g.modelIndex = allowSame ? 1 : 0;
+      editDraft(path, textValue(path, e.target.value));
+    },
+    onblur: (e) => {
+      if (g.modelOpen !== path) return;
+      close();
+      // Close in place: a full redraw here would replace a button the pointer is clicking
+      const list = document.getElementById(listId);
+      if (list) list.remove();
+      e.target.setAttribute("aria-expanded", "false");
+      e.target.removeAttribute("aria-activedescendant");
+    },
+    onkeydown: (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (g.modelOpen !== path) { g.modelOpen = path; g.modelFilter = false; g.modelIndex = -1; }
+        const n = modelOptions(path, models, allowSame).options.length;
+        const at = g.modelIndex < n ? g.modelIndex : -1;
+        if (n) g.modelIndex = e.key === "ArrowDown" ? (at + 1) % n : (at <= 0 ? n - 1 : at - 1);
+        render();
+      } else if (e.key === "Enter" && open) {
+        e.preventDefault();
+        if (index >= 0) pickModel(path, options[index]);
+        else { close(); render(); }
+      } else if (e.key === "Escape" && open) {
+        e.preventDefault();
+        close();
+        render();
+      }
+    },
+  }, common));
+
+  const list = open ? el("div", { class: "combo-list", id: listId, role: "listbox" },
+    options.map((option, i) => el("button", {
+      type: "button", tabindex: "-1", role: "option", id: optId(i),
+      class: "combo-opt" + (option.value === value ? " on" : "") + (i === index ? " active" : ""),
+      "aria-selected": i === index ? "true" : "false",
+      onmousedown: (e) => e.preventDefault(),
+      onclick: () => pickModel(path, option),
+    }, el("span", { text: option.label }))),
+    models !== null && typed && total === 0 ? el("p", { class: "muted", style: "padding: 8px", text: "No model matches." }) : null,
+    total > MODEL_MATCH_LIMIT ? el("p", { class: "muted", style: "padding: 8px", text: "Showing " + MODEL_MATCH_LIMIT + " of " + total + ". Keep typing to narrow." }) : null) : null;
+
+  const combo = el("div", { class: "combo model-combo", style: allowSame ? "max-width: 420px" : null }, input, list);
+  const unlisted = models !== null && text.trim() !== "" && !models.includes(text);
+  const hint = unlisted ? el("p", { class: "desc", text: "Custom name, not in the fetched list." }) : null;
+  if (allowSame) return [combo, hint];
+  return [
+    el("div", { class: "model-row" },
+      combo,
+      button("Reload models", loadModels, {
+        class: "btn", disabled: state.models.loading || !draftBaseUrl().trim(),
+        // Keeps focus, and an open list, in the input so the click is not lost to a redraw
+        onmousedown: (e) => e.preventDefault(),
+      })),
+    el("p", { class: "desc", role: "status", text: modelStatus() }),
+    hint,
+  ];
 }
 
 // Chips plus an add box for a list of strings, such as allowed hosts.
@@ -3112,6 +3314,8 @@ function renderSaveBar() {
   const n = countChanges(state.saved, state.draft);
   const errors = state.errors;
   const busy = Boolean(state.busy);
+  // Errors from the last Validate or refused save block saving until edits or a new Validate clear them
+  const blocked = state.checked && errors.length > 0;
   const row = el("div", { class: "savebar-row" },
     el("div", { class: "savebar-msg" },
       el("span", { class: "dot" }),
@@ -3122,7 +3326,9 @@ function renderSaveBar() {
     el("div", { class: "actions" },
       button("Discard", discard, { id: "bar-discard", class: "btn ghost", disabled: busy }),
       button(state.busy === "validating" ? "Validating..." : "Validate", runValidate, { id: "bar-validate", disabled: busy }),
-      button(state.busy === "saving" ? "Saving..." : "Save and apply", save, { id: "bar-save", class: "btn primary", disabled: busy })));
+      button(state.busy === "saving" ? "Saving..." : "Save and apply", save, {
+        id: "bar-save", class: "btn primary", disabled: busy || blocked, title: blocked ? "Fix the errors first" : null,
+      })));
   const bar = el("div", { class: "savebar" + (errors.length ? " has-err" : ""), role: "region", "aria-label": "Unsaved changes" }, row);
   if (state.checked) {
     bar.append(
@@ -3138,7 +3344,7 @@ function renderSaveBar() {
           el("h3", { text: "MCP test-connect" }),
           probeLines())),
       el("div", { class: "card-note", style: "padding: 8px 16px", text: errors.length
-        ? "Schema errors block Save and apply. A missing secret or character, and MCP connection failures, are reported but do not block saving."
+        ? "Fix these errors to save. Validate checks again. MCP connection failures are reported but do not block saving."
         : "MCP connection failures are reported but do not block saving." }));
   }
   slot.replaceChildren(bar);

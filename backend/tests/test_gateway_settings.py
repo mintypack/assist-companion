@@ -583,6 +583,18 @@ def test_settings_page_mcp_tools_and_debug_views(tmp_path):
         assert "Coming in the next step." not in page
 
 
+def test_settings_page_model_picker(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        for text in (
+            "Same as conversation model",
+            "Reload models",
+            "not in the fetched list",
+            "/api/settings/llm/models",
+        ):
+            assert text in page
+
+
 def test_settings_page_has_no_svg_fonts_or_inner_html(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
         page = client.get("/settings").text
