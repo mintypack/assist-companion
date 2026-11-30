@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import sys
 import time
@@ -318,6 +319,61 @@ async def test_failed_first_connect_is_retried(tmp_path: Path) -> None:
         assert await m.call("fx__echo", {"text": "late"}) == "late"
     finally:
         await m.aclose()
+
+
+def manager_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "companion.mcp_manager" and r.levelno == logging.WARNING
+    ]
+
+
+@pytest.mark.anyio
+async def test_repeated_connect_failure_warns_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg = McpServerConfig(type="stdio", command="/nonexistent/cmd")
+    m = McpManager(
+        {"bad": cfg},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+        reconnect_delay=0.01,
+        reconnect_max_delay=0.01,
+    )
+    attempts: list[datetime | None] = []
+    with caplog.at_level(logging.INFO, logger="companion.mcp_manager"):
+        await m.start()
+        try:
+            await wait_for(
+                lambda: attempts.append(m.status()[0].last_attempt) or len(set(attempts)) >= 4
+            )
+        finally:
+            await m.aclose()
+    assert len(manager_warnings(caplog)) == 1
+
+
+@pytest.mark.anyio
+async def test_recovery_after_failure_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg = stdio_cfg(
+        args=["-c", FAIL_FIRST, str(tmp_path / "marker"), str(FIXTURES / "stdio_server.py")],
+    )
+    m = McpManager(
+        {"fx": cfg},
+        SecretStore(tmp_path / "s", environ={}),
+        tmp_path / "oauth",
+        reconnect_delay=0.05,
+    )
+    with caplog.at_level(logging.INFO, logger="companion.mcp_manager"):
+        await m.start()
+        try:
+            await wait_connected(m)
+        finally:
+            await m.aclose()
+    [failed, recovered] = manager_warnings(caplog)
+    assert "fx failed" in failed and "fx recovered" in recovered
 
 
 @pytest.mark.anyio

@@ -76,6 +76,8 @@ class _Server:
     retry: asyncio.Event = field(default_factory=asyncio.Event)
     connecting: bool = False
     stopping: bool = False
+    # The last error logged as a warning, so a server that keeps failing the same way warns once
+    warned: str | None = None
 
 
 def auth_kind(
@@ -242,6 +244,7 @@ class McpManager:
         server.status.error = error
         server.status.connected_since = None
         logger.warning("MCP server %s lost: %s", server.name, error)
+        server.warned = error
         server.wake.set()
 
     def _format(self, result: CallToolResult) -> str:
@@ -366,6 +369,9 @@ class McpManager:
                 # A wake during the connect is answered by this connect, not by the next backoff
                 server.retry.clear()
                 self._publish(server, client, listed, attempt_start)
+                if server.warned is not None:
+                    logger.warning("MCP server %s recovered", server.name)
+                    server.warned = None
                 current = client
                 connected = True
                 if not ready.done():
@@ -387,7 +393,12 @@ class McpManager:
                 server.status.error = NEEDS_LOGIN_ERROR
                 logger.info("MCP server %s needs sign-in", server.name)
             else:
+                error = describe_error(exc)
                 server.status.state = "error"
-                server.status.error = describe_error(exc)
-                logger.warning("MCP server %s failed: %s", server.name, server.status.error)
+                server.status.error = error
+                if error == server.warned:
+                    logger.info("MCP server %s still failing: %s", server.name, error)
+                else:
+                    logger.warning("MCP server %s failed: %s", server.name, error)
+                    server.warned = error
         return connected
