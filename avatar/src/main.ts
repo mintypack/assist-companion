@@ -2,17 +2,20 @@ import "./styles.css";
 import { el } from "./dom";
 import type { CharacterInfo } from "./protocol";
 import { type SocketStatus, StageSocket } from "./socket";
+import { Stage } from "./stage";
+import { DesktopPanel } from "./ui/desktop";
+import {
+  applyTheme,
+  attachSettingsSheet,
+  type DeviceSettings,
+  loadSettings,
+  saveSettings,
+  settingsForm,
+} from "./ui/settings";
 
 type Layout = "app" | "desktop";
 
-const layout: Layout =
-  new URLSearchParams(location.search).get("client") === "app" ? "app" : "desktop";
-const root = document.getElementById("stage") as HTMLElement;
-root.classList.add(layout);
-
-const nameLabel = el("div", { class: "name", text: "..." });
-const statusLabel = el("div", { class: "status", text: "connecting" });
-root.append(nameLabel, statusLabel);
+const CHARACTER_RETRY_MS = 5000;
 
 const STATUS_TEXT: Record<SocketStatus, string> = {
   open: "connected",
@@ -20,30 +23,127 @@ const STATUS_TEXT: Record<SocketStatus, string> = {
   unauthorized: "token required",
 };
 
-async function loadCharacter(): Promise<void> {
-  const response = await fetch("/api/stage/character");
-  if (!response.ok) {
-    nameLabel.textContent = "No character";
-    return;
+const layout: Layout =
+  new URLSearchParams(location.search).get("client") === "app" ? "app" : "desktop";
+const root = document.getElementById("stage") as HTMLElement;
+root.classList.add(layout);
+
+const waiting = el("div", { class: "waiting", text: "Loading the character..." });
+root.append(waiting);
+
+// Fetch the active character, retrying while the backend is not ready.
+async function fetchCharacter(): Promise<CharacterInfo> {
+  for (;;) {
+    try {
+      const response = await fetch("/api/stage/character");
+      if (response.ok) return (await response.json()) as CharacterInfo;
+      const body = (await response.json().catch(() => null)) as { error?: string } | null;
+      waiting.textContent = body?.error ?? `Character request failed: ${response.status}`;
+    } catch {
+      waiting.textContent = "Cannot reach the backend";
+    }
+    await new Promise((resolve) => setTimeout(resolve, CHARACTER_RETRY_MS));
   }
-  const character = (await response.json()) as CharacterInfo;
-  nameLabel.textContent = character.name;
 }
 
-const scheme = location.protocol === "https:" ? "wss://" : "ws://";
-const socket = new StageSocket({
-  url: `${scheme}${location.host}/ws`,
-  device: layout === "app" ? "Tablet" : "Desktop",
-  onMessage: () => {},
-  onBinary: () => {},
-  onStatus: (status) => {
-    statusLabel.textContent = STATUS_TEXT[status];
-    if (status === "unauthorized") {
-      const token = prompt("Access token");
-      if (token) socket.setToken(token);
-    }
-  },
-});
+// An in-page token field shown after the server closes with 4401.
+function tokenPrompt(onToken: (token: string) => void): { show(): void } {
+  const input = el("input", { type: "password", placeholder: "Access token" });
+  const form = el(
+    "form",
+    { class: "token-form", hidden: true },
+    el("label", { text: "This backend needs an access token." }),
+    input,
+    el("button", { type: "submit", text: "Connect" }),
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const token = input.value.trim();
+    if (token === "") return;
+    form.hidden = true;
+    input.value = "";
+    onToken(token);
+  });
+  root.append(form);
+  return {
+    show() {
+      form.hidden = false;
+      input.focus();
+    },
+  };
+}
 
-void loadCharacter();
-socket.connect();
+// The app layout waits for one tap before playing audio (WebView autoplay policy).
+function tapToStart(onTap: () => void): void {
+  const overlay = el("button", { type: "button", class: "tap-to-start", text: "Tap to start" });
+  overlay.addEventListener("click", () => {
+    onTap();
+    overlay.remove();
+  });
+  root.append(overlay);
+}
+
+async function boot(): Promise<void> {
+  const info = await fetchCharacter();
+  waiting.remove();
+  let settings: DeviceSettings = loadSettings(info);
+  applyTheme(settings.theme);
+
+  const frame = el("div", { class: "stage-frame" });
+  const stage = new Stage(frame, info, settings);
+  const resumeAudio = () => void stage.resumeAudio();
+  let panel: DesktopPanel | null = null;
+  const connection = el("div", { class: "connection", text: "connecting" });
+
+  const socket = new StageSocket({
+    url: `${location.protocol === "https:" ? "wss://" : "ws://"}${location.host}/ws`,
+    device: settings.device,
+    onMessage: (m) => {
+      panel?.logIn(m);
+      stage.handle(m);
+      panel?.handle(m);
+    },
+    onBinary: (data) => {
+      panel?.logIn(data);
+      stage.binary(data);
+    },
+    onStatus: (status) => {
+      connection.textContent = STATUS_TEXT[status];
+      connection.hidden = status === "open";
+      panel?.setStatus(STATUS_TEXT[status]);
+      if (status === "unauthorized") token.show();
+    },
+    onSend: (data) => panel?.logOut(data),
+  });
+  const token = tokenPrompt((value) => socket.setToken(value));
+
+  const form = settingsForm(settings, (next) => {
+    const renamed = next.device !== settings.device;
+    settings = next;
+    saveSettings(settings);
+    applyTheme(settings.theme);
+    stage.setSettings(settings);
+    if (renamed) socket.setDevice(settings.device);
+  });
+
+  if (layout === "app") {
+    root.append(frame, connection);
+    attachSettingsSheet(root, form);
+    tapToStart(resumeAudio);
+  } else {
+    panel = new DesktopPanel({
+      frame,
+      settings: form,
+      send: (message) => socket.send(message),
+      sendBinary: (data) => socket.sendBinary(data),
+      resumeAudio,
+      onMicLevel: (level) => stage.setMicLevel(level),
+    });
+    root.append(el("div", { class: "frame-area" }, frame), panel.element);
+    document.addEventListener("pointerdown", resumeAudio, { once: true });
+    document.addEventListener("keydown", resumeAudio, { once: true });
+  }
+  socket.connect();
+}
+
+void boot();

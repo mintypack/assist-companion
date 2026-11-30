@@ -8,6 +8,8 @@ export interface StageSocketOptions {
   onMessage(message: ServerMessage): void;
   onBinary(data: ArrayBuffer): void;
   onStatus(status: SocketStatus): void;
+  // Called with each message or binary frame actually sent.
+  onSend?(data: ClientMessage | ArrayBuffer): void;
   WebSocketImpl?: typeof WebSocket;
 }
 
@@ -17,20 +19,21 @@ const RECONNECT_MS = 2000;
 
 export class StageSocket {
   private socket: WebSocket | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private unauthorized = false;
+  private device: string;
 
-  constructor(private readonly opts: StageSocketOptions) {}
+  constructor(private readonly opts: StageSocketOptions) {
+    this.device = opts.device;
+  }
 
   connect(): void {
+    this.unauthorized = false;
     const Impl = this.opts.WebSocketImpl ?? WebSocket;
     const socket = new Impl(this.opts.url);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     socket.onopen = () => {
-      const hello: ClientMessage = { type: "hello", stage: true, device: this.opts.device };
-      const token = readToken();
-      if (token !== null) hello.token = token;
-      this.send(hello);
+      this.sendHello();
       this.opts.onStatus("open");
     };
     socket.onmessage = (event: MessageEvent) => {
@@ -43,28 +46,45 @@ export class StageSocket {
     socket.onclose = (event: CloseEvent) => {
       this.socket = null;
       if (event.code === UNAUTHORIZED) {
+        this.unauthorized = true;
         this.opts.onStatus("unauthorized");
         return;
       }
       this.opts.onStatus("closed");
-      this.reconnectTimer = setTimeout(() => this.connect(), RECONNECT_MS);
+      setTimeout(() => this.connect(), RECONNECT_MS);
     };
   }
 
   send(message: ClientMessage): void {
-    if (this.socket?.readyState === 1) this.socket.send(JSON.stringify(message));
+    if (this.socket?.readyState !== 1) return;
+    this.socket.send(JSON.stringify(message));
+    this.opts.onSend?.(message);
   }
 
   sendBinary(data: ArrayBuffer): void {
-    if (this.socket?.readyState === 1) this.socket.send(data);
+    if (this.socket?.readyState !== 1) return;
+    this.socket.send(data);
+    this.opts.onSend?.(data);
   }
 
-  // Store a new token and reconnect after an unauthorized close
+  // Rename this device and tell the server when connected
+  setDevice(device: string): void {
+    this.device = device;
+    this.sendHello();
+  }
+
+  // Store a new token and reconnect, only after an unauthorized close
   setToken(token: string): void {
+    if (!this.unauthorized) return;
     localStorage.setItem(TOKEN_KEY, token);
-    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = null;
     this.connect();
+  }
+
+  private sendHello(): void {
+    const hello: ClientMessage = { type: "hello", stage: true, device: this.device };
+    const token = readToken();
+    if (token !== null) hello.token = token;
+    this.send(hello);
   }
 }
 

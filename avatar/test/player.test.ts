@@ -272,4 +272,27 @@ describe("SegmentPlayer", () => {
     player.audio(pcm(1));
     expect(out.scheduled).toEqual([]);
   });
+
+  it("calls the global timer functions unbound, as browsers require", () => {
+    const realSet = setTimeout;
+    const realClear = clearTimeout;
+    // Browsers throw "Illegal invocation" when setTimeout runs with another object as this.
+    vi.stubGlobal("setTimeout", function (this: unknown, fn: () => void, ms: number) {
+      if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+      return realSet(fn, ms);
+    });
+    vi.stubGlobal("clearTimeout", function (this: unknown, timer: ReturnType<typeof setTimeout>) {
+      if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+      realClear(timer);
+    });
+    try {
+      const { player, started } = setup();
+      player.segment(seg(1, "Hello there.", false));
+      vi.advanceTimersByTime(0);
+      expect(started.map((s) => s.id)).toEqual([1]);
+      player.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

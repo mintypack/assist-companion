@@ -37,8 +37,9 @@ export class SegmentPlayer {
   constructor(
     private readonly out: AudioOut,
     private readonly hooks: PlayerHooks,
-    private readonly setTimer: SetTimer = setTimeout,
-    private readonly clearTimer: ClearTimer = clearTimeout,
+    // Wrapped so the browser timer functions are not called with the player as this.
+    private readonly setTimer: SetTimer = (fn, ms) => setTimeout(fn, ms),
+    private readonly clearTimer: ClearTimer = (timer) => clearTimeout(timer),
   ) {}
 
   get playing(): boolean {

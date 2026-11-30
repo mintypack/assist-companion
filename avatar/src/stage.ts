@@ -1,0 +1,201 @@
+import { WebAudioOut } from "./audio-out";
+import { el } from "./dom";
+import { characterArea, effectiveFraming, orientation } from "./layout";
+import { SegmentPlayer } from "./player";
+import type { CharacterInfo, Segment, ServerMessage, ServerState } from "./protocol";
+import { createRenderer } from "./renderers/index";
+import type { Area, Renderer } from "./renderers/types";
+import { Captions } from "./ui/captions";
+import { CardHost } from "./ui/cards";
+import { Effects } from "./ui/effects";
+import type { DeviceSettings } from "./ui/settings";
+import { visualState } from "./visual-state";
+
+// The character with its captions, state effects and cards, driven by server messages.
+export class Stage {
+  private readonly out = new WebAudioOut();
+  private readonly player: SegmentPlayer;
+  private readonly captions = new Captions();
+  private readonly effects = new Effects();
+  private readonly cards: CardHost;
+  private readonly characterHost = el("div", { class: "character" });
+  private readonly overlay = el("div", { class: "overlay" });
+  private readonly cardArea = el("div", { class: "card-area" });
+  private renderer: Renderer | null = null;
+  private server: ServerState = "idle";
+  private emotion = "neutral";
+  private lipSyncFrame = 0;
+
+  constructor(
+    private readonly host: HTMLElement,
+    info: CharacterInfo,
+    private settings: DeviceSettings,
+  ) {
+    this.player = new SegmentPlayer(this.out, {
+      onStart: (seg) => this.onSegmentStart(seg),
+      onDrained: () => this.onDrained(),
+    });
+    this.cards = new CardHost(this.cardArea, () => this.resize());
+    host.classList.add("stage");
+    this.overlay.append(this.effects.element, this.captions.element);
+    host.append(this.characterHost, this.overlay, this.cardArea);
+    new ResizeObserver(() => this.resize()).observe(host);
+    this.updateVisual();
+    void this.loadRenderer(info);
+  }
+
+  // Browsers keep audio suspended until a user gesture calls this.
+  resumeAudio(): Promise<void> {
+    return this.out.resume();
+  }
+
+  setSettings(settings: DeviceSettings): void {
+    this.settings = settings;
+    this.resize();
+  }
+
+  // Mic level for the listening bars, or null when no mic is running.
+  setMicLevel(level: number | null): void {
+    this.effects.setMicLevel(level);
+  }
+
+  handle(m: ServerMessage): void {
+    switch (m.type) {
+      case "state":
+        if (this.server === "idle" && (m.state === "listening" || m.state === "thinking")) {
+          this.newTurn();
+        }
+        this.server = m.state;
+        break;
+      case "tool":
+        if (m.status === "start") this.effects.setTool(m.name);
+        break;
+      case "card":
+        this.cards.add(m);
+        break;
+      case "segment":
+        this.player.segment(m);
+        break;
+      case "segment_end":
+        this.player.segmentEnd(m.id);
+        break;
+      case "transcript":
+        this.captions.transcript(m.text);
+        break;
+      case "stop":
+        this.player.stop();
+        this.captions.clear();
+        break;
+      case "stand_down":
+        this.player.stop();
+        this.server = "idle";
+        break;
+    }
+    this.updateVisual();
+  }
+
+  binary(data: ArrayBuffer): void {
+    this.player.audio(data);
+  }
+
+  // Recompute the character area from the host size and the card on screen.
+  resize(): void {
+    const width = this.host.clientWidth;
+    const height = this.host.clientHeight;
+    if (width === 0 || height === 0) return;
+    const orient = orientation(width, height);
+    const card = this.cards.visible;
+    const area = characterArea({ width, height }, card);
+    const framing = effectiveFraming(orient, card, this.settings.framing[orient]);
+    this.host.classList.toggle("portrait", orient === "portrait");
+    this.host.classList.toggle("landscape", orient === "landscape");
+    this.host.classList.toggle("with-card", card);
+    placeOverlay(this.overlay, area);
+    this.renderer?.setFrame(area, framing);
+  }
+
+  private async loadRenderer(info: CharacterInfo): Promise<void> {
+    if (info.avatar === null) {
+      this.showError(`${info.name} has no avatar`);
+      return;
+    }
+    let renderer: Renderer;
+    try {
+      renderer = await createRenderer(info.avatar.kind, this.characterHost);
+    } catch (error) {
+      this.showError(errorText(error));
+      return;
+    }
+    try {
+      await renderer.load(info);
+    } catch (error) {
+      renderer.destroy();
+      this.showError(errorText(error));
+      return;
+    }
+    this.renderer = renderer;
+    renderer.setEmotion(this.emotion);
+    this.updateVisual();
+    this.resize();
+  }
+
+  private showError(text: string): void {
+    this.host.append(el("div", { class: "stage-error", text }));
+  }
+
+  private newTurn(): void {
+    this.player.stop();
+    this.cards.clear();
+    this.captions.clear();
+    this.setEmotion("neutral");
+  }
+
+  private onSegmentStart(seg: Segment): void {
+    this.setEmotion(seg.emotion);
+    this.captions.show(seg.text);
+    this.cards.reveal(seg.cards);
+    this.updateVisual();
+  }
+
+  private onDrained(): void {
+    this.captions.drained();
+    this.cards.scheduleTimeout(this.settings.cardTimeout);
+    this.updateVisual();
+  }
+
+  private setEmotion(emotion: string): void {
+    this.emotion = emotion;
+    this.renderer?.setEmotion(emotion);
+  }
+
+  private updateVisual(): void {
+    const state = visualState(this.server, this.player.playing);
+    this.renderer?.setState(state);
+    this.effects.setState(state);
+    if (this.player.playing && this.lipSyncFrame === 0) {
+      this.lipSyncFrame = requestAnimationFrame(this.lipSync);
+    }
+  }
+
+  // Drive the mouth from the output level every frame while reply audio plays.
+  private lipSync = (): void => {
+    if (!this.player.playing) {
+      this.lipSyncFrame = 0;
+      this.renderer?.setMouth(0);
+      return;
+    }
+    this.renderer?.setMouth(this.out.level());
+    this.lipSyncFrame = requestAnimationFrame(this.lipSync);
+  };
+}
+
+function placeOverlay(overlay: HTMLElement, area: Area): void {
+  overlay.style.left = `${area.x}px`;
+  overlay.style.top = `${area.y}px`;
+  overlay.style.width = `${area.width}px`;
+  overlay.style.height = `${area.height}px`;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

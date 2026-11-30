@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ServerMessage } from "../src/protocol";
+import type { ClientMessage, ServerMessage } from "../src/protocol";
 import { StageSocket } from "../src/socket";
 
 class FakeSocket {
@@ -34,15 +34,17 @@ function setup() {
   const messages: ServerMessage[] = [];
   const binaries: ArrayBuffer[] = [];
   const statuses: string[] = [];
+  const sent: (ClientMessage | ArrayBuffer)[] = [];
   const socket = new StageSocket({
     url: "ws://host/ws",
     device: "Desk",
     onMessage: (m) => messages.push(m),
     onBinary: (b) => binaries.push(b),
     onStatus: (s) => statuses.push(s),
+    onSend: (data) => sent.push(data),
     WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
   });
-  return { socket, messages, binaries, statuses };
+  return { socket, messages, binaries, statuses, sent };
 }
 
 beforeEach(() => {
@@ -135,5 +137,52 @@ describe("StageSocket", () => {
     const buffer = new ArrayBuffer(2);
     socket.sendBinary(buffer);
     expect(fake.sent.slice(1)).toEqual([JSON.stringify({ type: "cancel" }), buffer]);
+  });
+
+  it("ignores setToken unless the last close was unauthorized", () => {
+    const { socket } = setup();
+    socket.connect();
+    socket.setToken("early");
+    expect(FakeSocket.instances).toHaveLength(1);
+    (FakeSocket.instances[0] as FakeSocket).open();
+    socket.setToken("open");
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(localStorage.getItem("companion-token")).toBeNull();
+    (FakeSocket.instances[0] as FakeSocket).close(4401);
+    socket.setToken("first");
+    socket.setToken("second");
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(localStorage.getItem("companion-token")).toBe("first");
+  });
+
+  it("re-sends hello with the new device name", () => {
+    localStorage.setItem("companion-token", "secret");
+    const { socket } = setup();
+    socket.connect();
+    const fake = FakeSocket.instances[0] as FakeSocket;
+    fake.open();
+    socket.setDevice("Kitchen");
+    expect(JSON.parse(fake.sent[1] as string)).toEqual({
+      type: "hello",
+      stage: true,
+      device: "Kitchen",
+      token: "secret",
+    });
+    fake.close(1006);
+    vi.advanceTimersByTime(2000);
+    const next = FakeSocket.instances[1] as FakeSocket;
+    next.open();
+    expect(JSON.parse(next.sent[0] as string).device).toBe("Kitchen");
+  });
+
+  it("reports what it sends, and only what it sends", () => {
+    const { socket, sent } = setup();
+    socket.connect();
+    const fake = FakeSocket.instances[0] as FakeSocket;
+    socket.send({ type: "cancel" });
+    fake.open();
+    const buffer = new ArrayBuffer(2);
+    socket.sendBinary(buffer);
+    expect(sent).toEqual([{ type: "hello", stage: true, device: "Desk" }, buffer]);
   });
 });
