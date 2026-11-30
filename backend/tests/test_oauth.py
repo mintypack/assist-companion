@@ -73,6 +73,38 @@ async def test_storage_ignores_client_for_other_redirect(tmp_path: Path) -> None
     assert await storage.get_client_info() is None
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("variant", ["http://X/mcp", "http://x/mcp/", "HTTP://x:80/mcp"])
+async def test_login_survives_url_spelling_changes(tmp_path: Path, variant: str) -> None:
+    await FileTokenStorage(tmp_path / "x.json", URL).set_tokens(OAuthToken(access_token="acc"))
+    tokens = await FileTokenStorage(tmp_path / "x.json", variant).get_tokens()
+    assert tokens is not None and tokens.access_token == "acc"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("other", ["http://x/other", "https://x/mcp", "http://x:8080/mcp"])
+async def test_login_is_absent_for_another_url(tmp_path: Path, other: str) -> None:
+    await FileTokenStorage(tmp_path / "x.json", URL).set_tokens(OAuthToken(access_token="acc"))
+    assert await FileTokenStorage(tmp_path / "x.json", other).get_tokens() is None
+
+
+@pytest.mark.anyio
+async def test_probe_without_stored_login_writes_nothing(tmp_path: Path) -> None:
+    storage = oauth._ProbeStorage(tmp_path / "staged.json", URL)
+    await storage.set_client_info(client())
+    info = await storage.get_client_info()
+    assert info is not None and info.client_id == "c1"
+    assert not storage.path.exists()
+
+
+@pytest.mark.anyio
+async def test_probe_refreshing_stored_login_writes_it(tmp_path: Path) -> None:
+    await FileTokenStorage(tmp_path / "x.json", URL).set_tokens(OAuthToken(access_token="old"))
+    await oauth._ProbeStorage(tmp_path / "x.json", URL).set_tokens(OAuthToken(access_token="new"))
+    tokens = await FileTokenStorage(tmp_path / "x.json", URL).get_tokens()
+    assert tokens is not None and tokens.access_token == "new"
+
+
 def test_client_metadata_auth_method() -> None:
     public = client_metadata(None)
     assert public.client_name == "Companion"

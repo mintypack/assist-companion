@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from mcp.client.auth import (
     OAuthClientProvider,
@@ -82,6 +82,31 @@ class _SdkLogFilter(logging.Filter):
 
 
 logging.getLogger("mcp.client.auth.oauth2").addFilter(_SdkLogFilter())
+
+
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def same_server(a: str | None, b: str | None) -> bool:
+    """Tell whether two server URLs name the same endpoint, ignoring the case of the scheme
+    and host, a default port, and a trailing slash."""
+    if a is None or b is None:
+        return a == b
+    return _comparable(a) == _comparable(b)
+
+
+def _comparable(url: str) -> str:
+    parts = urlsplit(url.strip())
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        return url
+    netloc = host if port is None or port == DEFAULT_PORTS.get(scheme) else f"{host}:{port}"
+    if parts.username is not None:
+        netloc = f"{parts.username}@{netloc}"
+    return urlunsplit((scheme, netloc, parts.path.rstrip("/"), parts.query, ""))
 
 
 class FileTokenStorage(TokenStorage):
@@ -182,7 +207,7 @@ class FileTokenStorage(TokenStorage):
     def _own(self) -> dict[str, Any]:
         """The stored data when it belongs to this server URL, otherwise an empty login."""
         data = self._load()
-        if self.server_url is None or data.get("server_url") == self.server_url:
+        if self.server_url is None or same_server(data.get("server_url"), self.server_url):
             return data
         return {"server_url": self.server_url}
 
@@ -206,8 +231,10 @@ class FileTokenStorage(TokenStorage):
 
 
 class _ProbeStorage(FileTokenStorage):
-    """Storage for a test connect. A login stored for another URL belongs to the running
-    server, so writes for the probed URL are kept in memory instead of replacing it."""
+    """Storage for a test connect. Writes reach the file only when they refresh a login
+    already stored for the probed URL, since a rotated refresh token must not be lost. Any
+    other write, such as a client registered for a server that is not saved yet, or one
+    for a URL whose stored login belongs to the running server, is kept in memory."""
 
     def __init__(self, path: Path, server_url: str) -> None:
         super().__init__(path, server_url)
@@ -220,7 +247,11 @@ class _ProbeStorage(FileTokenStorage):
 
     def _save(self, data: dict[str, Any]) -> None:
         stored = self._load()
-        if self._memory is None and (not stored or stored.get("server_url") == self.server_url):
+        if (
+            self._memory is None
+            and stored
+            and same_server(stored.get("server_url"), self.server_url)
+        ):
             super()._save(data)
             return
         self._memory = {**data, "server_url": self.server_url}
