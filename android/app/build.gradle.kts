@@ -1,0 +1,28 @@
+plugins {
+    alias(libs.plugins.android.application)
+}
+
+android {
+    namespace = "io.github.mintypack.companion"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "io.github.mintypack.companion"
+        minSdk = 34
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // sherpa-onnx library (Kotlin API and native libraries), placed by scripts/fetch-native.sh
+    implementation(files("libs/sherpa-onnx.aar"))
+    implementation(libs.okhttp)
+    testImplementation(libs.junit)
+}
