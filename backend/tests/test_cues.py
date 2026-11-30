@@ -17,7 +17,7 @@ def run(deltas, emotions=EMOTIONS):
 
 def test_split_tag_across_deltas():
     text, segments = run(["Hi [jo", "y] there. Bye", "."])
-    assert text == "Hi  there. Bye."
+    assert text == "Hi there. Bye."
     assert segments == [Segment("Hi there.", "joy", 0), Segment("Bye.", "joy", 0)]
 
 
@@ -38,10 +38,10 @@ def test_unclosed_bracket_flushed():
     chunker = SpeechChunker(EMOTIONS)
     first = chunker.feed("Price is [")
     second = chunker.feed("about")
-    assert first.text == "Price is "
+    assert first.text == "Price is"
     assert second.text == ""
     last = chunker.finish()
-    assert last.text == "[about"
+    assert last.text == " [about"
     assert last.segments == [Segment("Price is [about", "neutral", 0)]
 
 
@@ -56,15 +56,15 @@ def test_long_bracket_released():
 
 def test_bracket_with_invalid_char_restarts_tag():
     text, segments = run(["See [x [joy] done."])
-    assert text == "See [x  done."
+    assert text == "See [x done."
     assert segments == [Segment("See [x done.", "joy", 0)]
 
 
 def test_card_cue_counts():
     text, segments = run(["Here it is [card]. And [card] more."])
-    assert text == "Here it is . And  more."
+    assert text == "Here it is. And more."
     assert [s.cards for s in segments] == [1, 1]
-    assert [s.text for s in segments] == ["Here it is .", "And more."]
+    assert [s.text for s in segments] == ["Here it is.", "And more."]
 
 
 def test_cue_only_reply():
@@ -155,3 +155,22 @@ def test_emotion_carries():
 def test_last_emotion_in_segment_wins():
     _, segments = run(["[joy] Mixed [sad] feelings here."])
     assert segments == [Segment("Mixed feelings here.", "sad", 0)]
+
+
+def test_cue_removes_one_adjacent_space():
+    assert run(["[joy] Hi."]) == ("Hi.", [Segment("Hi.", "joy", 0)])
+    assert run(["Great [joy] news."]) == ("Great news.", [Segment("Great news.", "joy", 0)])
+    assert run(["Here [card]."]) == ("Here.", [Segment("Here.", "neutral", 1)])
+    assert run(["Here it is [card]"]) == ("Here it is", [Segment("Here it is", "neutral", 1)])
+
+
+def test_cue_spacing_across_deltas():
+    for deltas in (["Here ", "[card]", "."], ["Here [ca", "rd", "]", "."], ["Here [card", "]."]):
+        assert run(deltas) == ("Here.", [Segment("Here.", "neutral", 1)])
+    assert run(["Great ", "[joy]", " news."])[0] == "Great news."
+    assert run(["[joy]", " Hi."])[0] == "Hi."
+
+
+def test_cue_spacing_streamed_by_character_matches_single_delta():
+    reply = "Sure [joy] thing, here [card]. And [sad] more [card]!"
+    assert run(list(reply)) == run([reply])

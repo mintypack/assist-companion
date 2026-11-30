@@ -90,6 +90,7 @@ html,body{margin:0;height:100%}
 .msg.assistant{align-self:flex-start;background:var(--panel);border:1px solid var(--border);box-shadow:var(--shadow);border-bottom-left-radius:4px}
 .msg.tool{align-self:flex-start;padding:2px 4px;color:var(--muted);font-family:var(--mono);font-size:12px}
 .msg.tool.failed{color:var(--err)}
+.msg.card{align-self:flex-start;background:var(--panel-2);border:1px solid var(--border);font-size:13px}
 .msg.error{align-self:stretch;max-width:none;background:var(--err-soft);color:var(--err);font-size:13px}
 .composer{display:flex;gap:8px;padding:8px;background:var(--panel);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow)}
 .composer .input{border-color:transparent;background:transparent}
@@ -198,6 +199,9 @@ html,body{margin:0;height:100%}
       const labels = { start: "using", done: "used", error: "failed" };
       const line = addLine("tool", (labels[message.status] || message.status) + " " + message.name);
       if (message.status === "error") line.classList.add("failed");
+      reply = null;
+    } else if (message.type === "card") {
+      addLine("card", message.text);
       reply = null;
     } else if (message.type === "error") {
       addLine("error", message.message);

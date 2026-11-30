@@ -95,6 +95,7 @@ def test_chat_page_served(tmp_path):
         page = client.get("/")
         assert page.status_code == 200
         assert "<title>" in page.text
+        assert 'message.type === "card"' in page.text
 
 
 def test_all_clients_share_the_conversation(tmp_path):
@@ -387,7 +388,7 @@ def test_reply_text_is_cleaned(tmp_path):
         c.send_json({"type": "text", "text": "hello"})
         got = receive_until_idle(c)
         deltas = [e["delta"] for e in got if isinstance(e, dict) and e["type"] == "reply_text"]
-        assert "".join(deltas) == " Hi."
+        assert "".join(deltas) == "Hi."
 
 
 def test_working_state_only_to_device(tmp_path):
@@ -441,7 +442,7 @@ def test_card_broadcast_and_reveal(tmp_path):
         got = receive_until_idle(a)
         assert card in got
         [segment] = [e for e in got if isinstance(e, dict) and e["type"] == "segment"]
-        assert segment["cards"] == ["c1"]
+        assert segment["text"] == "Here." and segment["cards"] == ["c1"]
         assert card in receive_until_idle(c)
         assert card in drain(b)
 

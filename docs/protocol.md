@@ -27,7 +27,7 @@ The contract between the backend and its clients (the chat page, the avatar fron
 | Type | Fields | When sent | Status |
 |------|--------|-----------|--------|
 | `state` | `state`: `idle`, `listening`, `thinking`, `working` | `idle` on connect, to every client. In a turn: `thinking` when it starts and `idle` when it ends or is cancelled, to the turn's device and every text client; `working` while a tool runs and `thinking` after it returns, to the turn's device only. `listening` goes to the device that started an utterance. The server never sends `speaking`: the stage page derives it from playback | Implemented (`idle`, `thinking`, `working`); `listening` arrives with voice input |
-| `reply_text` | `delta` (string) | Streamed reply text with cue tags (`[joy]`, `[card]`) removed, to every client | Implemented |
+| `reply_text` | `delta` (string) | Streamed reply text with cue tags (`[joy]`, `[card]`) and one adjacent space removed, to every client | Implemented |
 | `tool` | `name` (exposed tool name), `status`: `start`, `done`, `error` | A tool call started or finished, for display, to every client | Implemented |
 | `card` | `id` (string, for example `c1`), `card_type`: `table` or `list`, `title` (string), `subtitle` (string or null), `data` (object, shape set by `card_type`), `text` (plain-text rendering) | The `show_card` tool succeeded, to every client. The stage page holds the card until a segment reveals it; other clients may show `text` at once | Implemented |
 | `error` | `message` (string) | A turn failed, a message was rejected, or the backend is not configured or restarting, to every client | Implemented |
@@ -35,7 +35,7 @@ The contract between the backend and its clients (the chat page, the avatar fron
 | binary frame | PCM16 mono audio at the segment's `sample_rate` | Reply speech for the last announced `segment`, to the turn's device only | Implemented |
 | `segment_end` | `id` (int) | All audio of that segment has been sent, to the turn's device only | Implemented |
 | `stop` | none | The device's turn was cancelled: drop queued audio now. Followed by `idle` | Implemented |
-| `timing` | `stt_ms`, `first_token_ms`, `first_audio_ms`, `total_ms` (int milliseconds from the turn's start, or null when it never happened) | Before the final `idle` of a device's turn, to that device only. `stt_ms` is null for a typed turn | Implemented |
+| `timing` | `stt_ms`, `first_token_ms`, `first_audio_ms`, `total_ms` (int milliseconds from the turn's start, or null when it never happened) | Before the final `idle` of a device's turn, to that device only. `stt_ms` is null for a typed turn. Not sent when the turn is cancelled or fails with an unexpected error | Implemented |
 | `transcript` | to be defined | Speech-to-text result of the user's utterance | Not implemented yet (phase 3) |
 | `character` | to be defined | The active character pack changed | Not implemented yet (phase 6) |
 | `notify` | to be defined | A proactive turn is starting | Not implemented yet (phase 6) |
@@ -52,8 +52,8 @@ server: {"type":"tool","name":"ha__turn_on","status":"start"}
 server: {"type":"state","state":"working"}
 server: {"type":"tool","name":"ha__turn_on","status":"done"}
 server: {"type":"state","state":"thinking"}
-server: {"type":"reply_text","delta":" Done, "}
-server: {"type":"reply_text","delta":"the lamp is on."}
+server: {"type":"reply_text","delta":"Done,"}
+server: {"type":"reply_text","delta":" the lamp is on."}
 server: {"type":"segment","id":1,"text":"Done, the lamp is on.","emotion":"joy","cards":[],"sample_rate":24000,"audio":true}
 server: <binary PCM16 frames>
 server: {"type":"segment_end","id":1}
@@ -61,12 +61,12 @@ server: {"type":"timing","stt_ms":null,"first_token_ms":420,"first_audio_ms":910
 server: {"type":"state","state":"idle"}
 ```
 
-The model wrote `[joy] Done, the lamp is on.`; the cue sets the segment's emotion and is removed from `reply_text`.
+The model streamed `[joy] Done, ` and `the lamp is on.`; the cue sets the segment's emotion and is removed from `reply_text` with the space after it. Trailing whitespace of a delta is sent with the next one.
 
 ## Rules
 
 - **Devices and broadcasts:** there is one owner and one session, shared by every client. A client that sends `hello` with `stage: true` is a stage device; any other client is a text client. A turn started by a stage device belongs to that device: its `segment`, audio, `segment_end`, `stop`, `timing`, and `state` messages go to it and to no other stage device. `reply_text`, `tool`, `card`, and `error` go to every client. Text clients also receive each turn's `thinking` and `idle`. A turn started by a text client is not spoken anywhere and sends no state to stage devices.
-- **One turn at a time:** a new `text` from any client cancels the running turn. A cancelled turn sends `{"type":"stop"}` to its device, then ends with one `{"type":"state","state":"idle"}`.
+- **One turn at a time:** a new `text` from any client cancels the running turn. A cancelled device turn sends `{"type":"stop"}` to its device, then every cancelled turn ends with one `{"type":"state","state":"idle"}`. A turn cancelled before it started sends only `idle`, since nothing was queued.
 - **Bad messages:** a frame that is not JSON, not an object, has an unknown `type`, or has invalid fields (for example a blank `text`) gets `{"type":"error","message":"bad message"}`. Binary frames get the same reply until audio is implemented. The connection stays open.
 - **Unconfigured backend:** when the config or secrets cannot be loaded, the backend sends `{"type":"error","message":"Backend is not configured: <reason>. Open /settings."}` after the connect `idle`, and answers every `text` with the same message. `cancel` does nothing. The socket stays open; once the settings are fixed and the backend reloads, turns work without reconnecting.
 - **Restarting backend:** a `text` sent while the backend is reloading makes the backend broadcast `{"type":"error","message":"Backend is restarting, try again in a moment."}` to every connected client, not only the sender. Clients may retry.

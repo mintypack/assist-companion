@@ -9,6 +9,7 @@ CARD_CUE = "card"
 NEUTRAL = "neutral"
 TAG_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz_-")
 SENTENCE_TERMINATORS = ".!?"
+CLOSING_PUNCTUATION = ".,!?;:)"
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,10 @@ class SpeechChunker:
     The segment buffer keeps whitespace collapsed (newlines are kept as a single
     marker so they can end a sentence). Cues are stored as (offset, name) pairs
     into that buffer.
+
+    Removing a cue also removes one adjacent space: the space after it, or else
+    the space before it when punctuation or the end of the text follows. Trailing
+    whitespace of a delta is held back until the next one, since it may be that space.
     """
 
     def __init__(self, emotions: Iterable[str]) -> None:
@@ -39,16 +44,26 @@ class SpeechChunker:
         self._cues: list[tuple[int, str]] = []
         self._emotion = NEUTRAL
         self._emitted = False
+        self._after_cue = False
+        self._held_space = ""
 
     def feed(self, delta: str) -> Chunk:
         out: list[str] = []
         for char in delta:
             self._accept(char, out)
+        # A cue may start in the next delta, so trailing whitespace waits for it
+        while out and out[-1].isspace():
+            self._held_space = out.pop() + self._held_space
         return Chunk("".join(out), self._drain(final=False))
 
     def finish(self) -> Chunk:
         out: list[str] = []
         self._release_held(out)
+        if self._after_cue:
+            self._after_cue = False
+            self._drop_space_before_cue(out)
+        out.append(self._held_space)
+        self._held_space = ""
         return Chunk("".join(out), self._drain(final=True))
 
     def _accept(self, char: str, out: list[str]) -> None:
@@ -58,6 +73,7 @@ class SpeechChunker:
                 if name == CARD_CUE or name in self._emotions:
                     self._held = ""
                     self._cues.append((len(self._buffer), name))
+                    self._after_cue = True
                 else:
                     self._held += char
                     self._release_held(out)
@@ -79,7 +95,27 @@ class SpeechChunker:
         for char in held:
             self._add_text(char, out)
 
+    def _drop_space_before_cue(self, out: list[str]) -> None:
+        """Remove the space written just before the last cue, from the output and the buffer."""
+        if self._held_space.endswith(" "):
+            self._held_space = self._held_space[:-1]
+        elif out and out[-1] == " ":
+            out.pop()
+        if self._buffer.endswith(" "):
+            self._buffer = self._buffer[:-1]
+            end = len(self._buffer)
+            self._cues = [(min(pos, end), name) for pos, name in self._cues]
+
     def _add_text(self, char: str, out: list[str]) -> None:
+        if self._after_cue:
+            self._after_cue = False
+            if char == " ":
+                return
+            if char in CLOSING_PUNCTUATION:
+                self._drop_space_before_cue(out)
+        if self._held_space:
+            out.append(self._held_space)
+            self._held_space = ""
         out.append(char)
         if not char.isspace():
             self._buffer += char

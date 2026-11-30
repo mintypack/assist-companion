@@ -136,7 +136,7 @@ async def test_device_turn_speaks_and_sends_timing(tmp_path):
     )
     assert all(isinstance(value, int) for value in (first_token, first_audio, total))
     assert 0 < first_token < first_audio < total
-    assert text_msgs == [THINKING, {"type": "reply_text", "delta": " Hello there."}, IDLE]
+    assert text_msgs == [THINKING, {"type": "reply_text", "delta": "Hello there."}, IDLE]
     assert synthesizer.calls == ["Hello there."]
 
 
