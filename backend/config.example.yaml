@@ -33,7 +33,6 @@ character: default
 #   voice: af_heart
 #   api_key: ""
 #   speed: 1.0
-#   sample_rate: 24000
 
 # IANA timezone used for dates given to the model.
 timezone: UTC

@@ -6,11 +6,9 @@ from typing import Any, Protocol
 
 from companion.cards import CardBoard
 from companion.cues import NEUTRAL, Segment
-from companion.speech import SpeechError, Synthesizer
+from companion.speech import DEFAULT_SAMPLE_RATE, SpeechError, Synthesizer
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_SAMPLE_RATE = 24000
 
 
 class Client(Protocol):
@@ -39,7 +37,6 @@ class SpeechOut:
         self._synthesizer = synthesizer
         self._board = board
         self._clock = clock
-        self._sample_rate = synthesizer.sample_rate if synthesizer else DEFAULT_SAMPLE_RATE
         self._queue: asyncio.Queue[Segment | None] = asyncio.Queue()
         self._finishing = False
         self._next_id = 1
@@ -150,10 +147,16 @@ class SpeechOut:
                 "text": text,
                 "emotion": emotion,
                 "cards": cards,
-                "sample_rate": self._sample_rate,
+                "sample_rate": self._sample_rate(),
                 "audio": audio,
             }
         )
+
+    def _sample_rate(self) -> int:
+        # Read per segment, since a synthesizer learns the rate from each response's audio
+        if self._synthesizer is None:
+            return DEFAULT_SAMPLE_RATE
+        return self._synthesizer.sample_rate
 
     def _take_id(self) -> int:
         segment_id = self._next_id

@@ -400,7 +400,7 @@ def test_stt_tts_sections_optional() -> None:
     config = parse_config(
         minimal(extra={"tts": TTS_FULL, "stt": {"base_url": "http://stt/v1", "model": "w"}})
     )
-    assert config.tts is not None and config.tts.sample_rate == 24000
+    assert config.tts is not None and config.tts.speed is None
     assert config.stt is not None and config.stt.language == "en"
 
     with pytest.raises(ConfigError) as exc:

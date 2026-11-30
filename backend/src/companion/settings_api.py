@@ -430,7 +430,7 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
         return {
             "ms": round((finished - started) * 1000),
             "first_audio_ms": round((first_audio - started) * 1000),
-            "seconds": round(size / 2 / config.sample_rate, 2),
+            "seconds": round(size / 2 / synthesizer.sample_rate, 2),
         }
 
     @router.put("/api/settings/config/raw", response_model=None)

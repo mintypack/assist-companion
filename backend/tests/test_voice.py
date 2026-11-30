@@ -141,6 +141,25 @@ async def test_no_synthesizer() -> None:
     ]
 
 
+class RateFromAudioSynthesizer:
+    """Learns its sample rate from the audio, as a WAV-reading synthesizer does."""
+
+    def __init__(self) -> None:
+        self.sample_rate = 24000
+
+    async def synthesize(self, text: str) -> AsyncIterator[bytes]:
+        self.sample_rate = 44100
+        yield b"\x00\x00"
+
+
+async def test_segment_uses_rate_known_after_first_chunk() -> None:
+    client = FakeClient()
+    out = SpeechOut(client, RateFromAudioSynthesizer(), CardBoard())
+    await out.put(Segment("One.", "neutral", 0))
+    await out.finish()
+    assert client.entries[0] == segment_msg(1, "One.", True, sample_rate=44100)
+
+
 async def test_card_reveal_and_last_segment_reveals_rest() -> None:
     board = CardBoard()
     board.add("list", "First", None, LIST)

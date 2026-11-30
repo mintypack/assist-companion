@@ -130,11 +130,6 @@ class TtsConfig(_Strict):
     speed: float | None = Field(
         default=None, gt=0, description="Speaking speed multiplier. Leave unset for the default."
     )
-    sample_rate: int = Field(
-        default=24000,
-        gt=0,
-        description="Sample rate in Hz of the raw PCM audio the server returns.",
-    )
 
     @field_validator("base_url", "model", "voice")
     @classmethod
