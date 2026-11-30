@@ -26,22 +26,34 @@ export function effectiveFraming(
   return orient === "portrait" && card ? "bust" : device;
 }
 
+// Left and right edges of what the model draws, as fractions of its width.
+export interface Span {
+  left: number;
+  right: number;
+}
+
+const FULL_SPAN: Span = { left: 0, right: 1 };
+
 // Hang the model from just below the top of the area, with the framing's cut point at the bottom.
+// The drawn content, not the whole model canvas, must fit the width and is centred.
 export function placement(
   area: Area,
   framing: Framing,
   cuts: { knees: number; bust: number },
   model: Size,
+  content: Span = FULL_SPAN,
 ): { x: number; y: number; scale: number } {
   const top = 0.04 * area.height;
   const visible = framing === "full" ? 1 : cuts[framing];
   const bottomPad = framing === "full" ? 0.03 * area.height : 0;
+  const contentWidth = (content.right - content.left) * model.width;
   const scale = Math.min(
     (area.height - top - bottomPad) / (model.height * visible),
-    (0.96 * area.width) / model.width,
+    (0.96 * area.width) / contentWidth,
   );
+  const contentCentre = ((content.left + content.right) / 2) * model.width;
   return {
-    x: area.x + (area.width - model.width * scale) / 2,
+    x: area.x + area.width / 2 - contentCentre * scale,
     y: area.y + top,
     scale,
   };

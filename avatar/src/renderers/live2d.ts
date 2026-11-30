@@ -1,6 +1,6 @@
 import { Application, Graphics, Ticker } from "pixi.js";
 import type { Live2DModel, MotionPriority } from "pixi-live2d-display/cubism4";
-import { placement } from "../layout";
+import { placement, type Span } from "../layout";
 import type { Live2DAction, Live2DAvatar, VisualState } from "../protocol";
 import type { Area, CharacterInfo, Framing, Renderer } from "./types";
 
@@ -32,6 +32,18 @@ export function actionFor(map: Record<string, Live2DAction>, key: string): Live2
   return map[key] ?? (key === "working" ? map.thinking : undefined) ?? null;
 }
 
+// The horizontal extent of all drawables, as fractions of the canvas width.
+export function horizontalSpan(bounds: { x: number; width: number }[], canvasWidth: number): Span {
+  if (bounds.length === 0 || canvasWidth <= 0) return { left: 0, right: 1 };
+  let left = Infinity;
+  let right = -Infinity;
+  for (const b of bounds) {
+    left = Math.min(left, b.x);
+    right = Math.max(right, b.x + b.width);
+  }
+  return { left: left / canvasWidth, right: right / canvasWidth };
+}
+
 interface Pose {
   x: number;
   y: number;
@@ -49,6 +61,7 @@ export class Live2DRenderer implements Renderer {
   private model: Live2DModel | null = null;
   private avatar: Live2DAvatar | null = null;
   private size = { width: 0, height: 0 };
+  private content: Span = { left: 0, right: 1 };
   private forcePriority: MotionPriority | undefined;
 
   private state: VisualState = "idle";
@@ -113,6 +126,9 @@ export class Live2DRenderer implements Renderer {
 
     // Bounds at scale 1, before any framing is applied.
     this.size = { width: model.width, height: model.height };
+    // Model canvases often have empty space at the sides, so framing uses the drawn width.
+    const bounds = internal.getDrawableIDs().map((_, i) => internal.getDrawableBounds(i));
+    this.content = horizontalSpan(bounds, internal.originalWidth);
     model.mask = this.mask;
     this.app.stage.addChild(model, this.mask);
     this.model = model;
@@ -194,7 +210,7 @@ export class Live2DRenderer implements Renderer {
 
   private targetPose(): Pose | null {
     if (!this.model || !this.avatar) return null;
-    const pose = placement(this.area, this.framing, this.avatar.framing, this.size);
+    const pose = placement(this.area, this.framing, this.avatar.framing, this.size, this.content);
     return { ...pose, clip: this.area };
   }
 

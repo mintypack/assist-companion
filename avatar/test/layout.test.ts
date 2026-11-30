@@ -72,4 +72,22 @@ describe("placement", () => {
     const p = placement(area, "bust", cuts, { width: 100, height: 200 });
     expect(p.scale).toBeCloseTo((600 - 24) / (200 * 0.5));
   });
+
+  it("limits the scale by the drawn content width, not the canvas width", () => {
+    const narrow = { x: 0, y: 0, width: 200, height: 600 };
+    const p = placement(
+      narrow,
+      "bust",
+      cuts,
+      { width: 100, height: 200 },
+      { left: 0.3, right: 0.7 },
+    );
+    expect(p.scale).toBeCloseTo(4.8);
+  });
+
+  it("centres the drawn content in the area", () => {
+    const p = placement(area, "full", cuts, { width: 100, height: 200 }, { left: 0.1, right: 0.5 });
+    const contentCentre = p.x + 0.3 * 100 * p.scale;
+    expect(contentCentre).toBeCloseTo(500);
+  });
 });
