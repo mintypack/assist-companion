@@ -27,7 +27,13 @@ from companion.paths import Paths
 from companion.secret_store import MissingSecretError, SecretStore
 from companion.session_manager import SessionManager
 from companion.sessions import SessionStore
-from companion.speech import OpenAISynthesizer, OpenAITranscriber, Synthesizer, Transcriber
+from companion.speech import (
+    OpenAISynthesizer,
+    OpenAITranscriber,
+    SpeechError,
+    Synthesizer,
+    Transcriber,
+)
 from companion.tool_usage import ToolUsage
 from companion.voice import Client, SpeechOut
 
@@ -37,13 +43,22 @@ LLMFactory = Callable[[Config, SecretStore], LLMClient]
 SynthFactory = Callable[[Config, SecretStore, Character], Synthesizer | None]
 SttFactory = Callable[[Config, SecretStore], Transcriber | None]
 
+INPUT_SAMPLE_RATE = 16000
+DOUBLE_WAKE_SECONDS = 0.5
+
+LISTENING: dict[str, Any] = {"type": "state", "state": "listening"}
 THINKING: dict[str, Any] = {"type": "state", "state": "thinking"}
 WORKING: dict[str, Any] = {"type": "state", "state": "working"}
 IDLE: dict[str, Any] = {"type": "state", "state": "idle"}
 STOP: dict[str, Any] = {"type": "stop"}
+STAND_DOWN: dict[str, Any] = {"type": "stand_down"}
 RESTARTING: dict[str, Any] = {
     "type": "error",
     "message": "Backend is restarting, try again in a moment.",
+}
+STT_MISSING: dict[str, Any] = {
+    "type": "error",
+    "message": "Voice input needs the stt section in the config. Open /settings.",
 }
 
 
@@ -93,6 +108,10 @@ class TurnRunner:
     Text messages (reply text, tools, cards, errors) go to every client. A turn
     started by a stage device is spoken on that device only: its segments, audio,
     and detailed states go there, while text clients still get thinking and idle.
+
+    A device that starts an utterance is the listener until it ends it. Listening
+    and transcription concern that device only; text clients see the turn from
+    its thinking state on.
     """
 
     def __init__(
@@ -118,6 +137,8 @@ class TurnRunner:
         self._clients: list[Client] = []
         self._task: asyncio.Task[None] | None = None
         self._device: Client | None = None
+        self._listener: Client | None = None
+        self._last_wake: tuple[Client, float] | None = None
         self._submit_lock = asyncio.Lock()
         self._started: asyncio.Task[Any] | None = None
         self._finishing: asyncio.Task[Any] | None = None
@@ -131,6 +152,10 @@ class TurnRunner:
 
         return unsubscribe
 
+    @property
+    def has_transcriber(self) -> bool:
+        return self._transcriber is not None
+
     def close(self) -> None:
         self._closed = True
 
@@ -140,9 +165,66 @@ class TurnRunner:
                 await self._broadcast(RESTARTING)
                 return
             await self.cancel()
+            await self._forget_listener()
             self._device = device
             # Not yielding after this lets a caller subscribe before the turn's first message
             self._task = asyncio.create_task(self._run(text, device), name="turn")
+
+    async def start_utterance(self, device: Client) -> bool:
+        """Make device the listener, or tell it why not; return whether it may stream audio."""
+        async with self._submit_lock:
+            if self._closed:
+                await self._broadcast(RESTARTING)
+                return False
+            if self._transcriber is None:
+                await self._send_to_device(STT_MISSING, device)
+                return False
+            now = self._clock()
+            if self._last_wake is not None:
+                woken, at = self._last_wake
+                # Another device that heard the same wake word already answers
+                if woken is not device and now - at < DOUBLE_WAKE_SECONDS:
+                    await self._send_to_device(STAND_DOWN, device)
+                    return False
+            await self.cancel()
+            if self._listener is not device:
+                await self._forget_listener()
+            self._listener = device
+            self._last_wake = (device, now)
+            await self._send_to_device(LISTENING, device)
+            return True
+
+    async def submit_utterance(self, device: Client, pcm: bytes) -> None:
+        """Transcribe the listener's utterance and run it as a spoken turn on that device."""
+        started_at = self._clock()
+        async with self._submit_lock:
+            transcriber = self._transcriber
+            if self._listener is not device or transcriber is None:
+                await self._send_to_device(IDLE, device)
+                return
+            self._listener = None
+            if self._closed:
+                await self._broadcast(RESTARTING)
+                await self._send_to_device(IDLE, device)
+                return
+            await self.cancel()
+            self._device = device
+            self._task = asyncio.create_task(
+                self._run_utterance(transcriber, pcm, device, started_at), name="turn"
+            )
+
+    async def drop_utterance(self, device: Client) -> None:
+        """End device's utterance without a turn."""
+        async with self._submit_lock:
+            if self._listener is device:
+                self._listener = None
+            await self._send_to_device(IDLE, device)
+
+    async def _forget_listener(self) -> None:
+        listener = self._listener
+        if listener is not None:
+            self._listener = None
+            await self._send_to_device(IDLE, listener)
 
     async def cancel(self) -> None:
         task = self._task
@@ -159,9 +241,47 @@ class TurnRunner:
         if self._started is not task:
             await self._send_state(IDLE, self._device)
 
-    async def _run(self, text: str, device: Client | None) -> None:
+    async def _run_utterance(
+        self, transcriber: Transcriber, pcm: bytes, device: Client, started_at: float
+    ) -> None:
         self._started = asyncio.current_task()
-        started_at = self._clock()
+        try:
+            text = await transcriber.transcribe(pcm, INPUT_SAMPLE_RATE)
+            stt_ms = _elapsed_ms(started_at, self._clock())
+            await self._send_to_device({"type": "transcript", "text": text}, device)
+        except asyncio.CancelledError:
+            # Nothing was queued for playback yet, so idle alone ends the turn
+            self._finishing = asyncio.current_task()
+            await self._send_to_device(IDLE, device)
+            raise
+        except Exception as exc:
+            self._finishing = asyncio.current_task()
+            if isinstance(exc, SpeechError):
+                logger.warning("Speech to text failed: %s", exc)
+                reason = str(exc)
+            else:
+                logger.exception("Speech to text failed")
+                reason = _describe(exc)
+            message = {"type": "error", "message": f"Speech to text failed: {reason}"}
+            await self._send_to_device(message, device)
+            await self._send_to_device(IDLE, device)
+            return
+        if not text:
+            self._finishing = asyncio.current_task()
+            await self._send_to_device(IDLE, device)
+            return
+        await self._run(text, device, started_at, stt_ms)
+
+    async def _run(
+        self,
+        text: str,
+        device: Client | None,
+        started_at: float | None = None,
+        stt_ms: int | None = None,
+    ) -> None:
+        self._started = asyncio.current_task()
+        if started_at is None:
+            started_at = self._clock()
         first_token_at: float | None = None
         self._cards.reset()
         chunker = SpeechChunker(self._emotions)
@@ -188,7 +308,7 @@ class TurnRunner:
                 await speech.finish()
                 timing = {
                     "type": "timing",
-                    "stt_ms": None,
+                    "stt_ms": stt_ms,
                     "first_token_ms": _elapsed_ms(started_at, first_token_at),
                     "first_audio_ms": _elapsed_ms(started_at, speech.first_audio_at),
                     "total_ms": _elapsed_ms(started_at, self._clock()),
@@ -256,6 +376,10 @@ class TurnRunner:
                 self._remove(client)
 
     def _remove(self, client: Client) -> None:
+        if self._listener is client:
+            self._listener = None
+        if self._last_wake is not None and self._last_wake[0] is client:
+            self._last_wake = None
         for index, existing in enumerate(self._clients):
             if existing is client:
                 del self._clients[index]

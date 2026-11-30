@@ -6,7 +6,7 @@ The contract between the backend and its clients (the chat page, the avatar fron
 
 - One WebSocket per client at `ws://<host>:8765/ws` (`COMPANION_PORT` changes the port).
 - Control messages are JSON text frames, each an object with a `type` field.
-- Audio travels as binary frames: reply speech from the server is implemented; utterance audio from the client arrives with voice input.
+- Audio travels as binary frames: utterance audio from a stage device, and reply speech from the server.
 - **Host check (all HTTP and WebSocket requests):** the `Host` header's name, ignoring port and case, must be an IP address, `localhost`, or listed in the config's `allowed_hosts`. Anything else, including a missing `Host`, gets HTTP 421, or a WebSocket close with code 1008 before accepting. This blocks DNS rebinding. `allowed_hosts` is ignored only while `config.yaml` itself cannot be parsed; then connect by IP address or localhost to reach the settings page. Other startup failures (an unset secret, a missing character pack) keep the configured list.
 - **Origin check:** if the handshake has an `Origin` header, its host and port (default port for the scheme when omitted) must equal the `Host` header, or the server closes with code 1008 before accepting. Browser pages must therefore be served by the backend itself. Native clients (the Android app) send no `Origin` and are allowed.
 - **Access token (optional):** when the `WS_TOKEN` environment variable is set, the server sends nothing after accepting until the client's first frame arrives. That frame must be a `hello` whose `token` equals `WS_TOKEN`, within 10 seconds; otherwise the server closes with code 4401. The token travels in the message, not the URL, so it stays out of access logs. Without `WS_TOKEN`, any client that passes the checks above may connect. The chat page asks for the token after a 4401 close and keeps it in the browser's local storage.
@@ -18,25 +18,26 @@ The contract between the backend and its clients (the chat page, the avatar fron
 | `hello` | `device` (string, optional): the device name, for example "Desk"; `stage` (bool, optional): this client is a stage device; `token` (string, optional) | After connecting, to identify the client; must be the first frame when `WS_TOKEN` is set. A later `hello` replaces `device` and `stage` (absent `stage` means false) | Implemented; `token` is checked when `WS_TOKEN` is set, otherwise ignored |
 | `text` | `text` (non-blank string) | The user typed a message; starts a turn, cancelling any running turn. From a stage device it starts a spoken turn on that device | Implemented |
 | `cancel` | none | Stop the running turn (Stop button, barge-in) | Implemented |
-| `audio_start` | to be defined | Before streaming an utterance | Not implemented yet (phase 3) |
-| binary frame | PCM16, 16 kHz, mono | Utterance audio, between `audio_start` and `audio_end` | Not implemented yet (phase 3) |
-| `audio_end` | to be defined | End of the utterance | Not implemented yet (phase 3) |
+| `audio_start` | `sample_rate` (int, must be `16000`) | A stage device starts streaming an utterance (after its wake word). The server answers `state: listening`, or `stand_down`, or an error (see Voice input below) | Implemented |
+| binary frame | PCM16, 16 kHz, mono | Utterance audio, between `audio_start` and `audio_end` | Implemented |
+| `audio_end` | none | End of the utterance: the server transcribes it and runs a spoken turn on the device | Implemented |
 
 ## Server to client
 
 | Type | Fields | When sent | Status |
 |------|--------|-----------|--------|
-| `state` | `state`: `idle`, `listening`, `thinking`, `working` | `idle` on connect, to every client. In a turn: `thinking` when it starts and `idle` when it ends or is cancelled, to the turn's device and every text client; `working` while a tool runs and `thinking` after it returns, to the turn's device only. `listening` goes to the device that started an utterance. The server never sends `speaking`: the stage page derives it from playback | Implemented (`idle`, `thinking`, `working`); `listening` arrives with voice input |
+| `state` | `state`: `idle`, `listening`, `thinking`, `working` | `idle` on connect, to every client. In a turn: `thinking` when it starts and `idle` when it ends or is cancelled, to the turn's device and every text client; `working` while a tool runs and `thinking` after it returns, to the turn's device only. `listening` goes to the device that started an utterance. The server never sends `speaking`: the stage page derives it from playback | Implemented |
 | `reply_text` | `delta` (string) | Streamed reply text with cue tags (`[joy]`, `[card]`) and one adjacent space removed, to every client | Implemented |
 | `tool` | `name` (exposed tool name), `status`: `start`, `done`, `error` | A tool call started or finished, for display, to every client | Implemented |
 | `card` | `id` (string, for example `c1`), `card_type`: `table` or `list`, `title` (string), `subtitle` (string or null), `data` (object, shape set by `card_type`), `text` (plain-text rendering) | The `show_card` tool succeeded, to every client. The stage page holds the card until a segment reveals it; other clients may show `text` at once | Implemented |
-| `error` | `message` (string) | A turn failed, a message was rejected, or the backend is not configured or restarting, to every client | Implemented |
+| `error` | `message` (string) | A turn failed, a message was rejected, or the backend is not configured or restarting, to every client. Voice input errors go to the device only (see Voice input below) | Implemented |
 | `segment` | `id` (int, from 1 per turn), `text` (caption), `emotion` (`neutral` or one of the character's emotions), `cards` (ids revealed by this segment), `sample_rate` (int, Hz), `audio` (bool) | One spoken sentence of the reply, to the turn's device only. `audio: false` means no binary frames follow (no TTS config, or synthesis failed): play the caption and cues on a short timer | Implemented |
 | binary frame | PCM16 mono audio at the segment's `sample_rate` | Reply speech for the last announced `segment`, to the turn's device only | Implemented |
 | `segment_end` | `id` (int) | All audio of that segment has been sent, to the turn's device only | Implemented |
 | `stop` | none | The device's turn was cancelled: drop queued audio now. Followed by `idle` | Implemented |
-| `timing` | `stt_ms`, `first_token_ms`, `first_audio_ms`, `total_ms` (int milliseconds from the turn's start, or null when it never happened) | Before the final `idle` of a device's turn, to that device only. `stt_ms` is null for a typed turn. Not sent when the turn is cancelled or fails with an unexpected error | Implemented |
-| `transcript` | to be defined | Speech-to-text result of the user's utterance | Not implemented yet (phase 3) |
+| `stand_down` | none | Answers an `audio_start` that came within 500 ms of another device's: that device answers instead. Return to idle; the audio of this utterance is ignored | Implemented |
+| `timing` | `stt_ms`, `first_token_ms`, `first_audio_ms`, `total_ms` (int milliseconds from the turn's start, or null when it never happened) | Before the final `idle` of a device's turn, to that device only. A voice turn starts at `audio_end` and `stt_ms` is the speech-to-text time; `stt_ms` is null for a typed turn. Not sent when the turn is cancelled or fails with an unexpected error | Implemented |
+| `transcript` | `text` (string, may be empty) | Speech-to-text result of the device's utterance, to that device only, before the turn's `thinking` | Implemented |
 | `character` | to be defined | The active character pack changed | Not implemented yet (phase 6) |
 | `notify` | to be defined | A proactive turn is starting | Not implemented yet (phase 6) |
 
@@ -63,11 +64,24 @@ server: {"type":"state","state":"idle"}
 
 The model streamed `[joy] Done, ` and `the lamp is on.`; the cue sets the segment's emotion and is removed from `reply_text` with the space after it. Trailing whitespace of a delta is sent with the next one.
 
+A voice turn on the same device starts like this, then continues as above:
+
+```
+device: {"type":"audio_start","sample_rate":16000}
+server: {"type":"state","state":"listening"}
+device: <binary PCM16 frames>
+device: {"type":"audio_end"}
+server: {"type":"transcript","text":"turn on the lamp"}
+server: {"type":"state","state":"thinking"}
+```
+
 ## Rules
 
 - **Devices and broadcasts:** there is one owner and one session, shared by every client. A client that sends `hello` with `stage: true` is a stage device; any other client is a text client. A turn started by a stage device belongs to that device: its `segment`, audio, `segment_end`, `stop`, `timing`, and `state` messages go to it and to no other stage device. `reply_text`, `tool`, `card`, and `error` go to every client. Text clients also receive each turn's `thinking` and `idle`. A turn started by a text client is not spoken anywhere and sends no state to stage devices.
-- **One turn at a time:** a new `text` from any client cancels the running turn. A cancelled device turn sends `{"type":"stop"}` to its device, then every cancelled turn ends with one `{"type":"state","state":"idle"}`. A turn cancelled before it started sends only `idle`, since nothing was queued.
-- **Bad messages:** a frame that is not JSON, not an object, has an unknown `type`, or has invalid fields (for example a blank `text`) gets `{"type":"error","message":"bad message"}`. Binary frames get the same reply until audio is implemented. The connection stays open.
+- **One turn at a time:** a new `text` from any client, or an accepted `audio_start`, cancels the running turn. A cancelled device turn sends `{"type":"stop"}` to its device, then every cancelled turn ends with one `{"type":"state","state":"idle"}`. A turn cancelled before it started sends only `idle`, since nothing was queued.
+- **Voice input:** only a stage device may stream an utterance; `audio_start` from a text client gets `{"type":"error","message":"audio_start needs hello with stage: true"}`. Without an `stt` section in the config, `audio_start` gets `{"type":"error","message":"Voice input needs the stt section in the config. Open /settings."}`. Otherwise the device becomes the listener and gets `listening`, unless another device sent `audio_start` less than 500 ms before: then it gets `stand_down`, and its frames and `audio_end` are ignored silently. A device that sends `audio_start` again restarts its utterance. At `audio_end` the server sends `transcript`, then runs the turn as for `text`. An empty transcript ends with `idle` and no reply; a failed transcription sends `{"type":"error","message":"Speech to text failed: <reason>"}`, then `idle`, both to the device only. Cancelling during transcription sends only `idle`. A `text` from any client while a device is listening sends `idle` to that device, and its later `audio_end` gets only `idle`; so does an `audio_end` after the backend reloaded mid-utterance.
+- **Utterance cap:** an utterance holds at most 60 seconds of audio (1,920,000 bytes). Past that, the server sends `{"type":"error","message":"utterance too long"}` and `idle`, then ignores the frames and `audio_end` of that utterance.
+- **Bad messages:** a frame that is not JSON, not an object, has an unknown `type`, or has invalid fields (for example a blank `text`, or an `audio_start` whose `sample_rate` is not 16000) gets `{"type":"error","message":"bad message"}`. So do binary frames and `audio_end` outside an utterance. The connection stays open.
 - **Unconfigured backend:** when the config or secrets cannot be loaded, the backend sends `{"type":"error","message":"Backend is not configured: <reason>. Open /settings."}` after the connect `idle`, and answers every `text` with the same message. `cancel` does nothing. The socket stays open; once the settings are fixed and the backend reloads, turns work without reconnecting.
-- **Restarting backend:** a `text` sent while the backend is reloading makes the backend broadcast `{"type":"error","message":"Backend is restarting, try again in a moment."}` to every connected client, not only the sender. Clients may retry.
+- **Restarting backend:** a `text`, `audio_start`, or `audio_end` sent while the backend is reloading makes the backend broadcast `{"type":"error","message":"Backend is restarting, try again in a moment."}` to every connected client, not only the sender (an `audio_end` also gets `idle`). Clients may retry.
 - **Slow clients:** a client that does not accept a message within 5 seconds is disconnected so it cannot hold up a turn. Clients should reconnect (the chat page retries every 2 seconds).

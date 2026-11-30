@@ -9,7 +9,7 @@ from typing import Any
 import httpx2
 import pytest
 from conftest import VALID, OAuthMcp, wait_for, write_paths
-from fakes import FakeClient, FakeLLM, FakeSynthesizer, Pause
+from fakes import FakeClient, FakeLLM, FakeSynthesizer, FakeTranscriber, Pause
 
 from companion.agent import Agent
 from companion.cards import CardBoard
@@ -22,7 +22,7 @@ from companion.oauth import OAuthLoginError
 from companion.runtime import Runtime, RuntimeHolder, TurnRunner
 from companion.session_manager import SessionManager
 from companion.sessions import SessionStore
-from companion.speech import Synthesizer
+from companion.speech import SpeechError, Synthesizer, Transcriber
 from companion.tool_usage import ToolUsage
 
 IDLE = {"type": "state", "state": "idle"}
@@ -45,6 +45,7 @@ def runner_with(
     llm: FakeLLM,
     synthesizer: Synthesizer | None = None,
     clock: Callable[[], float] | None = None,
+    transcriber: Transcriber | None = None,
 ) -> tuple[TurnRunner, list[dict[str, Any]]]:
     paths = write_paths(tmp_path)
     config = parse_config(VALID)
@@ -66,6 +67,7 @@ def runner_with(
         cards=board,
         emotions=character.emotions,
         synthesizer=synthesizer,
+        transcriber=transcriber,
         clock=clock or time.monotonic,
     )
     text_client = FakeClient(stage=False)
@@ -183,6 +185,182 @@ async def test_device_turn_cancelled_before_it_runs_sends_idle_to_device(tmp_pat
     await runner.cancel()
     assert device.messages == [IDLE]
     assert text_msgs == [IDLE]
+
+
+LISTENING = {"type": "state", "state": "listening"}
+
+
+@pytest.mark.anyio
+async def test_utterance_turn_sends_transcript_and_stt_timing(tmp_path):
+    llm = FakeLLM([[TextDelta("Noon."), Completion("Noon.", [])]])
+    transcriber = FakeTranscriber("what time is it")
+    runner, text_msgs = runner_with(tmp_path, llm, FakeSynthesizer(), ticking_clock(), transcriber)
+    device = FakeClient()
+    runner.subscribe(device)
+    assert await runner.start_utterance(device) is True
+    await runner.submit_utterance(device, b"\x01\x00\x02\x00")
+    await wait_for(lambda: IDLE in device.messages)
+    assert transcriber.calls == [(b"\x01\x00\x02\x00", 16000)]
+    assert device.messages[:3] == [
+        LISTENING,
+        {"type": "transcript", "text": "what time is it"},
+        THINKING,
+    ]
+    [timing] = [msg for msg in device.messages if msg["type"] == "timing"]
+    stt, first_token, total = timing["stt_ms"], timing["first_token_ms"], timing["total_ms"]
+    assert all(isinstance(value, int) for value in (stt, first_token, total))
+    assert 0 < stt < first_token < total
+    assert text_msgs == [THINKING, {"type": "reply_text", "delta": "Noon."}, IDLE]
+
+
+@pytest.mark.anyio
+async def test_start_utterance_without_transcriber(tmp_path):
+    runner, text_msgs = runner_with(tmp_path, FakeLLM([]))
+    device = FakeClient()
+    runner.subscribe(device)
+    assert await runner.start_utterance(device) is False
+    assert device.messages == [
+        {
+            "type": "error",
+            "message": "Voice input needs the stt section in the config. Open /settings.",
+        }
+    ]
+    assert text_msgs == []
+
+
+@pytest.mark.anyio
+async def test_start_utterance_on_closed_runner(tmp_path):
+    runner, text_msgs = runner_with(tmp_path, FakeLLM([]), transcriber=FakeTranscriber())
+    device = FakeClient()
+    runner.subscribe(device)
+    runner.close()
+    assert await runner.start_utterance(device) is False
+    assert text_msgs == [
+        {"type": "error", "message": "Backend is restarting, try again in a moment."}
+    ]
+
+
+@pytest.mark.anyio
+async def test_double_wake_window(tmp_path):
+    now = 0.0
+    runner, text_msgs = runner_with(
+        tmp_path, FakeLLM([]), clock=lambda: now, transcriber=FakeTranscriber()
+    )
+    a, b = FakeClient(), FakeClient()
+    runner.subscribe(a)
+    runner.subscribe(b)
+    assert await runner.start_utterance(a) is True
+    now = 0.49
+    assert await runner.start_utterance(b) is False
+    assert b.messages == [{"type": "stand_down"}]
+    now = 0.5
+    assert await runner.start_utterance(b) is True
+    assert a.messages == [LISTENING, IDLE]
+    assert b.messages == [{"type": "stand_down"}, LISTENING]
+    await runner.submit_utterance(a, b"\x00\x00")
+    assert a.messages[-1] == IDLE
+    assert text_msgs == []
+
+
+@pytest.mark.anyio
+async def test_same_device_restarts_utterance(tmp_path):
+    runner, _ = runner_with(tmp_path, FakeLLM([]), transcriber=FakeTranscriber())
+    device = FakeClient()
+    runner.subscribe(device)
+    assert await runner.start_utterance(device) is True
+    assert await runner.start_utterance(device) is True
+    assert device.messages == [LISTENING, LISTENING]
+
+
+@pytest.mark.anyio
+async def test_stt_error_goes_to_device(tmp_path):
+    llm = FakeLLM([])
+    transcriber = FakeTranscriber(SpeechError("HTTP 500: boom"))
+    runner, text_msgs = runner_with(tmp_path, llm, transcriber=transcriber)
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.start_utterance(device)
+    await runner.submit_utterance(device, b"\x00\x00")
+    await wait_for(lambda: IDLE in device.messages)
+    assert device.messages == [
+        LISTENING,
+        {"type": "error", "message": "Speech to text failed: HTTP 500: boom"},
+        IDLE,
+    ]
+    assert text_msgs == []
+    assert llm.stream_calls == []
+
+
+@pytest.mark.anyio
+async def test_unexpected_stt_failure_goes_to_device(tmp_path, caplog):
+    transcriber = FakeTranscriber(RuntimeError("socket gone"))
+    runner, text_msgs = runner_with(tmp_path, FakeLLM([]), transcriber=transcriber)
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.start_utterance(device)
+    with caplog.at_level(logging.ERROR):
+        await runner.submit_utterance(device, b"\x00\x00")
+        await wait_for(lambda: IDLE in device.messages)
+    assert device.messages[1:] == [
+        {"type": "error", "message": "Speech to text failed: RuntimeError: socket gone"},
+        IDLE,
+    ]
+    assert text_msgs == []
+    assert any(r.exc_info for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_cancel_during_stt_sends_idle_only(tmp_path):
+    gate = asyncio.Event()
+    llm = FakeLLM([])
+    transcriber = FakeTranscriber("hello", gate)
+    runner, text_msgs = runner_with(tmp_path, llm, transcriber=transcriber)
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.start_utterance(device)
+    await runner.submit_utterance(device, b"\x00\x00")
+    await wait_for(lambda: transcriber.calls != [])
+    await runner.cancel()
+    assert device.messages == [LISTENING, IDLE]
+    assert text_msgs == []
+    assert llm.stream_calls == []
+
+
+@pytest.mark.anyio
+async def test_submit_utterance_from_non_listener_gets_idle(tmp_path):
+    transcriber = FakeTranscriber("hello")
+    runner, text_msgs = runner_with(tmp_path, FakeLLM([]), transcriber=transcriber)
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit_utterance(device, b"\x00\x00")
+    assert device.messages == [IDLE]
+    assert transcriber.calls == []
+    assert text_msgs == []
+
+
+@pytest.mark.anyio
+async def test_drop_utterance_forgets_listener(tmp_path):
+    transcriber = FakeTranscriber("hello")
+    runner, _ = runner_with(tmp_path, FakeLLM([]), transcriber=transcriber)
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.start_utterance(device)
+    await runner.drop_utterance(device)
+    await runner.submit_utterance(device, b"\x00\x00")
+    assert device.messages == [LISTENING, IDLE, IDLE]
+    assert transcriber.calls == []
+
+
+@pytest.mark.anyio
+async def test_unsubscribed_listener_is_forgotten(tmp_path):
+    now = 0.0
+    runner, _ = runner_with(tmp_path, FakeLLM([]), clock=lambda: now, transcriber=FakeTranscriber())
+    a, b = FakeClient(), FakeClient()
+    unsubscribe = runner.subscribe(a)
+    runner.subscribe(b)
+    await runner.start_utterance(a)
+    unsubscribe()
+    assert await runner.start_utterance(b) is True
 
 
 @pytest.mark.anyio

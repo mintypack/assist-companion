@@ -14,7 +14,7 @@ from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
 
 from companion import gateway
-from companion.gateway import create_app
+from companion.gateway import create_app, parse_message
 from companion.llm import Completion, TextDelta, ToolCall
 from companion.runtime import RuntimeHolder
 from companion.sessions import SessionStore
@@ -554,3 +554,18 @@ def test_hello_stage_must_be_bool(tmp_path):
         assert ws.receive_json() == IDLE
         ws.send_json({"type": "hello", "stage": "yes"})
         assert ws.receive_json() == BAD
+
+
+@pytest.mark.parametrize(
+    ("message", "accepted"),
+    [
+        ({"type": "audio_start", "sample_rate": 16000}, True),
+        ({"type": "audio_start"}, False),
+        ({"type": "audio_start", "sample_rate": 8000}, False),
+        ({"type": "audio_start", "sample_rate": 16000.0}, False),
+        ({"type": "audio_start", "sample_rate": "16000"}, False),
+        ({"type": "audio_end"}, True),
+    ],
+)
+def test_parse_audio_messages(message, accepted):
+    assert (parse_message(json.dumps(message)) is not None) is accepted

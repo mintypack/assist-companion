@@ -21,13 +21,17 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from companion.debug import DebugLog, console_handler
 from companion.paths import Paths
-from companion.runtime import IDLE, Runtime, RuntimeHolder
+from companion.runtime import IDLE, INPUT_SAMPLE_RATE, Runtime, RuntimeHolder
 from companion.settings_api import settings_router, validation_error, ws_token
 
 logger = logging.getLogger(__name__)
 
 SEND_TIMEOUT_SECONDS = 5
 BAD_MESSAGE: dict[str, Any] = {"type": "error", "message": "bad message"}
+NOT_STAGE: dict[str, Any] = {"type": "error", "message": "audio_start needs hello with stage: true"}
+TOO_LONG: dict[str, Any] = {"type": "error", "message": "utterance too long"}
+# One minute of PCM16 mono input
+MAX_UTTERANCE_BYTES = INPUT_SAMPLE_RATE * 2 * 60
 POLICY_VIOLATION = 1008
 UNAUTHORIZED = 4401
 AUTH_TIMEOUT_SECONDS = 10
@@ -139,7 +143,10 @@ def parse_message(raw: str) -> dict[str, Any] | None:
     if kind == "text":
         text = message.get("text")
         return message if isinstance(text, str) and text.strip() else None
-    if kind == "cancel":
+    if kind == "audio_start":
+        rate = message.get("sample_rate")
+        return message if isinstance(rate, int) and rate == INPUT_SAMPLE_RATE else None
+    if kind in ("cancel", "audio_end"):
         return message
     return None
 
@@ -147,7 +154,9 @@ def parse_message(raw: str) -> dict[str, Any] | None:
 class Connection:
     """One client socket, subscribed to whichever runtime the holder currently has.
 
-    A stage connection is a device: its own turns are spoken on it.
+    A stage connection is a device: its own turns are spoken on it. It holds the
+    audio of the utterance it is streaming, which survives a runtime reload so the
+    new runtime can answer its end.
     """
 
     def __init__(self, websocket: WebSocket) -> None:
@@ -158,6 +167,9 @@ class Connection:
         self._runtime: Runtime | None = None
         self._unsubscribe: Callable[[], None] | None = None
         self._pending: set[asyncio.Task[None]] = set()
+        self._utterance: bytearray | None = None
+        # Set when the backend refused or dropped the utterance; its audio is ignored
+        self._discarding = False
         self.broken = asyncio.Event()
 
     async def send(self, message: dict[str, Any]) -> None:
@@ -208,6 +220,12 @@ class Connection:
         if message["type"] == "hello":
             self.apply_hello(message)
             return
+        if message["type"] == "audio_start":
+            await self._start_utterance()
+            return
+        if message["type"] == "audio_end":
+            await self._end_utterance()
+            return
         runtime = self._runtime
         if runtime is None:
             return
@@ -219,6 +237,57 @@ class Connection:
                 await turns.submit(message["text"], self if self.stage else None)
         elif turns is not None:
             await turns.cancel()
+
+    async def handle_audio(self, data: bytes) -> None:
+        if self._discarding:
+            return
+        if self._utterance is None:
+            await self.send(BAD_MESSAGE)
+            return
+        self._utterance += data
+        if len(self._utterance) <= MAX_UTTERANCE_BYTES:
+            return
+        self._utterance = None
+        self._discarding = True
+        await self.send(TOO_LONG)
+        turns = self._runtime.turns if self._runtime is not None else None
+        if turns is not None:
+            await turns.drop_utterance(self)
+        else:
+            await self.send(IDLE)
+
+    async def _start_utterance(self) -> None:
+        self._utterance = None
+        self._discarding = False
+        if not self.stage:
+            await self.send(NOT_STAGE)
+            return
+        runtime = self._runtime
+        if runtime is None:
+            return
+        turns = runtime.turns
+        if turns is None:
+            await self.send(not_configured(runtime.error or "unknown error"))
+        elif await turns.start_utterance(self):
+            self._utterance = bytearray()
+        else:
+            # Without speech to text the audio is unexpected; otherwise it is ignored
+            self._discarding = turns.has_transcriber
+
+    async def _end_utterance(self) -> None:
+        if self._discarding:
+            self._discarding = False
+            return
+        pcm = self._utterance
+        if pcm is None:
+            await self.send(BAD_MESSAGE)
+            return
+        self._utterance = None
+        turns = self._runtime.turns if self._runtime is not None else None
+        if turns is None:
+            await self.send(IDLE)
+        else:
+            await turns.submit_utterance(self, bytes(pcm))
 
     def _send_soon(self, message: dict[str, Any]) -> None:
         task = asyncio.get_running_loop().create_task(self._send_quietly(message))
@@ -255,10 +324,13 @@ async def read_messages(websocket: WebSocket, connection: Connection) -> None:
         if frame["type"] == "websocket.disconnect":
             return
         text = frame.get("text")
-        if text is None:
-            await connection.send(BAD_MESSAGE)
-        else:
+        data = frame.get("bytes")
+        if text is not None:
             await connection.handle(text)
+        elif data is not None:
+            await connection.handle_audio(data)
+        else:
+            await connection.send(BAD_MESSAGE)
 
 
 def create_app(holder: RuntimeHolder) -> FastAPI:

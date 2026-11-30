@@ -89,3 +89,20 @@ class FakeSynthesizer:
             if isinstance(item, Exception):
                 raise item
             yield item
+
+
+class FakeTranscriber:
+    """Returns a fixed transcript, or raises, after an optional gate opens."""
+
+    def __init__(self, result: str | Exception = "", gate: asyncio.Event | None = None) -> None:
+        self._result = result
+        self._gate = gate
+        self.calls: list[tuple[bytes, int]] = []
+
+    async def transcribe(self, pcm: bytes, sample_rate: int) -> str:
+        self.calls.append((pcm, sample_rate))
+        if self._gate is not None:
+            await self._gate.wait()
+        if isinstance(self._result, Exception):
+            raise self._result
+        return self._result
