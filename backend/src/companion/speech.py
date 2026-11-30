@@ -3,6 +3,7 @@ import wave
 from collections.abc import AsyncIterator
 from typing import Protocol
 
+import httpx2
 import openai
 from openai import AsyncOpenAI
 
@@ -111,7 +112,10 @@ class OpenAISynthesizer:
                     if whole:
                         yield pending[:whole]
                         pending = pending[whole:]
+            # A trailing odd byte is not a whole sample and is dropped
         except openai.OpenAIError as error:
             raise _speech_error(error) from error
+        except httpx2.HTTPError as error:
+            raise SpeechError(f"audio stream failed: {type(error).__name__}") from error
         finally:
             await client.close()

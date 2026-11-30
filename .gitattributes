@@ -1,2 +1,3 @@
 # Keep LF endings so shell scripts run in WSL and Docker
 * text=auto eol=lf
+*.wav binary

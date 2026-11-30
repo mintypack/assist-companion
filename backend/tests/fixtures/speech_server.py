@@ -42,6 +42,9 @@ def create_app(state: SpeechState) -> Starlette:
                 if "SLOW" in text:
                     await asyncio.to_thread(state.slow.wait)
                 yield chunk
+                if "DROP" in text:
+                    # Fail after one chunk so the connection closes mid-body
+                    raise ConnectionAbortedError
 
         return StreamingResponse(stream(), media_type="application/octet-stream")
 

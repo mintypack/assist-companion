@@ -66,3 +66,11 @@ async def test_transcribe_unreachable_is_speech_error() -> None:
     with pytest.raises(SpeechError) as raised:
         await OpenAITranscriber(config, KEY).transcribe(b"\x00\x00", 16000)
     assert KEY not in str(raised.value)
+
+
+async def test_synthesize_dropped_stream_is_speech_error() -> None:
+    with serve_speech(SpeechState()) as url:
+        synthesizer = OpenAISynthesizer(tts_config(url), KEY, "af")
+        with pytest.raises(SpeechError) as raised:
+            [chunk async for chunk in synthesizer.synthesize("DROP")]
+    assert KEY not in str(raised.value)
