@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import { characterArea, effectiveFraming, orientation, placement } from "../src/layout";
+
+describe("orientation", () => {
+  it("is landscape when width is at least height", () => {
+    expect(orientation(1000, 600)).toBe("landscape");
+    expect(orientation(600, 600)).toBe("landscape");
+    expect(orientation(600, 1000)).toBe("portrait");
+  });
+});
+
+describe("characterArea", () => {
+  it("fills the view without a card", () => {
+    expect(characterArea({ width: 1000, height: 600 }, false)).toEqual({
+      x: 0,
+      y: 0,
+      width: 1000,
+      height: 600,
+    });
+  });
+
+  it("leaves the right 56 percent to a card in landscape", () => {
+    expect(characterArea({ width: 1000, height: 600 }, true)).toEqual({
+      x: 0,
+      y: 0,
+      width: 440,
+      height: 600,
+    });
+  });
+
+  it("leaves the bottom 58 percent to a card in portrait", () => {
+    expect(characterArea({ width: 600, height: 1000 }, true)).toEqual({
+      x: 0,
+      y: 0,
+      width: 600,
+      height: 420,
+    });
+  });
+});
+
+describe("effectiveFraming", () => {
+  it("forces bust in portrait with a card", () => {
+    expect(effectiveFraming("portrait", true, "full")).toBe("bust");
+  });
+
+  it("keeps the device framing otherwise", () => {
+    expect(effectiveFraming("portrait", false, "full")).toBe("full");
+    expect(effectiveFraming("landscape", true, "knees")).toBe("knees");
+  });
+});
+
+describe("placement", () => {
+  const cuts = { knees: 0.7, bust: 0.5 };
+  const area = { x: 0, y: 0, width: 1000, height: 600 };
+
+  it("fits a full body with padding below the feet", () => {
+    const p = placement(area, "full", cuts, { width: 100, height: 200 });
+    expect(p.scale).toBeCloseTo((600 - 24 - 18) / 200);
+    expect(p.x).toBeCloseTo((1000 - 100 * p.scale) / 2);
+    expect(p.y).toBeCloseTo(24);
+  });
+
+  it("limits the scale by width when the model would overflow", () => {
+    const narrow = { x: 100, y: 50, width: 200, height: 600 };
+    const p = placement(narrow, "bust", cuts, { width: 100, height: 200 });
+    expect(p.scale).toBeCloseTo((0.96 * 200) / 100);
+    expect(p.x).toBeCloseTo(100 + (200 - 100 * p.scale) / 2);
+    expect(p.y).toBeCloseTo(50 + 24);
+  });
+
+  it("enlarges the model so only the visible fraction fills the height", () => {
+    const p = placement(area, "bust", cuts, { width: 100, height: 200 });
+    expect(p.scale).toBeCloseTo((600 - 24) / (200 * 0.5));
+  });
+});
