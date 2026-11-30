@@ -1,6 +1,6 @@
 # Companion backend configuration.
 # Secrets are referenced as ${NAME} and resolved from data/secrets.yaml or the
-# environment. They are allowed only in llm.api_key, MCP env/headers values, and oauth.clientSecret.
+# environment. They are allowed only in llm.api_key, stt.api_key, tts.api_key, MCP env/headers values, and oauth.clientSecret.
 
 llm:
   # Base URL of any OpenAI-compatible chat completions endpoint.
@@ -16,6 +16,24 @@ llm:
 
 # Name of the character pack used for the persona.
 character: default
+
+# Speech to text, any OpenAI-compatible transcriptions endpoint (for example Speaches).
+# Voice input is off when unset.
+# stt:
+#   base_url: http://nas.local:8000/v1
+#   model: Systran/faster-whisper-small
+#   api_key: ""
+#   language: en
+
+# Text to speech, any OpenAI-compatible speech endpoint (for example Kokoro).
+# Spoken replies are off when unset.
+# tts:
+#   base_url: http://nas.local:8880/v1
+#   model: kokoro
+#   voice: af_heart
+#   api_key: ""
+#   speed: 1.0
+#   sample_rate: 24000
 
 # IANA timezone used for dates given to the model.
 timezone: UTC

@@ -1,7 +1,10 @@
 name: Nova
 wake_phrases:
   - hey nova
-tts:
-  voice: default
+emotions: [joy, surprise, sad, embarrassed]
 avatar:
   kind: sprites
+  sheet: nova.json
+  framing:
+    landscape: full
+    portrait: full

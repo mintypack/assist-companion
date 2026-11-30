@@ -173,3 +173,15 @@ async def test_probe_error_hides_secret_and_token_values(
     config = McpServerConfig(type="stdio", command="x", args=[], env={"K": "${S}"})
     result = await probe_server("x", config, secrets(tmp_path, S="hunter2-long"), oauth_dir)
     assert result.error == "RuntimeError: bad [secret S] with [oauth token]"
+
+
+@pytest.mark.anyio
+async def test_validate_reports_missing_tts_secret(tmp_path: Path) -> None:
+    data = {
+        "llm": LLM,
+        "tts": {"base_url": "http://t/v1", "model": "k", "voice": "v", "api_key": "${B}"},
+    }
+    result = await run(tmp_path, data, secrets(tmp_path))
+    assert {e["path"]: e["message"] for e in result["errors"]}[
+        "tts.api_key"
+    ] == "secret B is not set"

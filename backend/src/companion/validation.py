@@ -85,6 +85,10 @@ async def probe_server(
 
 def _secret_errors(config: Config, secrets: SecretStore) -> list[FieldError]:
     fields: list[tuple[str, str]] = [("llm.api_key", config.llm.api_key)]
+    if config.stt is not None:
+        fields.append(("stt.api_key", config.stt.api_key))
+    if config.tts is not None:
+        fields.append(("tts.api_key", config.tts.api_key))
     for server_id, server in config.mcp_servers.items():
         base = f"mcpServers.{server_id}"
         fields += [(f"{base}.env.{key}", value) for key, value in server.env.items()]

@@ -388,3 +388,37 @@ def test_reasoning_effort_values():
     bad = {"base_url": "http://llm", "model": "m", "reasoning_effort": "extreme"}
     assert error_paths(yaml.safe_dump({"llm": bad})) == ["llm.reasoning_effort"]
     assert parse_config(minimal()).llm.reasoning_effort is None
+
+
+TTS_FULL = {"base_url": "http://tts/v1", "model": "kokoro", "voice": "af_heart"}
+
+
+def test_stt_tts_sections_optional() -> None:
+    config = parse_config(minimal())
+    assert config.stt is None and config.tts is None
+
+    config = parse_config(
+        minimal(extra={"tts": TTS_FULL, "stt": {"base_url": "http://stt/v1", "model": "w"}})
+    )
+    assert config.tts is not None and config.tts.sample_rate == 24000
+    assert config.stt is not None and config.stt.language == "en"
+
+    with pytest.raises(ConfigError) as exc:
+        parse_config(minimal(extra={"tts": {**TTS_FULL, "voice": " "}}))
+    assert [e.path for e in exc.value.errors] == ["tts.voice"]
+
+    with pytest.raises(ConfigError) as exc:
+        parse_config(minimal(extra={"tts": {**TTS_FULL, "speed": 0}}))
+    assert [e.path for e in exc.value.errors] == ["tts.speed"]
+
+    with pytest.raises(ConfigError) as exc:
+        parse_config(minimal(extra={"stt": {"base_url": "http://s", "model": "w", "foo": 1}}))
+    assert [e.path for e in exc.value.errors] == ["stt.foo"]
+
+
+def test_secret_fields_include_speech_keys() -> None:
+    from companion.settings_api import secret_fields
+
+    fields = secret_fields({"stt": {"api_key": "${A}"}, "tts": {"api_key": "${B}"}})
+    assert ("stt.api_key", "${A}") in fields
+    assert ("tts.api_key", "${B}") in fields

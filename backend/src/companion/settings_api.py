@@ -150,9 +150,10 @@ def secret_fields(data: dict[str, Any] | None) -> list[tuple[str, str]]:
     if data is None:
         return []
     fields: list[tuple[str, str]] = []
-    llm = data.get("llm")
-    if isinstance(llm, dict) and isinstance(llm.get("api_key"), str):
-        fields.append(("llm.api_key", llm["api_key"]))
+    for section in ("llm", "stt", "tts"):
+        values = data.get(section)
+        if isinstance(values, dict) and isinstance(values.get("api_key"), str):
+            fields.append((f"{section}.api_key", values["api_key"]))
     servers = data.get("mcpServers")
     if not isinstance(servers, dict):
         return fields

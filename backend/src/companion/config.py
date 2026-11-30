@@ -97,6 +97,51 @@ class LLMConfig(_Strict):
         return value
 
 
+def _check_not_blank(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError("must not be empty")
+    return value
+
+
+class SttConfig(_Strict):
+    base_url: str = Field(
+        description="Base URL of any OpenAI-compatible audio transcriptions endpoint."
+    )
+    model: str = Field(description="Model used for speech to text.")
+    api_key: str = Field(
+        default="", description="API key for the endpoint. Use ${NAME} to reference a secret."
+    )
+    language: str = Field(default="en", description="Language code sent with each transcription.")
+
+    @field_validator("base_url", "model")
+    @classmethod
+    def _check_not_empty(cls, value: str) -> str:
+        return _check_not_blank(value)
+
+
+class TtsConfig(_Strict):
+    base_url: str = Field(description="Base URL of any OpenAI-compatible audio speech endpoint.")
+    model: str = Field(description="Model used for text to speech.")
+    voice: str = Field(description="Default voice, used when the character pack sets none.")
+    api_key: str = Field(
+        default="", description="API key for the endpoint. Use ${NAME} to reference a secret."
+    )
+    speed: float | None = Field(
+        default=None, gt=0, description="Speaking speed multiplier. Leave unset for the default."
+    )
+    sample_rate: int = Field(
+        default=24000,
+        gt=0,
+        description="Sample rate in Hz of the raw PCM audio the server returns.",
+    )
+
+    @field_validator("base_url", "model", "voice")
+    @classmethod
+    def _check_not_empty(cls, value: str) -> str:
+        return _check_not_blank(value)
+
+
 class SessionConfig(_Strict):
     idle_timeout_minutes: int = Field(
         default=25, gt=0, description="Minutes of silence before a session ends and is summarized."
@@ -257,6 +302,12 @@ class Config(_Strict):
     )
     timezone: str = Field(
         default="UTC", description="IANA timezone used for dates given to the model."
+    )
+    stt: SttConfig | None = Field(
+        default=None, description="Speech to text endpoint. Voice input is off when unset."
+    )
+    tts: TtsConfig | None = Field(
+        default=None, description="Text to speech endpoint. Spoken replies are off when unset."
     )
     session: SessionConfig = Field(default_factory=SessionConfig, description="Session limits.")
     memory: MemoryConfig = Field(default_factory=MemoryConfig, description="Memory file caps.")
