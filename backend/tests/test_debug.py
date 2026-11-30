@@ -343,3 +343,16 @@ def test_log_stream_ends_on_server_shutdown(tmp_path: Path):
             pass
     thread.join(timeout=10)
     assert not thread.is_alive()
+
+
+def test_recorder_failure_is_logged_not_raised(caplog: pytest.LogCaptureFixture):
+    log = DebugLog(same)
+    turn = log.start_turn("s1", "hi", 1000)
+    parts = {"system": "sys"}
+    with caplog.at_level(logging.WARNING, logger="companion.debug"):
+        turn.round(parts, [{"role": "user", "content": b"not json"}], [])
+        turn.reply("ok")
+        turn.done()
+    assert "Debug recorder failed" in caplog.text
+    [entry] = log.turns()
+    assert entry["reply"] == "ok" and entry["duration_ms"] is not None

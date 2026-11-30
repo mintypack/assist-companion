@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import logging
 import threading
 import time
@@ -12,6 +13,8 @@ from companion.agent import TurnRecorder
 from companion.context import estimate_tokens
 from companion.oauth import FileTokenStorage, TokenFileError
 from companion.secret_store import SecretStore
+
+logger = logging.getLogger(__name__)
 
 MIN_REDACT_LEN = 8
 REDACTION_FAILED = "[redaction failed]"
@@ -135,6 +138,19 @@ def _tool_names(tools: list[dict[str, Any]]) -> list[str]:
     return names
 
 
+def _never_raises[**P](method: Callable[P, None]) -> Callable[P, None]:
+    """Log a failure instead of raising it, so recording can never fail the user's turn."""
+
+    @functools.wraps(method)
+    def guarded(*args: P.args, **kwargs: P.kwargs) -> None:
+        try:
+            method(*args, **kwargs)
+        except Exception:
+            logger.exception("Debug recorder failed in %s", method.__name__)
+
+    return guarded
+
+
 class _Turn:
     """Recorder for one turn, writing into its entry in the debug log.
 
@@ -149,6 +165,7 @@ class _Turn:
         # The messages already redacted into the entry, compared by identity on the next round
         self._sent: list[dict[str, Any]] = []
 
+    @_never_raises
     def round(
         self, parts: dict[str, str], history: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> None:
@@ -188,11 +205,13 @@ class _Turn:
             self._entry["rounds"] = [*self._entry["rounds"], entry]
         self._sent = list(history)
 
+    @_never_raises
     def reply(self, text: str) -> None:
         redacted = self._log.redact(text)
         with self._log._lock:
             self._entry["reply"] = redacted
 
+    @_never_raises
     def tool_call(self, name: str, arguments: str, result: str, duration_ms: int, ok: bool) -> None:
         call = {
             "name": name,
@@ -204,11 +223,13 @@ class _Turn:
         with self._log._lock:
             self._entry["calls"] = [*self._entry["calls"], call]
 
+    @_never_raises
     def error(self, message: str) -> None:
         redacted = self._log.redact(message)
         with self._log._lock:
             self._entry["error"] = redacted
 
+    @_never_raises
     def done(self) -> None:
         with self._log._lock:
             if self._entry["duration_ms"] is None:
