@@ -3,8 +3,11 @@ import { el } from "../dom";
 // Matches the caption fade in styles.css.
 const FADE_MS = 150;
 const CLEAR_AFTER_DRAIN_MS = 2000;
+const ERROR_MS = 4000;
 
-// The owner's transcript, then the text of the segment being spoken.
+type Style = "reply" | "transcript" | "error";
+
+// The owner's transcript, then the text of the segment being spoken, or a server error.
 export class Captions {
   readonly element = el("div", { class: "captions" });
   private readonly line = el("p", { class: "caption" });
@@ -16,11 +19,20 @@ export class Captions {
   }
 
   transcript(text: string): void {
-    this.set(text, true);
+    this.set(text, "transcript");
   }
 
   show(text: string): void {
-    this.set(text, false);
+    this.set(text, "reply");
+  }
+
+  // Show an error briefly; the next caption replaces it.
+  error(text: string): void {
+    this.set(text, "error");
+    this.clearTimer = setTimeout(() => {
+      this.clearTimer = null;
+      this.set("", "reply");
+    }, ERROR_MS);
   }
 
   // Clear the caption a moment after the reply has finished playing.
@@ -28,23 +40,24 @@ export class Captions {
     this.cancelClear();
     this.clearTimer = setTimeout(() => {
       this.clearTimer = null;
-      this.set("", false);
+      this.set("", "reply");
     }, CLEAR_AFTER_DRAIN_MS);
   }
 
   clear(): void {
     this.cancelClear();
-    this.set("", false);
+    this.set("", "reply");
   }
 
   // Fade the current line out, swap its text, and fade it back in.
-  private set(text: string, transcript: boolean): void {
+  private set(text: string, style: Style): void {
     this.cancelClear();
     if (this.swapTimer !== null) clearTimeout(this.swapTimer);
     const apply = () => {
       this.swapTimer = null;
       this.line.textContent = text;
-      this.line.classList.toggle("transcript", transcript);
+      this.line.classList.toggle("transcript", style === "transcript");
+      this.line.classList.toggle("error", style === "error");
       this.line.classList.toggle("visible", text !== "");
     };
     if (!this.line.classList.contains("visible")) {

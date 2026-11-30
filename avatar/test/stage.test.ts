@@ -6,11 +6,12 @@ import { Stage } from "../src/stage";
 import type { DeviceSettings } from "../src/ui/settings";
 
 const emotions: string[] = [];
+const states: string[] = [];
 
 vi.mock("../src/renderers/index", () => ({
   createRenderer: async (): Promise<Renderer> => ({
     load: async () => ({ width: 10, height: 20 }),
-    setState: () => {},
+    setState: (s: string) => states.push(s),
     setEmotion: (e: string) => emotions.push(e),
     setMouth: () => {},
     setFrame: () => {},
@@ -101,6 +102,7 @@ beforeEach(async () => {
   vi.stubGlobal("AudioContext", FakeAudioContext);
   vi.stubGlobal("ResizeObserver", FakeResizeObserver);
   emotions.length = 0;
+  states.length = 0;
   host = document.createElement("div");
   document.body.append(host);
   stage = new Stage(host, info, settings);
@@ -148,5 +150,67 @@ describe("Stage turn boundaries", () => {
     expect(shownCard()).not.toBeNull();
     await vi.advanceTimersByTimeAsync(100);
     expect(shownCard()).toBeNull();
+  });
+
+  it("leaves a finished card's timeout alone on a stop with nothing playing", async () => {
+    await speakWithCard();
+    stage.handle({ type: "segment_end", id: 1 });
+    stage.handle({ type: "state", state: "idle" });
+    // The silent segment drains after 1.2 s, which starts the 5 s card timeout.
+    await vi.advanceTimersByTimeAsync(2000);
+    stage.handle({ type: "stop" });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(shownCard()).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(shownCard()).toBeNull();
+  });
+
+  it("resets a turn cut off by a dropped socket", async () => {
+    await speakWithCard();
+    expect(states.at(-1)).toBe("speaking");
+    stage.disconnected();
+    expect(states.at(-1)).toBe("idle");
+    expect(emotions.at(-1)).toBe("neutral");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(caption()).toBe("");
+    // The reconnect idle and the next turn start cleanly.
+    stage.handle({ type: "state", state: "idle" });
+    stage.handle({ type: "state", state: "listening" });
+    expect(states.at(-1)).toBe("listening");
+    expect(shownCard()).toBeNull();
+  });
+
+  it("starts the card timeout when the socket drops mid-reply", async () => {
+    await speakWithCard();
+    stage.disconnected();
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(shownCard()).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(shownCard()).toBeNull();
+  });
+});
+
+describe("Stage errors", () => {
+  it("shows an error in the caption area for about four seconds", async () => {
+    stage.handle({ type: "error", message: "Speech to text failed: HTTP 500" });
+    const line = host.querySelector(".caption");
+    expect(caption()).toBe("Speech to text failed: HTTP 500");
+    expect(line?.classList.contains("error")).toBe(true);
+    expect(line?.classList.contains("visible")).toBe(true);
+    await vi.advanceTimersByTimeAsync(3900);
+    expect(line?.classList.contains("visible")).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(caption()).toBe("");
+    expect(line?.classList.contains("error")).toBe(false);
+  });
+
+  it("lets the next caption replace an error", async () => {
+    stage.handle({ type: "error", message: "boom" });
+    await speakWithCard();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(caption()).toBe("Here it is.");
+    expect(host.querySelector(".caption")?.classList.contains("error")).toBe(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(caption()).toBe("Here it is.");
   });
 });

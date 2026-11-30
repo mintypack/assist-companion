@@ -97,7 +97,7 @@ class SpeechOut:
             first: bytes | None = None
             if self._synthesizer is not None and segment.text:
                 stream = self._synthesizer.synthesize(segment.text)
-                first = await self._first_chunk(stream, segment.text)
+                first = await self._first_chunk(stream)
             segment_id = self._take_id()
             cards = self._reveal(segment)
             audio = first is not None
@@ -113,7 +113,7 @@ class SpeechOut:
                 if close is not None:
                     await close()
 
-    async def _first_chunk(self, stream: AsyncIterator[bytes], text: str) -> bytes | None:
+    async def _first_chunk(self, stream: AsyncIterator[bytes]) -> bytes | None:
         """Return the first audio chunk, or None when synthesis gives no audio."""
         try:
             return await anext(stream)
@@ -123,7 +123,7 @@ class SpeechOut:
             logger.info("speech synthesis failed, sending caption only: %s", error)
             return None
         except Exception:
-            logger.exception("speech synthesis failed for %r", text)
+            logger.exception("speech synthesis failed, sending caption only")
             return None
 
     async def _stream_audio(self, stream: AsyncIterator[bytes], first: bytes) -> bool:

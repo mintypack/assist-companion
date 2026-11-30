@@ -83,17 +83,23 @@ export class Stage {
         this.captions.transcript(m.text);
         break;
       case "stop":
-        // No drain follows a stop, so the card timeout starts here.
-        this.player.stop();
-        this.captions.clear();
-        this.cards.scheduleTimeout(this.settings.cardTimeout);
-        this.setEmotion("neutral");
+        this.stopPlayback();
+        break;
+      case "error":
+        this.captions.error(m.message);
         break;
       case "stand_down":
         this.player.stop();
         this.server = "idle";
         break;
     }
+    this.updateVisual();
+  }
+
+  // The socket dropped: no segment_end or idle will arrive for the current turn.
+  disconnected(): void {
+    this.stopPlayback();
+    this.server = "idle";
     this.updateVisual();
   }
 
@@ -144,6 +150,16 @@ export class Stage {
 
   private showError(text: string): void {
     this.host.append(el("div", { class: "stage-error", text }));
+  }
+
+  private stopPlayback(): void {
+    // No drain follows a stop, so the card timeout starts here; with nothing
+    // playing the drain already started it, or no card is shown.
+    const wasPlaying = this.player.playing;
+    this.player.stop();
+    this.captions.clear();
+    if (wasPlaying) this.cards.scheduleTimeout(this.settings.cardTimeout);
+    this.setEmotion("neutral");
   }
 
   private newTurn(): void {

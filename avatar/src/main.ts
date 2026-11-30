@@ -111,6 +111,7 @@ async function boot(): Promise<void> {
       connection.textContent = STATUS_TEXT[status];
       connection.hidden = status === "open";
       panel?.setStatus(STATUS_TEXT[status]);
+      if (status !== "open") stage.disconnected();
       if (status === "unauthorized") token.show();
     },
     onSend: (data) => panel?.logOut(data),

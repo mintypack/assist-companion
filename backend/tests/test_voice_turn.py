@@ -95,8 +95,8 @@ def test_voice_turn_end_to_end(tmp_path):
         got = without_reply_text(receive_until_idle(a))
         assert got[:3] == [
             LISTENING,
-            {"type": "transcript", "text": "what time is it"},
             THINKING,
+            {"type": "transcript", "text": "what time is it"},
         ]
         assert squash_bytes(got[3:]) == ["segment", "bytes", "segment_end", "timing", "state"]
         timing = got[-2]
@@ -117,7 +117,12 @@ def test_empty_transcript_goes_idle(tmp_path):
     with voice_app(tmp_path, llm, state) as (client, _), client.websocket_connect(WS_URL) as a:
         stage_hello(a, "Desk")
         speak(a)
-        assert receive_until_idle(a) == [LISTENING, {"type": "transcript", "text": ""}, IDLE]
+        assert receive_until_idle(a) == [
+            LISTENING,
+            THINKING,
+            {"type": "transcript", "text": ""},
+            IDLE,
+        ]
         assert drain(a) == []
     assert len(state.uploads) == 1
     assert llm.stream_calls == []
@@ -157,9 +162,8 @@ def test_double_wake_stand_down(tmp_path, monkeypatch):
         a.send_bytes(FRAMES[0])
         a.send_json(AUDIO_END)
         got = without_reply_text(receive_until_idle(a))
-        assert got[0] == {"type": "transcript", "text": "what time is it"}
-        assert squash_bytes(got[1:]) == [
-            "state",
+        assert got[:2] == [THINKING, {"type": "transcript", "text": "what time is it"}]
+        assert squash_bytes(got[2:]) == [
             "segment",
             "bytes",
             "segment_end",
@@ -187,8 +191,8 @@ def test_audio_start_after_window_cancels(tmp_path, monkeypatch):
         stage_hello(b, "Kitchen")
         speak(a)
         assert a.receive_json() == LISTENING
-        assert a.receive_json() == {"type": "transcript", "text": "what time is it"}
         assert a.receive_json() == THINKING
+        assert a.receive_json() == {"type": "transcript", "text": "what time is it"}
         assert a.receive_json() == {"type": "reply_text", "delta": "Wait"}
         b.send_json(AUDIO_START)
         assert a.receive_json() == STOP
@@ -240,6 +244,38 @@ def test_utterance_cap(tmp_path, monkeypatch):
     assert state.uploads == []
 
 
+class RecordingBuffer(bytearray):
+    """An utterance buffer that remembers the most bytes it ever held."""
+
+    largest = 0
+
+    def __iadd__(self, data):
+        result = super().__iadd__(data)
+        RecordingBuffer.largest = max(RecordingBuffer.largest, len(self))
+        return result
+
+
+def test_oversized_frame_is_not_buffered(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway, "MAX_UTTERANCE_BYTES", 640)
+    monkeypatch.setattr(gateway, "bytearray", RecordingBuffer, raising=False)
+    RecordingBuffer.largest = 0
+    state = SpeechState(transcript="what time is it")
+    with (
+        voice_app(tmp_path, FakeLLM([]), state) as (client, _),
+        client.websocket_connect(WS_URL) as a,
+    ):
+        stage_hello(a, "Desk")
+        speak(a, [b"\x01\x00" * 321])
+        assert receive_until_idle(a) == [
+            LISTENING,
+            {"type": "error", "message": "utterance too long"},
+            IDLE,
+        ]
+        assert drain(a) == []
+    assert RecordingBuffer.largest == 0
+    assert state.uploads == []
+
+
 def test_utterance_at_cap_is_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(gateway, "MAX_UTTERANCE_BYTES", 640)
     state = SpeechState(transcript="")
@@ -249,7 +285,12 @@ def test_utterance_at_cap_is_kept(tmp_path, monkeypatch):
     ):
         stage_hello(a, "Desk")
         speak(a)
-        assert receive_until_idle(a) == [LISTENING, {"type": "transcript", "text": ""}, IDLE]
+        assert receive_until_idle(a) == [
+            LISTENING,
+            THINKING,
+            {"type": "transcript", "text": ""},
+            IDLE,
+        ]
     assert len(state.uploads) == 1
 
 
@@ -291,8 +332,8 @@ def test_cancel_mid_synthesis(tmp_path):
         got = receive_until_idle(a)
         assert got[:3] == [
             LISTENING,
-            {"type": "transcript", "text": "read it slowly"},
             THINKING,
+            {"type": "transcript", "text": "read it slowly"},
         ]
         assert got[-2:] == [STOP, IDLE]
         assert "segment_end" not in kinds(got)
@@ -309,8 +350,8 @@ def test_reload_during_voice_turn(tmp_path):
         stage_hello(a, "Desk")
         speak(a)
         assert a.receive_json() == LISTENING
-        assert a.receive_json() == {"type": "transcript", "text": "what time is it"}
         assert a.receive_json() == THINKING
+        assert a.receive_json() == {"type": "transcript", "text": "what time is it"}
         assert a.receive_json() == {"type": "reply_text", "delta": "Wait"}
         save_same_config(client, paths)
         assert a.receive_json() == STOP
@@ -324,3 +365,23 @@ def test_reload_during_voice_turn(tmp_path):
     assert len(state.uploads) == 1
     assert len(llm.stream_calls) == 1
     assert not gate.is_set()
+
+
+def test_chat_cancel_stops_device_still_playing(tmp_path):
+    state = SpeechState()
+    llm = FakeLLM([[TextDelta("It is noon."), Completion("It is noon.", [])]])
+    with (
+        voice_app(tmp_path, llm, state) as (client, _),
+        client.websocket_connect(WS_URL) as a,
+        client.websocket_connect(WS_URL) as c,
+    ):
+        stage_hello(a, "Desk")
+        assert c.receive_json() == IDLE
+        a.send_json({"type": "text", "text": "what time is it"})
+        assert squash_bytes(without_reply_text(receive_until_idle(a)))[-1] == "state"
+        assert receive_until_idle(c)[-1] == IDLE
+        c.send_json({"type": "cancel"})
+        assert a.receive_json() == STOP
+        c.send_json({"type": "cancel"})
+        assert drain(c) == []
+        assert drain(a) == []

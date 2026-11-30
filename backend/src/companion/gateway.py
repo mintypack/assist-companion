@@ -245,8 +245,8 @@ class Connection:
         if self._utterance is None:
             await self.send(BAD_MESSAGE)
             return
-        self._utterance += data
-        if len(self._utterance) <= MAX_UTTERANCE_BYTES:
+        if len(self._utterance) + len(data) <= MAX_UTTERANCE_BYTES:
+            self._utterance += data
             return
         self._utterance = None
         self._discarding = True

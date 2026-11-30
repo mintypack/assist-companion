@@ -27,6 +27,7 @@ from companion.tool_usage import ToolUsage
 
 IDLE = {"type": "state", "state": "idle"}
 THINKING = {"type": "state", "state": "thinking"}
+LISTENING = {"type": "state", "state": "listening"}
 
 
 class NoMcp:
@@ -175,6 +176,103 @@ async def test_cancelled_device_turn_sends_stop_to_device_only(tmp_path):
     assert other_stage.messages == [{"type": "reply_text", "delta": "Wait"}]
 
 
+STOP = {"type": "stop"}
+
+
+def hello_replies(count: int) -> FakeLLM:
+    return FakeLLM([[TextDelta("Hello."), Completion("Hello.", [])] for _ in range(count)])
+
+
+@pytest.mark.anyio
+async def test_next_turn_stops_device_still_playing_finished_reply(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(3), FakeSynthesizer())
+    a, b = FakeClient(), FakeClient()
+    runner.subscribe(a)
+    runner.subscribe(b)
+    await runner.submit("hi", a)
+    await wait_for(lambda: IDLE in a.messages)
+    finished = len(a.messages)
+    await runner.submit("hi", b)
+    await wait_for(lambda: IDLE in b.messages)
+    assert a.messages[finished:] == [STOP, {"type": "reply_text", "delta": "Hello."}]
+    assert STOP not in b.messages
+    await runner.submit("hi", None)
+    assert a.messages.count(STOP) == 1
+    assert b.messages.count(STOP) == 1
+
+
+@pytest.mark.anyio
+async def test_cancel_stops_device_still_playing_finished_reply(tmp_path):
+    runner, text_msgs = runner_with(tmp_path, hello_replies(1), FakeSynthesizer())
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit("hi", device)
+    await wait_for(lambda: IDLE in device.messages)
+    finished = len(device.messages)
+    await runner.cancel()
+    await runner.cancel()
+    assert device.messages[finished:] == [STOP]
+    assert STOP not in text_msgs
+
+
+@pytest.mark.anyio
+async def test_same_device_new_turn_stops_its_finished_reply_first(tmp_path):
+    runner, _ = runner_with(
+        tmp_path, hello_replies(2), FakeSynthesizer(), transcriber=FakeTranscriber("hi")
+    )
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit("hi", device)
+    await wait_for(lambda: IDLE in device.messages)
+    finished = len(device.messages)
+    await runner.submit("again", device)
+    assert device.messages[finished:] == [STOP]
+    await wait_for(lambda: device.messages[-1] == IDLE and len(device.messages) > finished + 1)
+    assert device.messages[finished + 1] == THINKING
+    finished = len(device.messages)
+    assert await runner.start_utterance(device) is True
+    assert device.messages[finished:] == [STOP, LISTENING]
+
+
+@pytest.mark.anyio
+async def test_cancelled_device_turn_gets_one_stop(tmp_path):
+    gate = asyncio.Event()
+    llm = FakeLLM([[TextDelta("Wait"), Pause(gate)], [TextDelta("Hi."), Completion("Hi.", [])]])
+    runner, _ = runner_with(tmp_path, llm, FakeSynthesizer())
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit("hi", device)
+    await wait_for(lambda: {"type": "reply_text", "delta": "Wait"} in device.messages)
+    await runner.cancel()
+    await runner.submit("hi", None)
+    await runner.cancel()
+    assert device.messages.count(STOP) == 1
+
+
+@pytest.mark.anyio
+async def test_text_client_turn_sends_no_stop(tmp_path):
+    runner, text_msgs = runner_with(tmp_path, hello_replies(1), FakeSynthesizer())
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit("hi", None)
+    await wait_for(lambda: IDLE in text_msgs)
+    await runner.cancel()
+    assert STOP not in device.messages and STOP not in text_msgs
+
+
+@pytest.mark.anyio
+async def test_unsubscribed_device_is_not_stopped_later(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(1), FakeSynthesizer())
+    device = FakeClient()
+    unsubscribe = runner.subscribe(device)
+    await runner.submit("hi", device)
+    await wait_for(lambda: IDLE in device.messages)
+    unsubscribe()
+    runner.subscribe(device)
+    await runner.cancel()
+    assert STOP not in device.messages
+
+
 @pytest.mark.anyio
 async def test_device_turn_cancelled_before_it_runs_sends_idle_to_device(tmp_path):
     llm = FakeLLM([])
@@ -185,9 +283,6 @@ async def test_device_turn_cancelled_before_it_runs_sends_idle_to_device(tmp_pat
     await runner.cancel()
     assert device.messages == [IDLE]
     assert text_msgs == [IDLE]
-
-
-LISTENING = {"type": "state", "state": "listening"}
 
 
 @pytest.mark.anyio
@@ -203,9 +298,10 @@ async def test_utterance_turn_sends_transcript_and_stt_timing(tmp_path):
     assert transcriber.calls == [(b"\x01\x00\x02\x00", 16000)]
     assert device.messages[:3] == [
         LISTENING,
-        {"type": "transcript", "text": "what time is it"},
         THINKING,
+        {"type": "transcript", "text": "what time is it"},
     ]
+    assert device.messages.count(THINKING) == 1
     [timing] = [msg for msg in device.messages if msg["type"] == "timing"]
     stt, first_token, total = timing["stt_ms"], timing["first_token_ms"], timing["total_ms"]
     assert all(isinstance(value, int) for value in (stt, first_token, total))
@@ -284,6 +380,7 @@ async def test_stt_error_goes_to_device(tmp_path):
     await wait_for(lambda: IDLE in device.messages)
     assert device.messages == [
         LISTENING,
+        THINKING,
         {"type": "error", "message": "Speech to text failed: HTTP 500: boom"},
         IDLE,
     ]
@@ -302,6 +399,7 @@ async def test_unexpected_stt_failure_goes_to_device(tmp_path, caplog):
         await runner.submit_utterance(device, b"\x00\x00")
         await wait_for(lambda: IDLE in device.messages)
     assert device.messages[1:] == [
+        THINKING,
         {"type": "error", "message": "Speech to text failed: RuntimeError: socket gone"},
         IDLE,
     ]
@@ -321,7 +419,7 @@ async def test_cancel_during_stt_sends_idle_only(tmp_path):
     await runner.submit_utterance(device, b"\x00\x00")
     await wait_for(lambda: transcriber.calls != [])
     await runner.cancel()
-    assert device.messages == [LISTENING, IDLE]
+    assert device.messages == [LISTENING, THINKING, IDLE]
     assert text_msgs == []
     assert llm.stream_calls == []
 

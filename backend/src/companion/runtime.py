@@ -112,6 +112,9 @@ class TurnRunner:
     A device that starts an utterance is the listener until it ends it. Listening
     and transcription concern that device only; text clients see the turn from
     its thinking state on.
+
+    A device may still be playing a reply after its turn has finished. It gets a
+    stop when the next turn starts or a cancel arrives, unless it already got one.
     """
 
     def __init__(
@@ -137,6 +140,8 @@ class TurnRunner:
         self._clients: list[Client] = []
         self._task: asyncio.Task[None] | None = None
         self._device: Client | None = None
+        # The device of the last finished spoken turn, not yet sent a stop
+        self._spoken: Client | None = None
         self._listener: Client | None = None
         self._last_wake: tuple[Client, float] | None = None
         self._submit_lock = asyncio.Lock()
@@ -209,6 +214,8 @@ class TurnRunner:
                 return
             await self.cancel()
             self._device = device
+            # The device shows thinking while its utterance is transcribed
+            await self._send_to_device(THINKING, device)
             self._task = asyncio.create_task(
                 self._run_utterance(transcriber, pcm, device, started_at), name="turn"
             )
@@ -227,6 +234,13 @@ class TurnRunner:
             await self._send_to_device(IDLE, listener)
 
     async def cancel(self) -> None:
+        await self._cancel_task()
+        spoken = self._spoken
+        if spoken is not None:
+            self._spoken = None
+            await self._send_to_device(STOP, spoken)
+
+    async def _cancel_task(self) -> None:
         task = self._task
         if task is None:
             return
@@ -270,7 +284,7 @@ class TurnRunner:
             self._finishing = asyncio.current_task()
             await self._send_to_device(IDLE, device)
             return
-        await self._run(text, device, started_at, stt_ms)
+        await self._run(text, device, started_at, stt_ms, device_thinking=True)
 
     async def _run(
         self,
@@ -278,7 +292,10 @@ class TurnRunner:
         device: Client | None,
         started_at: float | None = None,
         stt_ms: int | None = None,
+        *,
+        device_thinking: bool = False,
     ) -> None:
+        """Run one turn; device_thinking means the device already got its thinking state."""
         self._started = asyncio.current_task()
         if started_at is None:
             started_at = self._clock()
@@ -289,8 +306,12 @@ class TurnRunner:
         if device is not None:
             speech = SpeechOut(device, self._synthesizer, self._cards, self._clock)
         recorder = None
+        stopped = False
         try:
-            await self._send_state(THINKING, device)
+            if device_thinking:
+                await self._send(THINKING, lambda client: not client.stage)
+            else:
+                await self._send_state(THINKING, device)
             session = self._sessions.current()
             if self._debug is not None:
                 budget = self._agent.budget_tokens
@@ -322,6 +343,7 @@ class TurnRunner:
             if speech is not None:
                 await speech.aclose()
                 await self._send_to_device(STOP, device)
+                stopped = True
             raise
         except Exception as exc:
             logger.exception("Turn failed")
@@ -333,6 +355,8 @@ class TurnRunner:
             self._finishing = asyncio.current_task()
             if speech is not None:
                 await speech.aclose()
+                if not stopped:
+                    self._spoken = device
             await self._send_state(IDLE, device)
 
     async def _say(self, chunk: Chunk, speech: SpeechOut | None) -> None:
@@ -378,6 +402,8 @@ class TurnRunner:
     def _remove(self, client: Client) -> None:
         if self._listener is client:
             self._listener = None
+        if self._spoken is client:
+            self._spoken = None
         if self._last_wake is not None and self._last_wake[0] is client:
             self._last_wake = None
         for index, existing in enumerate(self._clients):

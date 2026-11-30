@@ -94,7 +94,8 @@ export class Live2DRenderer implements Renderer {
         autoInteract: false,
         idleMotionGroup: avatar.states.idle?.motion ?? undefined,
       });
-    } catch {
+    } catch (error) {
+      console.error(error);
       throw new Error(`Live2D model failed to load: ${url}`);
     }
     if (this.destroyed) {

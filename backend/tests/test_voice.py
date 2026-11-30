@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -104,13 +105,16 @@ async def test_failure_after_first_chunk_ends_segment_early() -> None:
     ]
 
 
-async def test_unexpected_synthesis_error_sends_caption_only() -> None:
+async def test_unexpected_synthesis_error_sends_caption_only(caplog) -> None:
     client = FakeClient()
-    synthesizer = FakeSynthesizer({"Bug.": [ValueError("bug")]})
+    synthesizer = FakeSynthesizer({"Private words.": [ValueError("bug")]})
     out = SpeechOut(client, synthesizer, CardBoard())
-    await out.put(Segment("Bug.", "neutral", 0))
-    await out.finish()
-    assert client.entries == [segment_msg(1, "Bug.", False), end_msg(1)]
+    with caplog.at_level(logging.ERROR):
+        await out.put(Segment("Private words.", "neutral", 0))
+        await out.finish()
+    assert client.entries == [segment_msg(1, "Private words.", False), end_msg(1)]
+    [record] = [r for r in caplog.records if r.exc_info]
+    assert "Private words." not in record.getMessage()
 
 
 async def test_empty_text_is_not_synthesized() -> None:

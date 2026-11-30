@@ -5,6 +5,7 @@
   --surface: #ffffff;
   --border: #d9d6cf;
   --accent: #4a6cf7;
+  --error: #b3261e;
   --highlight: rgba(74, 108, 247, 0.14);
   --caption-bg: rgba(255, 255, 255, 0.85);
   --glow: none;
@@ -19,6 +20,7 @@
     --surface: #1e2129;
     --border: #2f333d;
     --accent: #8aa2ff;
+    --error: #ff8a80;
     --highlight: rgba(138, 162, 255, 0.18);
     --caption-bg: rgba(20, 22, 28, 0.8);
     --glow: drop-shadow(0 0 28px rgba(150, 170, 255, 0.35));
@@ -33,6 +35,7 @@
   --surface: #1e2129;
   --border: #2f333d;
   --accent: #8aa2ff;
+  --error: #ff8a80;
   --highlight: rgba(138, 162, 255, 0.18);
   --caption-bg: rgba(20, 22, 28, 0.8);
   --glow: drop-shadow(0 0 28px rgba(150, 170, 255, 0.35));
@@ -175,6 +178,11 @@ body {
   font-style: italic;
   color: var(--muted);
   border-left: 3px solid var(--accent);
+}
+
+.caption.error {
+  color: var(--error);
+  border-left: 3px solid var(--error);
 }
 
 /* State effects */
