@@ -14,7 +14,7 @@ import pytest
 import uvicorn
 import yaml
 from fastapi.testclient import TestClient
-from fixtures import http_server, models_server, oauth_server
+from fixtures import http_server, models_server, oauth_server, speech_server
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 from starlette.types import ASGIApp
@@ -136,6 +136,13 @@ def serve_models(
 ) -> Iterator[str]:
     port = free_port()
     with serve_app(models_server.create_app(seen_auth, status, body), port):
+        yield f"http://127.0.0.1:{port}/v1"
+
+
+@contextlib.contextmanager
+def serve_speech(state: speech_server.SpeechState) -> Iterator[str]:
+    port = free_port()
+    with serve_app(speech_server.create_app(state), port):
         yield f"http://127.0.0.1:{port}/v1"
 
 
