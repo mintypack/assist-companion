@@ -217,7 +217,11 @@ class Runtime:
                 await mcp.aclose()
             raise
         except Exception as exc:
-            logger.exception("Runtime failed to start")
+            # An unset secret or a config mistake is a normal first-run state, not a bug
+            if isinstance(exc, ConfigError | MissingSecretError):
+                logger.warning("Runtime not started: %s", exc)
+            else:
+                logger.exception("Runtime failed to start")
             if mcp is not None:
                 await mcp.aclose()
             # The parsed config stays available so its allowed_hosts still apply

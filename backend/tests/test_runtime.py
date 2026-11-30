@@ -255,6 +255,30 @@ async def test_default_factory_accepts_empty_api_key(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_missing_secret_logs_one_line(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("LLM_KEY", raising=False)
+    text = VALID.replace('api_key: ""', "api_key: ${LLM_KEY}")
+    with caplog.at_level(logging.WARNING, logger="companion.runtime"):
+        rt = await Runtime.start(write_paths(tmp_path, config_text=text))
+    [record] = [r for r in caplog.records if r.name == "companion.runtime"]
+    assert record.levelno == logging.WARNING and record.exc_info is None
+    assert "Secret LLM_KEY is not set" in record.getMessage()
+    await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_unexpected_start_failure_logs_traceback(tmp_path, monkeypatch, caplog):
+    async def broken_recover(self: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("companion.session_manager.SessionManager.recover", broken_recover)
+    with caplog.at_level(logging.WARNING, logger="companion.runtime"):
+        await Runtime.start(write_paths(tmp_path), llm_factory=lambda c, s: FakeLLM([]))
+    [record] = [r for r in caplog.records if r.name == "companion.runtime"]
+    assert record.levelno == logging.ERROR and record.exc_info is not None
+
+
+@pytest.mark.anyio
 async def test_malformed_secrets_gives_error(tmp_path):
     paths = write_paths(tmp_path)
     (paths.data / "secrets.yaml").write_text("A: [unclosed\n")
