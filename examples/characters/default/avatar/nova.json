@@ -1,0 +1,1226 @@
+{
+  "frames": [
+    {
+      "filename": "nova 0.aseprite",
+      "frame": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 600
+    },
+    {
+      "filename": "nova 1.aseprite",
+      "frame": {
+        "x": 34,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 700
+    },
+    {
+      "filename": "nova 2.aseprite",
+      "frame": {
+        "x": 68,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 600
+    },
+    {
+      "filename": "nova 3.aseprite",
+      "frame": {
+        "x": 102,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 700
+    },
+    {
+      "filename": "nova 4.aseprite",
+      "frame": {
+        "x": 136,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 300
+    },
+    {
+      "filename": "nova 5.aseprite",
+      "frame": {
+        "x": 170,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 120
+    },
+    {
+      "filename": "nova 6.aseprite",
+      "frame": {
+        "x": 204,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 500
+    },
+    {
+      "filename": "nova 7.aseprite",
+      "frame": {
+        "x": 238,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 700
+    },
+    {
+      "filename": "nova 8.aseprite",
+      "frame": {
+        "x": 0,
+        "y": 38,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 400
+    },
+    {
+      "filename": "nova 9.aseprite",
+      "frame": {
+        "x": 34,
+        "y": 38,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 300
+    },
+    {
+      "filename": "nova 10.aseprite",
+      "frame": {
+        "x": 68,
+        "y": 38,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 1200
+    },
+    {
+      "filename": "nova 11.aseprite",
+      "frame": {
+        "x": 102,
+        "y": 38,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 300
+    },
+    {
+      "filename": "nova 12.aseprite",
+      "frame": {
+        "x": 136,
+        "y": 38,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 300
+    },
+    {
+      "filename": "nova 13.aseprite",
+      "frame": {
+        "x": 170,
+        "y": 38,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 1200
+    },
+    {
+      "filename": "nova 14.aseprite",
+      "frame": {
+        "x": 204,
+        "y": 38,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 400
+    },
+    {
+      "filename": "nova 15.aseprite",
+      "frame": {
+        "x": 238,
+        "y": 38,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 120
+    },
+    {
+      "filename": "nova 16.aseprite",
+      "frame": {
+        "x": 0,
+        "y": 76,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 400
+    },
+    {
+      "filename": "nova 17.aseprite",
+      "frame": {
+        "x": 34,
+        "y": 76,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 300
+    },
+    {
+      "filename": "nova 18.aseprite",
+      "frame": {
+        "x": 68,
+        "y": 76,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 200
+    },
+    {
+      "filename": "nova 19.aseprite",
+      "frame": {
+        "x": 102,
+        "y": 76,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 900
+    },
+    {
+      "filename": "nova 20.aseprite",
+      "frame": {
+        "x": 136,
+        "y": 76,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 500
+    },
+    {
+      "filename": "nova 21.aseprite",
+      "frame": {
+        "x": 170,
+        "y": 76,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 200
+    },
+    {
+      "filename": "nova 22.aseprite",
+      "frame": {
+        "x": 204,
+        "y": 76,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 400
+    },
+    {
+      "filename": "nova 23.aseprite",
+      "frame": {
+        "x": 238,
+        "y": 76,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 200
+    },
+    {
+      "filename": "nova 24.aseprite",
+      "frame": {
+        "x": 0,
+        "y": 114,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 200
+    },
+    {
+      "filename": "nova 25.aseprite",
+      "frame": {
+        "x": 34,
+        "y": 114,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 200
+    },
+    {
+      "filename": "nova 26.aseprite",
+      "frame": {
+        "x": 68,
+        "y": 114,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 200
+    },
+    {
+      "filename": "nova 27.aseprite",
+      "frame": {
+        "x": 102,
+        "y": 114,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 1000
+    },
+    {
+      "filename": "nova 28.aseprite",
+      "frame": {
+        "x": 136,
+        "y": 114,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 1000
+    },
+    {
+      "filename": "nova 29.aseprite",
+      "frame": {
+        "x": 170,
+        "y": 114,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 1000
+    },
+    {
+      "filename": "nova 30.aseprite",
+      "frame": {
+        "x": 204,
+        "y": 114,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 1000
+    },
+    {
+      "filename": "nova 31.aseprite",
+      "frame": {
+        "x": 238,
+        "y": 114,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 150
+    },
+    {
+      "filename": "nova 32.aseprite",
+      "frame": {
+        "x": 0,
+        "y": 152,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 150
+    },
+    {
+      "filename": "nova 33.aseprite",
+      "frame": {
+        "x": 34,
+        "y": 152,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 150
+    },
+    {
+      "filename": "nova 34.aseprite",
+      "frame": {
+        "x": 68,
+        "y": 152,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 150
+    },
+    {
+      "filename": "nova 35.aseprite",
+      "frame": {
+        "x": 102,
+        "y": 152,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 100
+    },
+    {
+      "filename": "nova 36.aseprite",
+      "frame": {
+        "x": 136,
+        "y": 152,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 100
+    },
+    {
+      "filename": "nova 37.aseprite",
+      "frame": {
+        "x": 170,
+        "y": 152,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 100
+    },
+    {
+      "filename": "nova 38.aseprite",
+      "frame": {
+        "x": 204,
+        "y": 152,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 100
+    },
+    {
+      "filename": "nova 39.aseprite",
+      "frame": {
+        "x": 238,
+        "y": 152,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 100
+    },
+    {
+      "filename": "nova 40.aseprite",
+      "frame": {
+        "x": 0,
+        "y": 190,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 100
+    },
+    {
+      "filename": "nova 41.aseprite",
+      "frame": {
+        "x": 34,
+        "y": 190,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 100
+    },
+    {
+      "filename": "nova 42.aseprite",
+      "frame": {
+        "x": 68,
+        "y": 190,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 100
+    },
+    {
+      "filename": "nova 43.aseprite",
+      "frame": {
+        "x": 102,
+        "y": 190,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 100
+    },
+    {
+      "filename": "nova 44.aseprite",
+      "frame": {
+        "x": 136,
+        "y": 190,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 400
+    },
+    {
+      "filename": "nova 45.aseprite",
+      "frame": {
+        "x": 170,
+        "y": 190,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 300
+    },
+    {
+      "filename": "nova 46.aseprite",
+      "frame": {
+        "x": 204,
+        "y": 190,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 400
+    },
+    {
+      "filename": "nova 47.aseprite",
+      "frame": {
+        "x": 238,
+        "y": 190,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 300
+    },
+    {
+      "filename": "nova 48.aseprite",
+      "frame": {
+        "x": 0,
+        "y": 228,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 800
+    },
+    {
+      "filename": "nova 49.aseprite",
+      "frame": {
+        "x": 34,
+        "y": 228,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 100
+    },
+    {
+      "filename": "nova 50.aseprite",
+      "frame": {
+        "x": 68,
+        "y": 228,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 600
+    },
+    {
+      "filename": "nova 51.aseprite",
+      "frame": {
+        "x": 102,
+        "y": 228,
+        "w": 34,
+        "h": 38
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 34,
+        "h": 38
+      },
+      "sourceSize": {
+        "w": 34,
+        "h": 38
+      },
+      "duration": 600
+    }
+  ],
+  "meta": {
+    "app": "assist-companion avatar/scripts/nova.ts",
+    "image": "nova.png",
+    "format": "RGBA8888",
+    "size": {
+      "w": 272,
+      "h": 266
+    },
+    "scale": "1",
+    "frameTags": [
+      {
+        "name": "idle",
+        "from": 0,
+        "to": 7,
+        "direction": "forward"
+      },
+      {
+        "name": "idle-look",
+        "from": 8,
+        "to": 16,
+        "direction": "forward"
+      },
+      {
+        "name": "idle-stretch",
+        "from": 17,
+        "to": 22,
+        "direction": "forward"
+      },
+      {
+        "name": "listening",
+        "from": 23,
+        "to": 26,
+        "direction": "forward"
+      },
+      {
+        "name": "thinking",
+        "from": 27,
+        "to": 30,
+        "direction": "forward"
+      },
+      {
+        "name": "working",
+        "from": 31,
+        "to": 34,
+        "direction": "forward"
+      },
+      {
+        "name": "speaking",
+        "from": 35,
+        "to": 37,
+        "direction": "forward"
+      },
+      {
+        "name": "speaking.joy",
+        "from": 38,
+        "to": 40,
+        "direction": "forward"
+      },
+      {
+        "name": "speaking.surprise",
+        "from": 41,
+        "to": 43,
+        "direction": "forward"
+      },
+      {
+        "name": "idle.joy",
+        "from": 44,
+        "to": 47,
+        "direction": "forward"
+      },
+      {
+        "name": "idle.surprise",
+        "from": 48,
+        "to": 51,
+        "direction": "forward"
+      }
+    ]
+  }
+}

@@ -8,3 +8,5 @@ avatar:
   framing:
     landscape: full
     portrait: full
+    knees: 0.9
+    bust: 0.77

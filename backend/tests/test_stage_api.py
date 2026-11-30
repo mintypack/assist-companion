@@ -42,7 +42,7 @@ def test_stage_serves_built_files(tmp_path: Path) -> None:
 def test_avatar_files_served_and_contained(tmp_path: Path) -> None:
     client, paths = stage_client(tmp_path)
     avatar = paths.characters / "default" / "avatar"
-    avatar.mkdir()
+    avatar.mkdir(exist_ok=True)
     (avatar / "nova.json").write_text("{}")
     outside = tmp_path / "outside.txt"
     outside.write_text("secret")
