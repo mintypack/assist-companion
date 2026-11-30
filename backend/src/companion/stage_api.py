@@ -1,17 +1,22 @@
 import re
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
 from companion.runtime import RuntimeHolder
 
+# Lets browsers keep a copy but check it with the server before each use
+REVALIDATE = "no-cache"
 NOT_BUILT = "Stage page not built. Run npm run build in avatar/."
 CHARACTER_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
-def serve_file(base: Path, relative: str) -> Response | None:
-    """Return the regular file at relative inside base, or None when absent or outside base."""
+def serve_file(base: Path, relative: str, request: Request) -> Response | None:
+    """Return the regular file at relative inside base, or None when absent or outside base.
+
+    A request whose If-None-Match holds the file's current ETag gets an empty 304.
+    """
     root = base.resolve()
     try:
         target = (root / relative).resolve()
@@ -19,32 +24,46 @@ def serve_file(base: Path, relative: str) -> Response | None:
         return None
     if not target.is_relative_to(root) or not target.is_file():
         return None
-    return FileResponse(target)
+    # Passing the stat result makes the ETag available before the response is sent
+    response = FileResponse(target, stat_result=target.stat())
+    etag = response.headers["etag"]
+    sent = request.headers.get("if-none-match", "")
+    if etag in (tag.strip() for tag in sent.split(",")):
+        return Response(status_code=304, headers={"etag": etag})
+    return response
 
 
 def stage_router(holder: RuntimeHolder) -> APIRouter:
     router = APIRouter()
 
-    def stage_file(relative: str) -> Response:
-        response = serve_file(holder.paths.stage, relative)
+    def stage_file(relative: str, request: Request) -> Response:
+        response = serve_file(holder.paths.stage, relative, request)
         if response is None:
             return PlainTextResponse(NOT_BUILT if relative == "index.html" else "Not found", 404)
+        # Built assets have hashed names; anything else keeps its URL across builds
+        if not relative.startswith("assets/"):
+            response.headers["Cache-Control"] = REVALIDATE
         return response
 
     @router.get("/stage")
-    async def stage_index() -> Response:
-        return stage_file("index.html")
+    async def stage_index(request: Request) -> Response:
+        return stage_file("index.html", request)
 
     @router.get("/stage/{path:path}")
-    async def stage_path(path: str) -> Response:
-        return stage_file(path or "index.html")
+    async def stage_path(path: str, request: Request) -> Response:
+        return stage_file(path or "index.html", request)
 
     @router.get("/characters/{character_id}/avatar/{path:path}")
-    async def avatar_file(character_id: str, path: str) -> Response:
+    async def avatar_file(character_id: str, path: str, request: Request) -> Response:
         if not CHARACTER_ID.fullmatch(character_id):
             return PlainTextResponse("Not found", 404)
         base = holder.paths.characters / character_id / "avatar"
-        return serve_file(base, path) or PlainTextResponse("Not found", 404)
+        response = serve_file(base, path, request)
+        if response is None:
+            return PlainTextResponse("Not found", 404)
+        # Pack files keep their names when edited
+        response.headers["Cache-Control"] = REVALIDATE
+        return response
 
     @router.get("/api/stage/character")
     async def stage_character() -> Response:

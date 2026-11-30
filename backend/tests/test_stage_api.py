@@ -39,6 +39,45 @@ def test_stage_serves_built_files(tmp_path: Path) -> None:
         assert client.get("/stage/..%2Fsecret.txt").status_code == 404
 
 
+def test_stage_revalidates_files_whose_url_does_not_change(tmp_path: Path) -> None:
+    client, paths = stage_client(tmp_path)
+    (paths.stage / "assets").mkdir(parents=True)
+    (paths.stage / "index.html").write_text("<html></html>")
+    (paths.stage / "assets" / "app-1a2b.js").write_text("console.log(1)")
+    avatar = paths.characters / "default" / "avatar"
+    avatar.mkdir(exist_ok=True)
+    (avatar / "nova.json").write_text("{}")
+    with client:
+        for url in (
+            "/stage",
+            "/stage/",
+            "/stage/index.html",
+            "/characters/default/avatar/nova.json",
+        ):
+            assert client.get(url).headers.get("cache-control") == "no-cache", url
+        assert "cache-control" not in client.get("/stage/assets/app-1a2b.js").headers
+
+
+def test_stage_answers_unchanged_files_with_not_modified(tmp_path: Path) -> None:
+    client, paths = stage_client(tmp_path)
+    paths.stage.mkdir(parents=True)
+    (paths.stage / "index.html").write_text("<html></html>")
+    avatar = paths.characters / "default" / "avatar"
+    avatar.mkdir(exist_ok=True)
+    (avatar / "nova.json").write_text("{}")
+    with client:
+        for url in ("/stage", "/characters/default/avatar/nova.json"):
+            first = client.get(url)
+            etag = first.headers["etag"]
+            again = client.get(url, headers={"if-none-match": etag})
+            assert again.status_code == 304, url
+            assert again.content == b""
+            assert again.headers["etag"] == etag
+            assert again.headers["cache-control"] == "no-cache"
+            changed = client.get(url, headers={"if-none-match": '"other"'})
+            assert changed.status_code == 200
+
+
 def test_avatar_files_served_and_contained(tmp_path: Path) -> None:
     client, paths = stage_client(tmp_path)
     avatar = paths.characters / "default" / "avatar"
