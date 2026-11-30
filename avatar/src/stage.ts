@@ -83,8 +83,11 @@ export class Stage {
         this.captions.transcript(m.text);
         break;
       case "stop":
+        // No drain follows a stop, so the card timeout starts here.
         this.player.stop();
         this.captions.clear();
+        this.cards.scheduleTimeout(this.settings.cardTimeout);
+        this.setEmotion("neutral");
         break;
       case "stand_down":
         this.player.stop();

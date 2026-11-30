@@ -24,6 +24,8 @@ export async function startMic(
   });
   const ctx = new AudioContext();
   try {
+    // A context created outside a gesture can start suspended.
+    await ctx.resume();
     await ctx.audioWorklet.addModule(workletUrl);
   } catch (error) {
     for (const track of stream.getTracks()) track.stop();

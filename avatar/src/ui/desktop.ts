@@ -38,6 +38,10 @@ export class DesktopPanel {
   // Audio is sent only after audio_start, once the mic is running and the button still held.
   private streaming = false;
   private sawListening = false;
+  // Bumped on every press, so a mic that finishes starting after its press ended is stopped.
+  private pressId = 0;
+  private level = 0;
+  private levelFrame = 0;
   private lastBinary: { row: HTMLElement; dir: Direction; frames: number; bytes: number } | null =
     null;
 
@@ -78,9 +82,11 @@ export class DesktopPanel {
     if (m.type === "timing") this.addTiming(m);
     if (!this.streaming) return;
     // The server refused or dropped the utterance; its audio would only draw errors.
+    // An error before listening answers audio_start; later errors are followed by idle.
     if (m.type === "state" && m.state === "listening") this.sawListening = true;
+    const refused = m.type === "error" && !this.sawListening;
     const ended = m.type === "state" && m.state === "idle" && this.sawListening;
-    if (m.type === "stand_down" || m.type === "error" || ended) this.stopMic();
+    if (m.type === "stand_down" || refused || ended) this.stopMic();
   }
 
   private talkSection(): HTMLElement {
@@ -105,6 +111,8 @@ export class DesktopPanel {
       event.preventDefault();
       this.release();
     });
+    // A key released while the window is not focused never reaches the page.
+    window.addEventListener("blur", () => this.release());
     return el(
       "section",
       {},
@@ -172,15 +180,20 @@ export class DesktopPanel {
     this.held = true;
     this.talk.classList.add("held");
     this.opts.resumeAudio();
+    const id = ++this.pressId;
+    const current = () => id === this.pressId;
     startMic(
       (pcm) => {
-        if (this.streaming) this.opts.sendBinary(pcm.buffer as ArrayBuffer);
+        if (current() && this.streaming) this.opts.sendBinary(pcm.buffer as ArrayBuffer);
       },
-      (level) => this.opts.onMicLevel(level),
+      (level) => {
+        if (current() && this.mic !== null) this.queueLevel(level);
+      },
     ).then(
       (mic) => {
-        if (!this.held) {
+        if (!current() || !this.held || this.mic !== null) {
           mic.stop();
+          if (current()) this.opts.onMicLevel(null);
           return;
         }
         this.mic = mic;
@@ -190,6 +203,7 @@ export class DesktopPanel {
         this.opts.send({ type: "audio_start", sample_rate: 16000 });
       },
       (error: unknown) => {
+        if (!current()) return;
         this.held = false;
         this.talk.classList.remove("held");
         const message = error instanceof Error ? error.message : String(error);
@@ -213,7 +227,19 @@ export class DesktopPanel {
     this.mic?.stop();
     this.mic = null;
     this.streaming = false;
+    cancelAnimationFrame(this.levelFrame);
+    this.levelFrame = 0;
     this.opts.onMicLevel(null);
+  }
+
+  // Pass on at most one mic level per animation frame.
+  private queueLevel(level: number): void {
+    this.level = level;
+    if (this.levelFrame !== 0) return;
+    this.levelFrame = requestAnimationFrame(() => {
+      this.levelFrame = 0;
+      this.opts.onMicLevel(this.level);
+    });
   }
 
   private showMicNote(text: string): void {
