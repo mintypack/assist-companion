@@ -49,7 +49,13 @@ export class DesktopPanel {
     this.element = el(
       "aside",
       { class: "panel" },
-      el("h1", { text: "Stage" }),
+      el(
+        "div",
+        { class: "panel-head" },
+        el("h1", { text: "Stage" }),
+        el("a", { href: "/", text: "Chat" }),
+        el("a", { href: "/settings", text: "Settings" }),
+      ),
       this.status,
       this.talkSection(),
       this.textSection(),

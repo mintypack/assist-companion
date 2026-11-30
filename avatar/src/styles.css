@@ -562,6 +562,20 @@ button:disabled {
   font-size: 1.2rem;
 }
 
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.panel-head h1 {
+  flex: 1;
+}
+
+.panel-head a {
+  color: inherit;
+}
+
 .panel h2 {
   margin: 1.2rem 0 0.4rem;
   font-size: 0.95rem;
