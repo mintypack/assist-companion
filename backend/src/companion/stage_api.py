@@ -13,7 +13,10 @@ CHARACTER_ID = re.compile(r"[A-Za-z0-9_-]+")
 def serve_file(base: Path, relative: str) -> Response | None:
     """Return the regular file at relative inside base, or None when absent or outside base."""
     root = base.resolve()
-    target = (root / relative).resolve()
+    try:
+        target = (root / relative).resolve()
+    except ValueError:
+        return None
     if not target.is_relative_to(root) or not target.is_file():
         return None
     return FileResponse(target)

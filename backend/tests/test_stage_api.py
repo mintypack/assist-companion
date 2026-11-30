@@ -44,7 +44,11 @@ def test_avatar_files_served_and_contained(tmp_path: Path) -> None:
     avatar = paths.characters / "default" / "avatar"
     avatar.mkdir()
     (avatar / "nova.json").write_text("{}")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    (avatar / "link.txt").symlink_to(outside)
     with client:
+        assert client.get("/characters/default/avatar/link.txt").status_code == 404
         ok = client.get("/characters/default/avatar/nova.json")
         assert ok.status_code == 200
         assert ok.headers["content-type"].startswith("application/json")
@@ -52,6 +56,8 @@ def test_avatar_files_served_and_contained(tmp_path: Path) -> None:
         assert client.get("/characters/default/avatar/../character.yaml").status_code == 404
         assert client.get("/characters/de.fault/avatar/nova.json").status_code == 404
         assert client.get("/characters/default/avatar/missing.json").status_code == 404
+        assert client.get("/characters/default/avatar/a%00b").status_code == 404
+        assert client.get("/stage/a%00b").status_code == 404
         assert client.get("/characters/default/avatar/").status_code == 404
 
 
