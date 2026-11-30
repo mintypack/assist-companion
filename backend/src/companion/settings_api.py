@@ -6,6 +6,8 @@ import functools
 import json
 import os
 import secrets
+import time
+import wave
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from datetime import datetime
@@ -27,9 +29,12 @@ from companion.config import (
     ConfigError,
     FieldError,
     McpServerConfig,
+    SttConfig,
+    TtsConfig,
     config_schema,
     load_yaml,
     validate_config_data,
+    validate_section_data,
     validate_server_data,
     write_config_data,
     write_config_text,
@@ -40,8 +45,11 @@ from companion.mcp_manager import ServerStatus, auth_kind, describe_error
 from companion.oauth import FileTokenStorage, OAuthLoginError, TokenFileError, has_auth_header
 from companion.runtime import Runtime, RuntimeHolder
 from companion.secret_store import MissingSecretError, SecretStore
+from companion.speech import OpenAISynthesizer, OpenAITranscriber, SpeechError
 from companion.validation import probe_server, validate
 
+STT_SAMPLE = "stt-sample.wav"
+TTS_SAMPLE_TEXT = "Hello, this is a voice test."
 AUTH_CHALLENGE = {"WWW-Authenticate": 'Basic realm="assist-companion settings"'}
 NOT_RUNNING = "The backend is not running. Fix the config first."
 NOT_OAUTH = "This server does not use OAuth sign-in."
@@ -69,6 +77,14 @@ class ServerTestBody(BaseModel):
 class ModelsBody(BaseModel):
     base_url: str
     api_key: str
+
+
+class SttTestBody(BaseModel):
+    stt: Any
+
+
+class TtsTestBody(BaseModel):
+    tts: Any
 
 
 class FinishBody(BaseModel):
@@ -338,27 +354,84 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
         await holder.reload()
         return settings_state(holder, client_count(request))
 
+    def resolve_key(raw: str) -> tuple[str, JSONResponse | None]:
+        """Resolve a typed or referenced API key, or give the error response to return."""
+        try:
+            return holder.current.secrets.resolve(raw), None
+        except MissingSecretError as exc:
+            return "", error(f"Secret {exc.name} is not set.", 400)
+        except (ValueError, OSError):
+            return "", error("The secrets file cannot be read.", 400)
+
+    def redact(message: str, *keys: str) -> str:
+        message = holder.debug.redact(message)
+        # The typed key may not be saved anywhere yet, so it is also replaced literally
+        for key in keys:
+            if len(key) >= MIN_REDACT_LEN:
+                message = message.replace(key, "[api key]")
+        return message
+
     @router.post("/api/settings/llm/models", response_model=None)
     async def llm_models(body: ModelsBody) -> dict[str, Any] | JSONResponse:
         base_url = body.base_url.strip()
         if not base_url:
             return error("Set the base URL first.", 400)
-        try:
-            api_key = holder.current.secrets.resolve(body.api_key)
-        except MissingSecretError as exc:
-            return error(f"Secret {exc.name} is not set.", 400)
-        except (ValueError, OSError):
-            return error("The secrets file cannot be read.", 400)
+        api_key, failure = resolve_key(body.api_key)
+        if failure is not None:
+            return failure
         try:
             models = await list_models(base_url, api_key)
         except Exception as exc:
-            message = holder.debug.redact(describe_error(exc))
-            # The typed key may not be saved anywhere yet, so it is also replaced literally
-            for key in (api_key, body.api_key):
-                if len(key) >= MIN_REDACT_LEN:
-                    message = message.replace(key, "[api key]")
-            return error(f"Could not list models: {message}", 400)
+            return error(
+                f"Could not list models: {redact(describe_error(exc), api_key, body.api_key)}", 400
+            )
         return {"models": models}
+
+    @router.post("/api/settings/stt/test", response_model=None)
+    async def stt_test(body: SttTestBody) -> dict[str, Any] | JSONResponse:
+        config, errors = validate_section_data(SttConfig, "stt", body.stt)
+        if config is None:
+            return JSONResponse({"errors": field_errors(errors)}, status_code=422)
+        api_key, failure = resolve_key(config.api_key)
+        if failure is not None:
+            return failure
+        with wave.open(str(files("companion") / "static" / STT_SAMPLE), "rb") as sample:
+            rate = sample.getframerate()
+            pcm = sample.readframes(sample.getnframes())
+        started = time.monotonic()
+        try:
+            text = await OpenAITranscriber(config, api_key).transcribe(pcm, rate)
+        except SpeechError as exc:
+            return error(f"Could not transcribe: {redact(str(exc), api_key, config.api_key)}", 400)
+        return {"text": text, "ms": round((time.monotonic() - started) * 1000)}
+
+    @router.post("/api/settings/tts/test", response_model=None)
+    async def tts_test(body: TtsTestBody) -> dict[str, Any] | JSONResponse:
+        config, errors = validate_section_data(TtsConfig, "tts", body.tts)
+        if config is None:
+            return JSONResponse({"errors": field_errors(errors)}, status_code=422)
+        api_key, failure = resolve_key(config.api_key)
+        if failure is not None:
+            return failure
+        synthesizer = OpenAISynthesizer(config, api_key, config.voice)
+        started = time.monotonic()
+        first_audio: float | None = None
+        size = 0
+        try:
+            async for chunk in synthesizer.synthesize(TTS_SAMPLE_TEXT):
+                if first_audio is None:
+                    first_audio = time.monotonic()
+                size += len(chunk)
+        except SpeechError as exc:
+            return error(f"Could not synthesize: {redact(str(exc), api_key, config.api_key)}", 400)
+        if first_audio is None:
+            return error("Could not synthesize: the server returned no audio", 400)
+        finished = time.monotonic()
+        return {
+            "ms": round((finished - started) * 1000),
+            "first_audio_ms": round((first_audio - started) * 1000),
+            "seconds": round(size / 2 / config.sample_rate, 2),
+        }
 
     @router.put("/api/settings/config/raw", response_model=None)
     async def put_config_raw(

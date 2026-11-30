@@ -386,6 +386,19 @@ def validate_server_data(
         ]
 
 
+def validate_section_data[T: BaseModel](
+    model: type[T], name: str, data: object
+) -> tuple[T | None, list[FieldError]]:
+    """Check one config section; paths match those of the same section in a whole config."""
+    try:
+        return model.model_validate(data), []
+    except ValidationError as exc:
+        return None, [
+            FieldError(f"{name}.{e.path}" if e.path else name, e.message)
+            for e in _field_errors(exc)
+        ]
+
+
 def config_schema() -> dict[str, Any]:
     return Config.model_json_schema(by_alias=True)
 

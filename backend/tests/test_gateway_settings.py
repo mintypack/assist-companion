@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx2
+import pytest
 import yaml
 from conftest import (
     VALID,
@@ -12,10 +13,12 @@ from conftest import (
     app_client,
     app_client_with_paths,
     serve_models,
+    serve_speech,
     write_paths,
 )
 from fakes import FakeLLM
 from fastapi.testclient import TestClient
+from fixtures.speech_server import SpeechState
 
 from companion.gateway import create_app
 from companion.llm import Completion, TextDelta
@@ -853,3 +856,84 @@ def test_comment_reference_is_not_a_secret(tmp_path):
     text = VALID + "# use ${NAME} here\n"
     with app_client(tmp_path, FakeLLM([]), config_text=text) as client:
         assert client.get("/api/settings").json()["secrets"] == []
+
+
+STT_SECTION = {"model": "stt-model", "api_key": "${KEY}"}
+TTS_SECTION = {"model": "tts-model", "voice": "alto", "api_key": "${KEY}"}
+
+
+def test_stt_test_endpoint(tmp_path):
+    state = SpeechState(transcript="testing one two three")
+    with serve_speech(state) as url:
+        with app_client(tmp_path, FakeLLM([]), secrets={"KEY": "the-key-value"}) as client:
+            body = {"stt": {"base_url": url, **STT_SECTION}}
+            r = client.post("/api/settings/stt/test", json=body)
+            assert r.status_code == 200
+            assert r.json()["text"] == "testing one two three"
+            assert isinstance(r.json()["ms"], int)
+            assert state.fields[0]["model"] == "stt-model"
+            assert state.uploads[0][:4] == b"RIFF"
+
+
+def test_tts_test_endpoint(tmp_path):
+    state = SpeechState()
+    with serve_speech(state) as url:
+        with app_client(tmp_path, FakeLLM([]), secrets={"KEY": "the-key-value"}) as client:
+            body = {"tts": {"base_url": url, **TTS_SECTION}}
+            r = client.post("/api/settings/tts/test", json=body)
+            assert r.status_code == 200
+            result = r.json()
+            assert state.inputs == ["Hello, this is a voice test."]
+            assert result["seconds"] == pytest.approx(13440 / 2 / 24000, abs=0.01)
+            assert result["first_audio_ms"] <= result["ms"]
+
+
+def test_speech_test_validation_errors(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        r = client.post("/api/settings/stt/test", json={"stt": {"base_url": "", "model": ""}})
+        assert r.status_code == 422
+        paths = {e["path"] for e in r.json()["errors"]}
+        assert paths == {"stt.base_url", "stt.model"}
+        r = client.post("/api/settings/tts/test", json={"tts": {"base_url": "http://x/v1"}})
+        assert r.status_code == 422
+        assert {e["path"] for e in r.json()["errors"]} == {"tts.model", "tts.voice"}
+
+
+def test_speech_test_endpoints_need_admin(tmp_path, monkeypatch):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        monkeypatch.setenv("ADMIN_PASSWORD", "pw")
+        assert client.post("/api/settings/stt/test", json={"stt": {}}).status_code == 401
+        assert client.post("/api/settings/tts/test", json={"tts": {}}).status_code == 401
+
+
+def test_speech_test_error_has_no_secret(tmp_path):
+    secrets = {"KEY": "the-key-value"}
+    dead = "http://127.0.0.1:1/v1"
+    with app_client(tmp_path, FakeLLM([]), secrets=secrets) as client:
+        tts = {"base_url": dead, "model": "m", "voice": "v", "api_key": "typed-key-98765"}
+        r = client.post("/api/settings/tts/test", json={"tts": tts})
+        assert r.status_code == 400
+        assert r.json()["error"].startswith("Could not synthesize: ")
+        assert "typed-key-98765" not in r.text
+        stt = {"base_url": dead, "model": "m", "api_key": "${KEY}"}
+        r = client.post("/api/settings/stt/test", json={"stt": stt})
+        assert r.status_code == 400
+        assert r.json()["error"].startswith("Could not transcribe: ")
+        assert "the-key-value" not in r.text
+        stt["api_key"] = "${NOPE}"
+        r = client.post("/api/settings/stt/test", json={"stt": stt})
+        assert r.status_code == 400
+        assert r.json() == {"error": "Secret NOPE is not set."}
+
+
+def test_settings_page_has_speech_groups(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        for text in (
+            'prefix: "stt"',
+            'prefix: "tts"',
+            "/api/settings/stt/test",
+            "/api/settings/tts/test",
+            "Not set up",
+        ):
+            assert text in page

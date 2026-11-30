@@ -449,6 +449,8 @@ const SECTIONS = [
 // settings appear without changes here. mcpServers is edited in its own section.
 const GROUPS = [
   { title: "LLM", hint: "Any OpenAI-compatible endpoint", prefix: "llm" },
+  { title: "Speech to text", hint: "Optional; any OpenAI-compatible transcription endpoint", prefix: "stt", optional: { base_url: "", model: "" } },
+  { title: "Text to speech", hint: "Optional; any OpenAI-compatible speech endpoint", prefix: "tts", optional: { base_url: "", model: "", voice: "" } },
   { title: "Character and time", keys: ["character", "timezone"] },
   { title: "Session", prefix: "session" },
   { title: "Memory", prefix: "memory" },
@@ -465,6 +467,18 @@ const LABELS = {
   "llm.api_key": "API key",
   "llm.summary_model": "Summary model",
   "llm.reasoning_effort": "Reasoning effort",
+  "stt": "Speech to text",
+  "stt.base_url": "Base URL",
+  "stt.model": "Model",
+  "stt.api_key": "API key",
+  "stt.language": "Language",
+  "tts": "Text to speech",
+  "tts.base_url": "Base URL",
+  "tts.model": "Model",
+  "tts.voice": "Voice",
+  "tts.api_key": "API key",
+  "tts.speed": "Speed",
+  "tts.sample_rate": "Sample rate",
   "character": "Character",
   "timezone": "Timezone",
   "session.idle_timeout_minutes": "Idle timeout",
@@ -479,11 +493,18 @@ const LABELS = {
 };
 const DESCRIPTIONS = {
   "llm.api_key": "Secret sent as the bearer token. Its value is never shown here.",
+  "stt.api_key": "Secret sent as the bearer token. Its value is never shown here.",
+  "tts.api_key": "Secret sent as the bearer token. Its value is never shown here.",
+  "stt.language": "Language code sent with each transcription.",
+  "tts.voice": "Default voice, used when the character pack sets none.",
+  "tts.sample_rate": "Sample rate of the raw PCM audio the server returns.",
 };
 const SUFFIXES = {
   "session.idle_timeout_minutes": "minutes",
   "session.summary_window_hours": "hours",
   "session.context_budget_tokens": "tokens",
+  "tts.speed": "x",
+  "tts.sample_rate": "Hz",
   "memory.user_max_chars": "chars",
   "memory.memory_max_chars": "chars",
   "tool_loading.promote_min_sessions": "sessions",
@@ -492,23 +513,35 @@ const SUFFIXES = {
 };
 const PLACEHOLDERS = {
   "llm.base_url": "https://openrouter.ai/api/v1",
+  "stt.base_url": "http://localhost:8000/v1",
+  "stt.model": "whisper-1",
+  "tts.base_url": "http://localhost:8880/v1",
+  "tts.model": "tts-1",
+  "tts.voice": "alloy",
   "allowed_hosts": "e.g. companion.lan",
 };
 const DEFAULT_LABELS = {
   "llm.api_key": "no key",
   "llm.summary_model": "same as Model",
   "llm.reasoning_effort": "Provider default",
+  "stt.api_key": "no key",
+  "tts.api_key": "no key",
+  "tts.speed": "provider default",
 };
 const WIDGETS = {
   "character": "character",
   "timezone": "timezone",
   "llm.api_key": "secret",
+  "stt.api_key": "secret",
+  "tts.api_key": "secret",
   "llm.model": "model",
   "llm.summary_model": "model",
 };
 const MODEL_MATCH_LIMIT = 50;
 const ENUM_UNSET_LABEL = "Provider default";
 const SAME_AS_MODEL = "Same as conversation model";
+
+const SPEECH_TEST_PATHS = { stt: "/api/settings/stt/test", tts: "/api/settings/tts/test" };
 
 const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
 const SECRET_REF_RE = /^\$\{([A-Z][A-Z0-9_]*)\}$/;
@@ -532,6 +565,8 @@ const state = {
   busy: "",             // validating | saving | secret | raw
   toast: "",
   // modelOpen is the path of the open model combobox; modelFilter is false until typing since it opened.
+  // speech holds the last Test result for each optional section: {busy} or {cls, msg}.
+  speech: { stt: null, tts: null },
   general: { tzOpen: false, tzQuery: "", tzIndex: 0, modelOpen: "", modelFilter: false, modelIndex: -1, listDrafts: {}, rawText: null, rawBase: null, rawError: "" },
   // Model ids from the endpoint; base_url is the base URL list or error belongs to.
   models: { base_url: "", api_key: "", list: null, loading: false, error: "", autoLoaded: false },
@@ -1263,12 +1298,74 @@ function renderGeneral() {
 
   for (const group of formGroups()) {
     const note = typeof group.note === "function" ? group.note() : group.note;
+    if (group.optional) {
+      nodes.push(renderOptionalGroup(group));
+      continue;
+    }
     nodes.push(el("section", { class: "card" },
       cardHead(group.title, group.hint || ""),
       group.paths.map(renderField),
       note ? el("div", { class: "card-note", text: note }) : null));
   }
   return nodes;
+}
+
+// A group backed by a section that may be absent from the config: an Add button when it is,
+// otherwise its fields with Test and Remove.
+function renderOptionalGroup(group) {
+  const key = group.prefix;
+  if (!isObject(getAt(state.draft, key))) {
+    return el("section", { class: "card" },
+      cardHead(group.title, group.hint || ""),
+      el("div", { class: "card-body" },
+        el("p", { class: "muted", text: "Not set up" }),
+        el("div", { class: "actions" }, button("Add", () => addSection(group), { id: "add-" + key, class: "btn sm" }))));
+  }
+  const test = state.speech[key];
+  const busy = Boolean(test && test.busy);
+  const result = test && !test.busy ? el("p", { class: test.cls, role: "status", text: test.msg }) : null;
+  return el("section", { class: "card" },
+    cardHead(group.title, group.hint || ""),
+    group.paths.map(renderField),
+    el("div", { class: "card-body" },
+      el("div", { class: "actions" },
+        button(busy ? "Testing..." : "Test", () => testSpeech(key), { id: "test-" + key, class: "btn sm", disabled: busy }),
+        button("Remove", () => removeSection(key), { id: "remove-" + key, class: "btn sm" })),
+      result));
+}
+
+function addSection(group) {
+  state.speech[group.prefix] = null;
+  editDraft(group.prefix, clone(group.optional));
+}
+
+function removeSection(key) {
+  state.speech[key] = null;
+  editDraft(key, undefined);
+}
+
+async function testSpeech(key) {
+  state.speech[key] = { busy: true };
+  render();
+  let test;
+  try {
+    const result = await api("POST", SPEECH_TEST_PATHS[key], { [key]: state.draft[key] });
+    const body = result.body || {};
+    if (result.status === 422 && Array.isArray(body.errors)) {
+      test = { cls: "errbox", msg: "Fix the problems shown above first." };
+      state.errors = state.errors.filter((e) => !ownsPath(key, e.path)).concat(body.errors);
+    } else if (!result.ok) {
+      test = { cls: "errbox", msg: apiError(result) };
+    } else if (key === "stt") {
+      test = { cls: "okbox", msg: "Heard: " + body.text + " (" + body.ms + " ms)" };
+    } else {
+      test = { cls: "okbox", msg: "First audio after " + body.first_audio_ms + " ms, " + body.seconds + " s of audio in " + body.ms + " ms" };
+    }
+  } catch (exc) {
+    test = { cls: "errbox", msg: "Test failed: " + exc.message };
+  }
+  state.speech[key] = test;
+  render();
 }
 
 function renderField(path) {
