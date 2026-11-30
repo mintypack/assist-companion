@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from fakes import FakeClient, FakeSynthesizer
 
 from companion.cards import CardBoard
 from companion.cues import Segment
@@ -12,45 +13,6 @@ from companion.voice import SpeechOut
 pytestmark = pytest.mark.anyio
 
 LIST = {"items": [{"text": "one"}]}
-
-
-class FakeClient:
-    def __init__(self, fail: bool = False) -> None:
-        self.stage = True
-        self.fail = fail
-        self.entries: list[tuple[str, Any]] = []
-
-    async def send(self, message: dict[str, Any]) -> None:
-        if self.fail:
-            raise ConnectionError("closed")
-        self.entries.append(("json", message))
-
-    async def send_bytes(self, data: bytes) -> None:
-        if self.fail:
-            raise ConnectionError("closed")
-        self.entries.append(("bytes", len(data)))
-
-
-class FakeSynthesizer:
-    """Yields scripted chunks per text, after an optional delay, or raises."""
-
-    def __init__(
-        self,
-        scripts: dict[str, list[bytes | Exception]],
-        delays: dict[str, float] | None = None,
-    ) -> None:
-        self.sample_rate = 22050
-        self._scripts = scripts
-        self._delays = delays or {}
-        self.calls: list[str] = []
-
-    async def synthesize(self, text: str) -> AsyncIterator[bytes]:
-        self.calls.append(text)
-        await asyncio.sleep(self._delays.get(text, 0))
-        for item in self._scripts[text]:
-            if isinstance(item, Exception):
-                raise item
-            yield item
 
 
 class BlockingSynthesizer:

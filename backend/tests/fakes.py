@@ -42,3 +42,50 @@ class FakeLLM:
         if isinstance(self._summary, Exception):
             raise self._summary
         return self._summary
+
+
+class FakeClient:
+    def __init__(self, stage: bool = True, fail: bool = False) -> None:
+        self.stage = stage
+        self.fail = fail
+        self.entries: list[tuple[str, Any]] = []
+        self.messages: list[dict[str, Any]] = []
+
+    async def send(self, message: dict[str, Any]) -> None:
+        if self.fail:
+            raise ConnectionError("closed")
+        self.entries.append(("json", message))
+        self.messages.append(message)
+
+    async def send_bytes(self, data: bytes) -> None:
+        if self.fail:
+            raise ConnectionError("closed")
+        self.entries.append(("bytes", len(data)))
+
+
+DEFAULT_AUDIO = b"\x01\x00" * 4
+
+
+class FakeSynthesizer:
+    """Yields scripted chunks per text, after an optional delay, or raises.
+
+    A text without a script yields DEFAULT_AUDIO.
+    """
+
+    def __init__(
+        self,
+        scripts: dict[str, list[bytes | Exception]] | None = None,
+        delays: dict[str, float] | None = None,
+    ) -> None:
+        self.sample_rate = 22050
+        self._scripts = scripts or {}
+        self._delays = delays or {}
+        self.calls: list[str] = []
+
+    async def synthesize(self, text: str) -> AsyncIterator[bytes]:
+        self.calls.append(text)
+        await asyncio.sleep(self._delays.get(text, 0))
+        for item in self._scripts.get(text, [DEFAULT_AUDIO]):
+            if isinstance(item, Exception):
+                raise item
+            yield item

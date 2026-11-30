@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import Callable
 from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import Any
@@ -13,8 +14,10 @@ from companion.agent import (
     ToolStarted,
     TurnError,
 )
-from companion.character import load_character
+from companion.cards import CardBoard, card_message
+from companion.character import Character, load_character
 from companion.config import Config, ConfigError, load_config
+from companion.cues import Chunk, SpeechChunker
 from companion.debug import DebugLog, make_redactor
 from companion.llm import LLMClient, OpenAIChatClient
 from companion.mcp_manager import McpManager
@@ -24,15 +27,20 @@ from companion.paths import Paths
 from companion.secret_store import MissingSecretError, SecretStore
 from companion.session_manager import SessionManager
 from companion.sessions import SessionStore
+from companion.speech import OpenAISynthesizer, OpenAITranscriber, Synthesizer, Transcriber
 from companion.tool_usage import ToolUsage
+from companion.voice import Client, SpeechOut
 
 logger = logging.getLogger(__name__)
 
-Listener = Callable[[dict[str, Any]], Awaitable[None]]
 LLMFactory = Callable[[Config, SecretStore], LLMClient]
+SynthFactory = Callable[[Config, SecretStore, Character], Synthesizer | None]
+SttFactory = Callable[[Config, SecretStore], Transcriber | None]
 
 THINKING: dict[str, Any] = {"type": "state", "state": "thinking"}
+WORKING: dict[str, Any] = {"type": "state", "state": "working"}
 IDLE: dict[str, Any] = {"type": "state", "state": "idle"}
+STOP: dict[str, Any] = {"type": "stop"}
 RESTARTING: dict[str, Any] = {
     "type": "error",
     "message": "Backend is restarting, try again in a moment.",
@@ -50,9 +58,22 @@ def openai_llm(config: Config, secrets: SecretStore) -> LLMClient:
     )
 
 
+def openai_synthesizer(
+    config: Config, secrets: SecretStore, character: Character
+) -> Synthesizer | None:
+    if config.tts is None:
+        return None
+    voice = character.voice or config.tts.voice
+    return OpenAISynthesizer(config.tts, secrets.resolve(config.tts.api_key), voice)
+
+
+def openai_transcriber(config: Config, secrets: SecretStore) -> Transcriber | None:
+    if config.stt is None:
+        return None
+    return OpenAITranscriber(config.stt, secrets.resolve(config.stt.api_key))
+
+
 def event_message(event: AgentEvent) -> dict[str, Any] | None:
-    if isinstance(event, ReplyDelta):
-        return {"type": "reply_text", "delta": event.text}
     if isinstance(event, ToolStarted):
         return {"type": "tool", "name": event.name, "status": "start"}
     if isinstance(event, ToolFinished):
@@ -62,72 +83,125 @@ def event_message(event: AgentEvent) -> dict[str, Any] | None:
     return None
 
 
+def _elapsed_ms(start: float, at: float | None) -> int | None:
+    return None if at is None else round((at - start) * 1000)
+
+
 class TurnRunner:
+    """Runs one turn at a time and routes its output.
+
+    Text messages (reply text, tools, cards, errors) go to every client. A turn
+    started by a stage device is spoken on that device only: its segments, audio,
+    and detailed states go there, while text clients still get thinking and idle.
+    """
+
     def __init__(
-        self, agent: Agent, sessions: SessionManager, debug: DebugLog | None = None
+        self,
+        agent: Agent,
+        sessions: SessionManager,
+        debug: DebugLog | None = None,
+        *,
+        cards: CardBoard,
+        emotions: tuple[str, ...] = (),
+        synthesizer: Synthesizer | None = None,
+        transcriber: Transcriber | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._agent = agent
         self._sessions = sessions
         self._debug = debug
-        self._listeners: list[Listener] = []
+        self._cards = cards
+        self._emotions = emotions
+        self._synthesizer = synthesizer
+        self._transcriber = transcriber
+        self._clock = clock
+        self._clients: list[Client] = []
         self._task: asyncio.Task[None] | None = None
+        self._device: Client | None = None
         self._submit_lock = asyncio.Lock()
         self._started: asyncio.Task[Any] | None = None
         self._finishing: asyncio.Task[Any] | None = None
         self._closed = False
 
-    def subscribe(self, listener: Listener) -> Callable[[], None]:
-        self._listeners.append(listener)
+    def subscribe(self, client: Client) -> Callable[[], None]:
+        self._clients.append(client)
 
         def unsubscribe() -> None:
-            self._remove(listener)
+            self._remove(client)
 
         return unsubscribe
 
     def close(self) -> None:
         self._closed = True
 
-    async def submit(self, text: str) -> None:
+    async def submit(self, text: str, device: Client | None = None) -> None:
         async with self._submit_lock:
             if self._closed:
                 await self._broadcast(RESTARTING)
                 return
             await self.cancel()
+            self._device = device
             # Not yielding after this lets a caller subscribe before the turn's first message
-            self._task = asyncio.create_task(self._run(text), name="turn")
+            self._task = asyncio.create_task(self._run(text, device), name="turn")
 
     async def cancel(self) -> None:
         task = self._task
         if task is None:
             return
-        # A turn that is already sending its idle state is left to finish it
+        # A turn that is already sending its final messages is left to finish them
         if self._finishing is not task:
             task.cancel()
         await asyncio.wait([task])
         if self._task is not task:
             return
         self._task = None
-        # A turn cancelled before it ran never reached its own idle broadcast
+        # A turn cancelled before it ran never reached its own idle message
         if self._started is not task:
-            await self._broadcast(IDLE)
+            await self._send_state(IDLE, self._device)
 
-    async def _run(self, text: str) -> None:
+    async def _run(self, text: str, device: Client | None) -> None:
         self._started = asyncio.current_task()
+        started_at = self._clock()
+        first_token_at: float | None = None
+        self._cards.reset()
+        chunker = SpeechChunker(self._emotions)
+        speech = None
+        if device is not None:
+            speech = SpeechOut(device, self._synthesizer, self._cards, self._clock)
         recorder = None
         try:
-            await self._broadcast(THINKING)
+            await self._send_state(THINKING, device)
             session = self._sessions.current()
             if self._debug is not None:
                 budget = self._agent.budget_tokens
                 recorder = self._debug.start_turn(session.id, text, budget)
             async with aclosing(self._agent.run_turn(session, text, recorder)) as events:
                 async for event in events:
-                    message = event_message(event)
-                    if message is not None:
-                        await self._broadcast(message)
+                    if isinstance(event, ReplyDelta):
+                        if first_token_at is None:
+                            first_token_at = self._clock()
+                        await self._say(chunker.feed(event.text), speech)
+                    else:
+                        await self._report(event, device)
+            await self._say(chunker.finish(), speech)
+            if speech is not None:
+                await speech.finish()
+                timing = {
+                    "type": "timing",
+                    "stt_ms": None,
+                    "first_token_ms": _elapsed_ms(started_at, first_token_at),
+                    "first_audio_ms": _elapsed_ms(started_at, speech.first_audio_at),
+                    "total_ms": _elapsed_ms(started_at, self._clock()),
+                }
+                await self._send_to_device(timing, device)
         except asyncio.CancelledError:
+            # A second cancel must not cut off the stop and idle messages
+            self._finishing = asyncio.current_task()
             if recorder is not None:
                 recorder.error("cancelled")
+            if speech is not None:
+                await speech.aclose()
+                await self._send_to_device(STOP, device)
             raise
         except Exception as exc:
             logger.exception("Turn failed")
@@ -137,21 +211,54 @@ class TurnRunner:
             await self._broadcast({"type": "error", "message": message})
         finally:
             self._finishing = asyncio.current_task()
-            await self._broadcast(IDLE)
+            if speech is not None:
+                await speech.aclose()
+            await self._send_state(IDLE, device)
+
+    async def _say(self, chunk: Chunk, speech: SpeechOut | None) -> None:
+        """Send cleaned reply text to every client and queue its segments for speech."""
+        if chunk.text:
+            await self._broadcast({"type": "reply_text", "delta": chunk.text})
+        if speech is not None:
+            for segment in chunk.segments:
+                await speech.put(segment)
+
+    async def _report(self, event: AgentEvent, device: Client | None) -> None:
+        message = event_message(event)
+        if message is not None:
+            await self._broadcast(message)
+        if isinstance(event, ToolStarted):
+            await self._send_to_device(WORKING, device)
+        elif isinstance(event, ToolFinished):
+            for card in self._cards.take_added():
+                await self._broadcast(card_message(card))
+            await self._send_to_device(THINKING, device)
 
     async def _broadcast(self, message: dict[str, Any]) -> None:
-        for listener in list(self._listeners):
+        await self._send(message, lambda client: True)
+
+    async def _send_state(self, message: dict[str, Any], device: Client | None) -> None:
+        """Send a turn state to the turn's device and to every text client."""
+        await self._send(message, lambda client: client is device or not client.stage)
+
+    async def _send_to_device(self, message: dict[str, Any], device: Client | None) -> None:
+        await self._send(message, lambda client: client is device)
+
+    async def _send(self, message: dict[str, Any], wanted: Callable[[Client], bool]) -> None:
+        for client in list(self._clients):
+            if not wanted(client):
+                continue
             try:
-                await listener(message)
+                await client.send(message)
             except Exception as exc:
                 # A client that disconnects mid-turn is routine, so no traceback is logged
-                logger.info("Listener failed, unsubscribing it: %s", _describe(exc))
-                self._remove(listener)
+                logger.info("Client failed, unsubscribing it: %s", _describe(exc))
+                self._remove(client)
 
-    def _remove(self, listener: Listener) -> None:
-        for index, existing in enumerate(self._listeners):
-            if existing is listener:
-                del self._listeners[index]
+    def _remove(self, client: Client) -> None:
+        for index, existing in enumerate(self._clients):
+            if existing is client:
+                del self._clients[index]
                 return
 
 
@@ -187,7 +294,12 @@ class Runtime:
 
     @classmethod
     async def start(
-        cls, paths: Paths, llm_factory: LLMFactory = openai_llm, debug: DebugLog | None = None
+        cls,
+        paths: Paths,
+        llm_factory: LLMFactory = openai_llm,
+        debug: DebugLog | None = None,
+        synth_factory: SynthFactory = openai_synthesizer,
+        stt_factory: SttFactory = openai_transcriber,
     ) -> "Runtime":
         secrets = SecretStore(paths.data / "secrets.yaml")
         config: Config | None = None
@@ -200,6 +312,8 @@ class Runtime:
             secrets.file_names()
             character = load_character(paths.characters, config.character)
             llm = llm_factory(config, secrets)
+            synthesizer = synth_factory(config, secrets, character)
+            transcriber = stt_factory(config, secrets)
             memory = MemoryStore(
                 paths.data / "memory",
                 user_max_chars=config.memory.user_max_chars,
@@ -209,7 +323,10 @@ class Runtime:
             usage = ToolUsage(paths.data / "tool_usage.json")
             mcp = McpManager(config.mcp_servers, secrets, paths.data / "oauth")
             await mcp.start()
-            sessions = SessionManager(config, llm, character, mcp, store, usage, memory)
+            cards = CardBoard()
+            sessions = SessionManager(
+                config, llm, character, mcp, store, usage, memory, cards=cards
+            )
             await sessions.recover()
             agent = Agent(llm, budget_tokens=config.session.context_budget_tokens)
         except asyncio.CancelledError:
@@ -231,7 +348,15 @@ class Runtime:
             config=config,
             mcp=mcp,
             sessions=sessions,
-            turns=TurnRunner(agent, sessions, debug),
+            turns=TurnRunner(
+                agent,
+                sessions,
+                debug,
+                cards=cards,
+                emotions=character.emotions,
+                synthesizer=synthesizer,
+                transcriber=transcriber,
+            ),
             logins=OAuthLogins(paths.data / "oauth", secrets, mcp.wake),
             config_loaded_at=loaded_at,
         )
@@ -257,9 +382,17 @@ class Runtime:
 
 
 class RuntimeHolder:
-    def __init__(self, paths: Paths, llm_factory: LLMFactory = openai_llm) -> None:
+    def __init__(
+        self,
+        paths: Paths,
+        llm_factory: LLMFactory = openai_llm,
+        synth_factory: SynthFactory = openai_synthesizer,
+        stt_factory: SttFactory = openai_transcriber,
+    ) -> None:
         self._paths = paths
         self._llm_factory = llm_factory
+        self._synth_factory = synth_factory
+        self._stt_factory = stt_factory
         self._current: Runtime | None = None
         self._hooks: list[Callable[[Runtime], None]] = []
         self._reload_lock = asyncio.Lock()
@@ -279,13 +412,18 @@ class RuntimeHolder:
         return self._current
 
     async def start(self) -> None:
-        self._current = await Runtime.start(self._paths, self._llm_factory, self.debug)
+        self._current = await self._start_runtime()
+
+    async def _start_runtime(self) -> Runtime:
+        return await Runtime.start(
+            self._paths, self._llm_factory, self.debug, self._synth_factory, self._stt_factory
+        )
 
     async def reload(self) -> None:
         async with self._reload_lock:
             if self._current is not None:
                 await self._current.stop()
-            self._current = await Runtime.start(self._paths, self._llm_factory, self.debug)
+            self._current = await self._start_runtime()
             for hook in list(self._hooks):
                 try:
                     hook(self._current)

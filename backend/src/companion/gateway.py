@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import socket
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from importlib.resources import files
 from typing import Any
 from urllib.parse import urlsplit
@@ -132,7 +132,10 @@ def parse_message(raw: str) -> dict[str, Any] | None:
     kind = message.get("type")
     if kind == "hello":
         fields = (message.get("device"), message.get("token"))
-        return message if all(f is None or isinstance(f, str) for f in fields) else None
+        if not all(f is None or isinstance(f, str) for f in fields):
+            return None
+        stage = message.get("stage")
+        return message if stage is None or isinstance(stage, bool) else None
     if kind == "text":
         text = message.get("text")
         return message if isinstance(text, str) and text.strip() else None
@@ -142,10 +145,15 @@ def parse_message(raw: str) -> dict[str, Any] | None:
 
 
 class Connection:
-    """One client socket, subscribed to whichever runtime the holder currently has."""
+    """One client socket, subscribed to whichever runtime the holder currently has.
+
+    A stage connection is a device: its own turns are spoken on it.
+    """
 
     def __init__(self, websocket: WebSocket) -> None:
         self._ws = websocket
+        self.stage = False
+        self.device: str | None = None
         self._send_lock = asyncio.Lock()
         self._runtime: Runtime | None = None
         self._unsubscribe: Callable[[], None] | None = None
@@ -153,12 +161,24 @@ class Connection:
         self.broken = asyncio.Event()
 
     async def send(self, message: dict[str, Any]) -> None:
+        await self._send(lambda: self._ws.send_json(message))
+
+    async def send_bytes(self, data: bytes) -> None:
+        await self._send(lambda: self._ws.send_bytes(data))
+
+    async def _send(self, sending: Callable[[], Awaitable[None]]) -> None:
+        if self.broken.is_set():
+            raise ConnectionError("client socket is closed")
         try:
             async with asyncio.timeout(SEND_TIMEOUT_SECONDS), self._send_lock:
-                await self._ws.send_json(message)
+                await sending()
         except Exception:
             self.broken.set()
             raise
+
+    def apply_hello(self, message: dict[str, Any]) -> None:
+        self.stage = message.get("stage") is True
+        self.device = message.get("device")
 
     def attach(self, runtime: Runtime) -> None:
         self.detach()
@@ -166,7 +186,7 @@ class Connection:
             return
         self._runtime = runtime
         if runtime.turns is not None:
-            self._unsubscribe = runtime.turns.subscribe(self.send)
+            self._unsubscribe = runtime.turns.subscribe(self)
         elif runtime.error is not None:
             self._send_soon(not_configured(runtime.error))
 
@@ -185,15 +205,18 @@ class Connection:
         if message is None:
             await self.send(BAD_MESSAGE)
             return
+        if message["type"] == "hello":
+            self.apply_hello(message)
+            return
         runtime = self._runtime
-        if runtime is None or message["type"] == "hello":
+        if runtime is None:
             return
         turns = runtime.turns
         if message["type"] == "text":
             if turns is None:
                 await self.send(not_configured(runtime.error or "unknown error"))
             else:
-                await turns.submit(message["text"])
+                await turns.submit(message["text"], self if self.stage else None)
         elif turns is not None:
             await turns.cancel()
 
@@ -209,19 +232,21 @@ class Connection:
             logger.info("Could not send to a client socket", exc_info=True)
 
 
-async def authenticate(websocket: WebSocket, token: str) -> bool:
-    """Wait for a first hello frame and compare its token to the configured one."""
+async def authenticate(websocket: WebSocket, token: str) -> dict[str, Any] | None:
+    """Wait for a first hello frame, compare its token to the configured one, and return it."""
     try:
         async with asyncio.timeout(AUTH_TIMEOUT_SECONDS):
             frame = await websocket.receive()
     except TimeoutError:
-        return False
+        return None
     text = frame.get("text") if frame["type"] == "websocket.receive" else None
     message = parse_message(text) if text is not None else None
     if message is None or message["type"] != "hello":
-        return False
+        return None
     given = message.get("token")
-    return isinstance(given, str) and hmac.compare_digest(given.encode(), token.encode())
+    if isinstance(given, str) and hmac.compare_digest(given.encode(), token.encode()):
+        return message
+    return None
 
 
 async def read_messages(websocket: WebSocket, connection: Connection) -> None:
@@ -276,11 +301,16 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
             return
         await websocket.accept()
         token = ws_token()
-        if token is not None and not await authenticate(websocket, token):
-            with contextlib.suppress(Exception):
-                await websocket.close(code=UNAUTHORIZED)
-            return
+        hello: dict[str, Any] | None = None
+        if token is not None:
+            hello = await authenticate(websocket, token)
+            if hello is None:
+                with contextlib.suppress(Exception):
+                    await websocket.close(code=UNAUTHORIZED)
+                return
         connection = Connection(websocket)
+        if hello is not None:
+            connection.apply_hello(hello)
         await connection.send(IDLE)
         remove_hook = holder.add_reload_hook(connection.attach)
         connection.attach(holder.current)
@@ -291,6 +321,8 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
             await asyncio.wait([reader, broken], return_when=asyncio.FIRST_COMPLETED)
         finally:
             clients.discard(connection)
+            # Sends from a turn still running for this socket now fail fast
+            connection.broken.set()
             remove_hook()
             connection.detach()
             connection.cancel_pending()

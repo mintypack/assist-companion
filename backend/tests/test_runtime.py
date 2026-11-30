@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -7,9 +9,10 @@ from typing import Any
 import httpx2
 import pytest
 from conftest import VALID, OAuthMcp, wait_for, write_paths
-from fakes import FakeLLM, Pause
+from fakes import FakeClient, FakeLLM, FakeSynthesizer, Pause
 
 from companion.agent import Agent
+from companion.cards import CardBoard
 from companion.character import load_character
 from companion.config import parse_config
 from companion.llm import Completion, TextDelta, ToolCall
@@ -19,6 +22,7 @@ from companion.oauth import OAuthLoginError
 from companion.runtime import Runtime, RuntimeHolder, TurnRunner
 from companion.session_manager import SessionManager
 from companion.sessions import SessionStore
+from companion.speech import Synthesizer
 from companion.tool_usage import ToolUsage
 
 IDLE = {"type": "state", "state": "idle"}
@@ -36,36 +40,44 @@ class NoMcp:
         return "Error: no tools"
 
 
-def runner_with(tmp_path: Path, llm: FakeLLM) -> tuple[TurnRunner, list[dict[str, Any]]]:
+def runner_with(
+    tmp_path: Path,
+    llm: FakeLLM,
+    synthesizer: Synthesizer | None = None,
+    clock: Callable[[], float] | None = None,
+) -> tuple[TurnRunner, list[dict[str, Any]]]:
     paths = write_paths(tmp_path)
     config = parse_config(VALID)
+    character = load_character(paths.characters, config.character)
+    board = CardBoard()
     sessions = SessionManager(
         config=config,
         llm=llm,
-        character=load_character(paths.characters, config.character),
+        character=character,
         mcp=NoMcp(),
         store=SessionStore(paths.data / "sessions"),
         usage=ToolUsage(paths.data / "tool_usage.json"),
         memory=MemoryStore(paths.data / "memory", 1500, 2500),
+        cards=board,
     )
-    runner = TurnRunner(Agent(llm, budget_tokens=24000), sessions)
-    msgs: list[dict[str, Any]] = []
-
-    async def listener(message: dict[str, Any]) -> None:
-        msgs.append(message)
-
-    runner.subscribe(listener)
-    return runner, msgs
+    runner = TurnRunner(
+        Agent(llm, budget_tokens=24000),
+        sessions,
+        cards=board,
+        emotions=character.emotions,
+        synthesizer=synthesizer,
+        clock=clock or time.monotonic,
+    )
+    text_client = FakeClient(stage=False)
+    runner.subscribe(text_client)
+    return runner, text_client.messages
 
 
 async def wait_idle(rt: Runtime) -> None:
     assert rt.turns is not None
-    msgs: list[dict[str, Any]] = []
-
-    async def listener(message: dict[str, Any]) -> None:
-        msgs.append(message)
-
-    unsubscribe = rt.turns.subscribe(listener)
+    client = FakeClient(stage=False)
+    msgs = client.messages
+    unsubscribe = rt.turns.subscribe(client)
     try:
         await wait_for(lambda: THINKING in msgs and IDLE in msgs[msgs.index(THINKING) :])
     finally:
@@ -87,6 +99,90 @@ async def test_submit_broadcasts_and_new_submit_cancels(tmp_path):
         )
     )
     assert msgs.count({"type": "state", "state": "thinking"}) == 2
+
+
+def ticking_clock(step: float = 0.25) -> Callable[[], float]:
+    now = 0.0
+
+    def clock() -> float:
+        nonlocal now
+        now += step
+        return now
+
+    return clock
+
+
+@pytest.mark.anyio
+async def test_device_turn_speaks_and_sends_timing(tmp_path):
+    llm = FakeLLM([[TextDelta("[joy] Hello there."), Completion("[joy] Hello there.", [])]])
+    synthesizer = FakeSynthesizer()
+    runner, text_msgs = runner_with(tmp_path, llm, synthesizer, ticking_clock())
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit("hi", device)
+    await wait_for(lambda: IDLE in device.messages)
+    kinds = [kind if kind == "bytes" else msg["type"] for kind, msg in device.entries]
+    assert kinds == ["state", "reply_text", "segment", "bytes", "segment_end", "timing", "state"]
+    segment = device.messages[2]
+    assert segment["text"] == "Hello there." and segment["emotion"] == "joy"
+    assert segment["audio"] is True and segment["sample_rate"] == 22050
+    timing = device.messages[-2]
+    assert set(timing) == {"type", "stt_ms", "first_token_ms", "first_audio_ms", "total_ms"}
+    assert timing["stt_ms"] is None
+    first_token, first_audio, total = (
+        timing["first_token_ms"],
+        timing["first_audio_ms"],
+        timing["total_ms"],
+    )
+    assert all(isinstance(value, int) for value in (first_token, first_audio, total))
+    assert 0 < first_token < first_audio < total
+    assert text_msgs == [THINKING, {"type": "reply_text", "delta": " Hello there."}, IDLE]
+    assert synthesizer.calls == ["Hello there."]
+
+
+@pytest.mark.anyio
+async def test_device_turn_without_synthesizer_has_captions_only(tmp_path):
+    llm = FakeLLM([[TextDelta("Hello there."), Completion("Hello there.", [])]])
+    runner, _ = runner_with(tmp_path, llm)
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit("hi", device)
+    await wait_for(lambda: IDLE in device.messages)
+    assert all(kind == "json" for kind, _ in device.entries)
+    [segment] = [msg for msg in device.messages if msg["type"] == "segment"]
+    assert segment["audio"] is False
+    [timing] = [msg for msg in device.messages if msg["type"] == "timing"]
+    assert timing["first_audio_ms"] is None and timing["stt_ms"] is None
+    assert isinstance(timing["first_token_ms"], int) and isinstance(timing["total_ms"], int)
+
+
+@pytest.mark.anyio
+async def test_cancelled_device_turn_sends_stop_to_device_only(tmp_path):
+    gate = asyncio.Event()
+    llm = FakeLLM([[TextDelta("Wait"), Pause(gate)]])
+    runner, text_msgs = runner_with(tmp_path, llm, FakeSynthesizer())
+    device = FakeClient()
+    other_stage = FakeClient()
+    runner.subscribe(device)
+    runner.subscribe(other_stage)
+    await runner.submit("hi", device)
+    await wait_for(lambda: {"type": "reply_text", "delta": "Wait"} in device.messages)
+    await runner.cancel()
+    assert device.messages[-2:] == [{"type": "stop"}, IDLE]
+    assert text_msgs == [THINKING, {"type": "reply_text", "delta": "Wait"}, IDLE]
+    assert other_stage.messages == [{"type": "reply_text", "delta": "Wait"}]
+
+
+@pytest.mark.anyio
+async def test_device_turn_cancelled_before_it_runs_sends_idle_to_device(tmp_path):
+    llm = FakeLLM([])
+    runner, text_msgs = runner_with(tmp_path, llm)
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit("hi", device)
+    await runner.cancel()
+    assert device.messages == [IDLE]
+    assert text_msgs == [IDLE]
 
 
 @pytest.mark.anyio
@@ -148,12 +244,13 @@ async def test_cancel_during_idle_broadcast_still_delivers_idle(tmp_path):
     gate = asyncio.Event()
     slow: list[dict[str, Any]] = []
 
-    async def slow_listener(message: dict[str, Any]) -> None:
-        if message == IDLE:
-            await gate.wait()
-        slow.append(message)
+    class SlowClient(FakeClient):
+        async def send(self, message: dict[str, Any]) -> None:
+            if message == IDLE:
+                await gate.wait()
+            slow.append(message)
 
-    runner.subscribe(slow_listener)
+    runner.subscribe(SlowClient(stage=False))
     await runner.submit("a")
     await wait_for(lambda: IDLE in msgs)
     cancelling = asyncio.create_task(runner.cancel())
@@ -192,17 +289,18 @@ async def test_cancel_before_turn_runs_sends_one_idle(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_failing_listener_is_unsubscribed(tmp_path, caplog):
+async def test_failing_client_is_unsubscribed(tmp_path, caplog):
     llm = FakeLLM([[Completion("one", [])], [Completion("two", [])]])
     runner, msgs = runner_with(tmp_path, llm)
     calls = 0
 
-    async def broken(message: dict[str, Any]) -> None:
-        nonlocal calls
-        calls += 1
-        raise RuntimeError("socket gone")
+    class BrokenClient(FakeClient):
+        async def send(self, message: dict[str, Any]) -> None:
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("socket gone")
 
-    runner.subscribe(broken)
+    runner.subscribe(BrokenClient(stage=False))
     with caplog.at_level(logging.INFO, logger="companion.runtime"):
         await runner.submit("a")
         await wait_for(lambda: IDLE in msgs)
@@ -219,17 +317,13 @@ async def test_failing_listener_is_unsubscribed(tmp_path, caplog):
 async def test_unsubscribe_stops_messages(tmp_path):
     llm = FakeLLM([[Completion("one", [])]])
     runner, msgs = runner_with(tmp_path, llm)
-    other: list[dict[str, Any]] = []
-
-    async def listener(message: dict[str, Any]) -> None:
-        other.append(message)
-
-    unsubscribe = runner.subscribe(listener)
+    other = FakeClient(stage=False)
+    unsubscribe = runner.subscribe(other)
     unsubscribe()
     unsubscribe()
     await runner.submit("a")
     await wait_for(lambda: IDLE in msgs)
-    assert other == []
+    assert other.entries == []
 
 
 @pytest.mark.anyio
@@ -335,12 +429,9 @@ async def test_stop_cancels_running_turn_before_ending_session(tmp_path):
     llm = FakeLLM([[TextDelta("partial"), Pause(gate)]], summary="Cut off.")
     rt = await Runtime.start(paths, llm_factory=lambda c, s: llm)
     assert rt.turns is not None
-    msgs: list[dict[str, Any]] = []
-
-    async def listener(message: dict[str, Any]) -> None:
-        msgs.append(message)
-
-    rt.turns.subscribe(listener)
+    client = FakeClient(stage=False)
+    msgs = client.messages
+    rt.turns.subscribe(client)
     await rt.turns.submit("hello")
     await wait_for(lambda: {"type": "reply_text", "delta": "partial"} in msgs)
     await rt.stop()
@@ -357,12 +448,9 @@ async def test_submit_after_stop_is_rejected(tmp_path):
     paths = write_paths(tmp_path)
     rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
     assert rt.turns is not None
-    msgs: list[dict[str, Any]] = []
-
-    async def listener(message: dict[str, Any]) -> None:
-        msgs.append(message)
-
-    rt.turns.subscribe(listener)
+    client = FakeClient(stage=False)
+    msgs = client.messages
+    rt.turns.subscribe(client)
     await rt.stop()
     await rt.turns.submit("hello")
     await rt.turns.cancel()

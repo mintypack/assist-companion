@@ -24,6 +24,7 @@ from companion.llm import LLMClient
 from companion.oauth import REDIRECT_URI
 from companion.paths import Paths
 from companion.runtime import RuntimeHolder
+from companion.speech import Synthesizer
 
 
 @pytest.fixture(autouse=True)
@@ -73,9 +74,14 @@ def app_client_with_paths(
     llm: LLMClient,
     config_text: str = VALID,
     secrets: dict[str, str] | None = None,
+    synthesizer: Synthesizer | None = None,
 ) -> tuple[TestClient, Paths]:
     paths = write_paths(tmp_path, config_text, secrets)
-    holder = RuntimeHolder(paths, llm_factory=lambda config, store: llm)
+    holder = RuntimeHolder(
+        paths,
+        llm_factory=lambda config, store: llm,
+        synth_factory=lambda config, store, character: synthesizer,
+    )
     return TestClient(create_app(holder), base_url="http://127.0.0.1"), paths
 
 
@@ -84,8 +90,9 @@ def app_client(
     llm: LLMClient,
     config_text: str = VALID,
     secrets: dict[str, str] | None = None,
+    synthesizer: Synthesizer | None = None,
 ) -> TestClient:
-    client, _ = app_client_with_paths(tmp_path, llm, config_text, secrets)
+    client, _ = app_client_with_paths(tmp_path, llm, config_text, secrets, synthesizer)
     return client
 
 

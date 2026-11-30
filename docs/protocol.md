@@ -6,7 +6,7 @@ The contract between the backend and its clients (the chat page, the avatar fron
 
 - One WebSocket per client at `ws://<host>:8765/ws` (`COMPANION_PORT` changes the port).
 - Control messages are JSON text frames, each an object with a `type` field.
-- Audio travels as binary frames (phase 3).
+- Audio travels as binary frames: reply speech from the server is implemented; utterance audio from the client arrives with voice input.
 - **Host check (all HTTP and WebSocket requests):** the `Host` header's name, ignoring port and case, must be an IP address, `localhost`, or listed in the config's `allowed_hosts`. Anything else, including a missing `Host`, gets HTTP 421, or a WebSocket close with code 1008 before accepting. This blocks DNS rebinding. `allowed_hosts` is ignored only while `config.yaml` itself cannot be parsed; then connect by IP address or localhost to reach the settings page. Other startup failures (an unset secret, a missing character pack) keep the configured list.
 - **Origin check:** if the handshake has an `Origin` header, its host and port (default port for the scheme when omitted) must equal the `Host` header, or the server closes with code 1008 before accepting. Browser pages must therefore be served by the backend itself. Native clients (the Android app) send no `Origin` and are allowed.
 - **Access token (optional):** when the `WS_TOKEN` environment variable is set, the server sends nothing after accepting until the client's first frame arrives. That frame must be a `hello` whose `token` equals `WS_TOKEN`, within 10 seconds; otherwise the server closes with code 4401. The token travels in the message, not the URL, so it stays out of access logs. Without `WS_TOKEN`, any client that passes the checks above may connect. The chat page asks for the token after a 4401 close and keeps it in the browser's local storage.
@@ -15,8 +15,8 @@ The contract between the backend and its clients (the chat page, the avatar fron
 
 | Type | Fields | When sent | Status |
 |------|--------|-----------|--------|
-| `hello` | `device` (string, optional), `token` (string, optional) | After connecting, to identify the client; must be the first frame when `WS_TOKEN` is set | Implemented; `token` is checked when `WS_TOKEN` is set, otherwise ignored |
-| `text` | `text` (non-blank string) | The user typed a message; starts a turn, cancelling any running turn | Implemented |
+| `hello` | `device` (string, optional): the device name, for example "Desk"; `stage` (bool, optional): this client is a stage device; `token` (string, optional) | After connecting, to identify the client; must be the first frame when `WS_TOKEN` is set. A later `hello` replaces `device` and `stage` (absent `stage` means false) | Implemented; `token` is checked when `WS_TOKEN` is set, otherwise ignored |
+| `text` | `text` (non-blank string) | The user typed a message; starts a turn, cancelling any running turn. From a stage device it starts a spoken turn on that device | Implemented |
 | `cancel` | none | Stop the running turn (Stop button, barge-in) | Implemented |
 | `audio_start` | to be defined | Before streaming an utterance | Not implemented yet (phase 3) |
 | binary frame | PCM16, 16 kHz, mono | Utterance audio, between `audio_start` and `audio_end` | Not implemented yet (phase 3) |
@@ -26,33 +26,47 @@ The contract between the backend and its clients (the chat page, the avatar fron
 
 | Type | Fields | When sent | Status |
 |------|--------|-----------|--------|
-| `state` | `state`: `idle`, `listening`, `thinking`, `speaking` | `idle` on connect; `thinking` when a turn starts; `idle` when it ends or is cancelled | Implemented (`idle`, `thinking`); `listening` and `speaking` arrive in phase 3 |
-| `reply_text` | `delta` (string) | Streamed reply text (emotion tags will be stripped once `emotion` exists) | Implemented |
-| `tool` | `name` (exposed tool name), `status`: `start`, `done`, `error` | A tool call started or finished, for display | Implemented |
-| `error` | `message` (string) | A turn failed, a message was rejected, or the backend is not configured or restarting | Implemented |
+| `state` | `state`: `idle`, `listening`, `thinking`, `working` | `idle` on connect, to every client. In a turn: `thinking` when it starts and `idle` when it ends or is cancelled, to the turn's device and every text client; `working` while a tool runs and `thinking` after it returns, to the turn's device only. `listening` goes to the device that started an utterance. The server never sends `speaking`: the stage page derives it from playback | Implemented (`idle`, `thinking`, `working`); `listening` arrives with voice input |
+| `reply_text` | `delta` (string) | Streamed reply text with cue tags (`[joy]`, `[card]`) removed, to every client | Implemented |
+| `tool` | `name` (exposed tool name), `status`: `start`, `done`, `error` | A tool call started or finished, for display, to every client | Implemented |
+| `card` | `id` (string, for example `c1`), `card_type`: `table` or `list`, `title` (string), `subtitle` (string or null), `data` (object, shape set by `card_type`), `text` (plain-text rendering) | The `show_card` tool succeeded, to every client. The stage page holds the card until a segment reveals it; other clients may show `text` at once | Implemented |
+| `error` | `message` (string) | A turn failed, a message was rejected, or the backend is not configured or restarting, to every client | Implemented |
+| `segment` | `id` (int, from 1 per turn), `text` (caption), `emotion` (`neutral` or one of the character's emotions), `cards` (ids revealed by this segment), `sample_rate` (int, Hz), `audio` (bool) | One spoken sentence of the reply, to the turn's device only. `audio: false` means no binary frames follow (no TTS config, or synthesis failed): play the caption and cues on a short timer | Implemented |
+| binary frame | PCM16 mono audio at the segment's `sample_rate` | Reply speech for the last announced `segment`, to the turn's device only | Implemented |
+| `segment_end` | `id` (int) | All audio of that segment has been sent, to the turn's device only | Implemented |
+| `stop` | none | The device's turn was cancelled: drop queued audio now. Followed by `idle` | Implemented |
+| `timing` | `stt_ms`, `first_token_ms`, `first_audio_ms`, `total_ms` (int milliseconds from the turn's start, or null when it never happened) | Before the final `idle` of a device's turn, to that device only. `stt_ms` is null for a typed turn | Implemented |
 | `transcript` | to be defined | Speech-to-text result of the user's utterance | Not implemented yet (phase 3) |
-| `emotion` | to be defined | Emotion tag from the reply, for the avatar | Not implemented yet (phase 3) |
-| binary frame | audio chunk | Reply speech | Not implemented yet (phase 3) |
-| `audio_end` | none | End of the reply speech | Not implemented yet (phase 3) |
 | `character` | to be defined | The active character pack changed | Not implemented yet (phase 6) |
 | `notify` | to be defined | A proactive turn is starting | Not implemented yet (phase 6) |
 
 ## Example turn
 
+A spoken turn as the stage device that sent the `text` sees it. A text client sees only `thinking`, the `tool` and `reply_text` messages, and `idle`; another stage device sees only the `tool` and `reply_text` messages.
+
 ```
-client: {"type":"text","text":"turn on the lamp"}
+device: {"type":"hello","device":"Desk","stage":true}
+device: {"type":"text","text":"turn on the lamp"}
 server: {"type":"state","state":"thinking"}
 server: {"type":"tool","name":"ha__turn_on","status":"start"}
+server: {"type":"state","state":"working"}
 server: {"type":"tool","name":"ha__turn_on","status":"done"}
-server: {"type":"reply_text","delta":"Done, "}
+server: {"type":"state","state":"thinking"}
+server: {"type":"reply_text","delta":" Done, "}
 server: {"type":"reply_text","delta":"the lamp is on."}
+server: {"type":"segment","id":1,"text":"Done, the lamp is on.","emotion":"joy","cards":[],"sample_rate":24000,"audio":true}
+server: <binary PCM16 frames>
+server: {"type":"segment_end","id":1}
+server: {"type":"timing","stt_ms":null,"first_token_ms":420,"first_audio_ms":910,"total_ms":2380}
 server: {"type":"state","state":"idle"}
 ```
 
+The model wrote `[joy] Done, the lamp is on.`; the cue sets the segment's emotion and is removed from `reply_text`.
+
 ## Rules
 
-- **Shared conversation:** there is one owner and one session. Every connected client receives every broadcast, whichever client sent the `text`.
-- **One turn at a time:** a new `text` cancels the running turn. A cancelled turn ends with one `{"type":"state","state":"idle"}`.
+- **Devices and broadcasts:** there is one owner and one session, shared by every client. A client that sends `hello` with `stage: true` is a stage device; any other client is a text client. A turn started by a stage device belongs to that device: its `segment`, audio, `segment_end`, `stop`, `timing`, and `state` messages go to it and to no other stage device. `reply_text`, `tool`, `card`, and `error` go to every client. Text clients also receive each turn's `thinking` and `idle`. A turn started by a text client is not spoken anywhere and sends no state to stage devices.
+- **One turn at a time:** a new `text` from any client cancels the running turn. A cancelled turn sends `{"type":"stop"}` to its device, then ends with one `{"type":"state","state":"idle"}`.
 - **Bad messages:** a frame that is not JSON, not an object, has an unknown `type`, or has invalid fields (for example a blank `text`) gets `{"type":"error","message":"bad message"}`. Binary frames get the same reply until audio is implemented. The connection stays open.
 - **Unconfigured backend:** when the config or secrets cannot be loaded, the backend sends `{"type":"error","message":"Backend is not configured: <reason>. Open /settings."}` after the connect `idle`, and answers every `text` with the same message. `cancel` does nothing. The socket stays open; once the settings are fixed and the backend reloads, turns work without reconnecting.
 - **Restarting backend:** a `text` sent while the backend is reloading makes the backend broadcast `{"type":"error","message":"Backend is restarting, try again in a moment."}` to every connected client, not only the sender. Clients may retry.

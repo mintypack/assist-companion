@@ -1,17 +1,23 @@
 import asyncio
+import json
+import logging
+import time
 from typing import Any, cast
 
 import pytest
-from conftest import VALID, app_client, app_client_with_paths, write_paths
-from fakes import FakeLLM, Pause
+from conftest import VALID, app_client, app_client_with_paths, serve_speech, write_paths
+from fakes import DEFAULT_AUDIO, FakeLLM, FakeSynthesizer, Pause
 from fastapi import WebSocket
 from fastapi.testclient import TestClient
+from fixtures.speech_server import SpeechState
+from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
 
 from companion import gateway
 from companion.gateway import create_app
-from companion.llm import Completion, TextDelta
+from companion.llm import Completion, TextDelta, ToolCall
 from companion.runtime import RuntimeHolder
+from companion.sessions import SessionStore
 
 IDLE = {"type": "state", "state": "idle"}
 THINKING = {"type": "state", "state": "thinking"}
@@ -287,3 +293,263 @@ def test_token_is_ignored_when_not_set(tmp_path):
         assert ws.receive_json() == BAD
         ws.send_json({"type": "text", "text": "hi"})
         assert ws.receive_json() == THINKING
+
+
+Entry = dict[str, Any] | tuple[str, int]
+
+
+def stage_hello(ws: WebSocketTestSession, name: str) -> None:
+    """Read the connect idle, then make the socket a stage device and wait until it applies."""
+    assert ws.receive_json() == IDLE
+    ws.send_json({"type": "hello", "device": name, "stage": True})
+    ws.send_text("probe")
+    assert ws.receive_json() == BAD
+
+
+def receive_until_idle(ws: WebSocketTestSession) -> list[Entry]:
+    entries: list[Entry] = []
+    while True:
+        frame = ws.receive()
+        data = frame.get("bytes")
+        if data is not None:
+            entries.append(("bytes", len(data)))
+            continue
+        message = json.loads(frame["text"])
+        entries.append(message)
+        if message == IDLE:
+            return entries
+
+
+def drain(ws: WebSocketTestSession) -> list[Entry]:
+    """Return everything the socket received before a probe sent now is answered."""
+    ws.send_text("probe")
+    entries: list[Entry] = []
+    while True:
+        frame = ws.receive()
+        data = frame.get("bytes")
+        if data is not None:
+            entries.append(("bytes", len(data)))
+            continue
+        message = json.loads(frame["text"])
+        if message == BAD:
+            return entries
+        entries.append(message)
+
+
+def without_reply_text(entries: list[Entry]) -> list[Entry]:
+    return [e for e in entries if not (isinstance(e, dict) and e["type"] == "reply_text")]
+
+
+def kinds(entries: list[Entry]) -> list[str]:
+    return [e["type"] if isinstance(e, dict) else e[0] for e in entries]
+
+
+def test_stage_text_turn_is_spoken_on_that_device_only(tmp_path):
+    llm = FakeLLM([[TextDelta("Hello there."), Completion("Hello there.", [])]])
+    synthesizer = FakeSynthesizer()
+    with (
+        app_client(tmp_path, llm, synthesizer=synthesizer) as client,
+        client.websocket_connect(WS_URL) as a,
+        client.websocket_connect(WS_URL) as b,
+        client.websocket_connect(WS_URL) as c,
+    ):
+        stage_hello(a, "Desk")
+        stage_hello(b, "Kitchen")
+        assert c.receive_json() == IDLE
+        a.send_json({"type": "text", "text": "hello"})
+        got = without_reply_text(receive_until_idle(a))
+        assert kinds(got) == ["state", "segment", "bytes", "segment_end", "timing", "state"]
+        assert got[0] == THINKING
+        assert got[1] == {
+            "type": "segment",
+            "id": 1,
+            "text": "Hello there.",
+            "emotion": "neutral",
+            "cards": [],
+            "sample_rate": 22050,
+            "audio": True,
+        }
+        assert got[2] == ("bytes", len(DEFAULT_AUDIO))
+        assert got[3] == {"type": "segment_end", "id": 1}
+        assert receive_until_idle(c) == [
+            THINKING,
+            {"type": "reply_text", "delta": "Hello there."},
+            IDLE,
+        ]
+        assert drain(b) == [{"type": "reply_text", "delta": "Hello there."}]
+        assert synthesizer.calls == ["Hello there."]
+
+
+def test_reply_text_is_cleaned(tmp_path):
+    llm = FakeLLM([[TextDelta("[joy] Hi."), Completion("[joy] Hi.", [])]])
+    with app_client(tmp_path, llm) as client, client.websocket_connect(WS_URL) as c:
+        assert c.receive_json() == IDLE
+        c.send_json({"type": "text", "text": "hello"})
+        got = receive_until_idle(c)
+        deltas = [e["delta"] for e in got if isinstance(e, dict) and e["type"] == "reply_text"]
+        assert "".join(deltas) == " Hi."
+
+
+def test_working_state_only_to_device(tmp_path):
+    call = ToolCall("t1", "get_datetime", "{}")
+    llm = FakeLLM([[Completion("", [call])], [TextDelta("Done."), Completion("Done.", [])]])
+    with (
+        app_client(tmp_path, llm) as client,
+        client.websocket_connect(WS_URL) as a,
+        client.websocket_connect(WS_URL) as c,
+    ):
+        stage_hello(a, "Desk")
+        assert c.receive_json() == IDLE
+        a.send_json({"type": "text", "text": "time?"})
+        got = receive_until_idle(a)
+        states = [e["state"] for e in got if isinstance(e, dict) and e["type"] == "state"]
+        assert states == ["thinking", "working", "thinking", "idle"]
+        assert receive_until_idle(c) == [
+            THINKING,
+            {"type": "tool", "name": "get_datetime", "status": "start"},
+            {"type": "tool", "name": "get_datetime", "status": "done"},
+            {"type": "reply_text", "delta": "Done."},
+            IDLE,
+        ]
+
+
+def test_card_broadcast_and_reveal(tmp_path):
+    arguments = {"type": "list", "title": "Todo", "data": {"items": [{"text": "milk"}]}}
+    call = ToolCall("t1", "show_card", json.dumps(arguments))
+    llm = FakeLLM(
+        [[Completion("", [call])], [TextDelta("Here [card]."), Completion("Here [card].", [])]]
+    )
+    card = {
+        "type": "card",
+        "id": "c1",
+        "card_type": "list",
+        "title": "Todo",
+        "subtitle": None,
+        "data": {"items": [{"text": "milk"}]},
+        "text": "Todo\n- milk",
+    }
+    with (
+        app_client(tmp_path, llm) as client,
+        client.websocket_connect(WS_URL) as a,
+        client.websocket_connect(WS_URL) as b,
+        client.websocket_connect(WS_URL) as c,
+    ):
+        stage_hello(a, "Desk")
+        stage_hello(b, "Kitchen")
+        assert c.receive_json() == IDLE
+        a.send_json({"type": "text", "text": "list?"})
+        got = receive_until_idle(a)
+        assert card in got
+        [segment] = [e for e in got if isinstance(e, dict) and e["type"] == "segment"]
+        assert segment["cards"] == ["c1"]
+        assert card in receive_until_idle(c)
+        assert card in drain(b)
+
+
+def test_chat_turn_not_spoken(tmp_path):
+    llm = FakeLLM([[TextDelta("Hello there."), Completion("Hello there.", [])]])
+    synthesizer = FakeSynthesizer()
+    with (
+        app_client(tmp_path, llm, synthesizer=synthesizer) as client,
+        client.websocket_connect(WS_URL) as a,
+        client.websocket_connect(WS_URL) as b,
+        client.websocket_connect(WS_URL) as c,
+    ):
+        stage_hello(a, "Desk")
+        stage_hello(b, "Kitchen")
+        assert c.receive_json() == IDLE
+        c.send_json({"type": "text", "text": "hello"})
+        assert receive_until_idle(c) == [
+            THINKING,
+            {"type": "reply_text", "delta": "Hello there."},
+            IDLE,
+        ]
+        assert drain(a) == [{"type": "reply_text", "delta": "Hello there."}]
+        assert drain(b) == [{"type": "reply_text", "delta": "Hello there."}]
+        assert synthesizer.calls == []
+
+
+def test_cross_device_cancel_sends_stop(tmp_path):
+    gate = asyncio.Event()
+    llm = FakeLLM([[TextDelta("Wait"), Pause(gate)], [TextDelta("Sure."), Completion("Sure.", [])]])
+    with (
+        app_client(tmp_path, llm, synthesizer=FakeSynthesizer()) as client,
+        client.websocket_connect(WS_URL) as a,
+        client.websocket_connect(WS_URL) as b,
+    ):
+        stage_hello(a, "Desk")
+        stage_hello(b, "Kitchen")
+        a.send_json({"type": "text", "text": "first"})
+        assert a.receive_json() == THINKING
+        assert a.receive_json() == {"type": "reply_text", "delta": "Wait"}
+        b.send_json({"type": "text", "text": "second"})
+        assert a.receive_json() == {"type": "stop"}
+        assert a.receive_json() == IDLE
+        got = receive_until_idle(b)
+        assert got[0] == {"type": "reply_text", "delta": "Wait"}
+        assert kinds(without_reply_text(got[1:])) == [
+            "state",
+            "segment",
+            "bytes",
+            "segment_end",
+            "timing",
+            "state",
+        ]
+        assert drain(a) == [{"type": "reply_text", "delta": "Sure."}]
+        assert not gate.is_set()
+
+
+def test_device_disconnect_mid_turn(tmp_path, caplog):
+    state = SpeechState()
+    reply = "SLOW reply here."
+    llm = FakeLLM([[TextDelta(reply), Completion(reply, [])]])
+    with serve_speech(state) as url:
+        config = VALID + f"tts:\n  base_url: {url}\n  model: tts-1\n  voice: alloy\n"
+        paths = write_paths(tmp_path, config_text=config)
+        holder = RuntimeHolder(paths, llm_factory=lambda c, s: llm)
+        client = TestClient(create_app(holder), base_url="http://127.0.0.1")
+        clients = client.app.state.clients  # type: ignore[attr-defined]
+        with (
+            caplog.at_level(logging.INFO),
+            client,
+            client.websocket_connect(WS_URL) as c,
+        ):
+            assert c.receive_json() == IDLE
+            with client.websocket_connect(WS_URL) as a:
+                stage_hello(a, "Desk")
+                a.send_json({"type": "text", "text": "hello"})
+                deadline = time.monotonic() + 5
+                while not state.inputs:
+                    assert time.monotonic() < deadline, "synthesis did not start"
+                    time.sleep(0.01)
+            deadline = time.monotonic() + 5
+            while len(clients) > 1:
+                assert time.monotonic() < deadline, "device socket did not close"
+                time.sleep(0.01)
+            state.slow.set()
+            assert receive_until_idle(c) == [THINKING, {"type": "reply_text", "delta": reply}, IDLE]
+            store = SessionStore(paths.data / "sessions")
+            [session_id] = store.unsummarized()
+            assert store.read(session_id)[-1] == {"role": "assistant", "content": reply}
+    assert state.inputs == [reply]
+    assert any("device is gone" in r.getMessage() for r in caplog.records)
+    assert [r for r in caplog.records if r.exc_info] == []
+
+
+def test_token_hello_sets_stage(tmp_path, monkeypatch):
+    monkeypatch.setenv("WS_TOKEN", "s3cret")
+    llm = FakeLLM([[TextDelta("Hello there."), Completion("Hello there.", [])]])
+    with app_client(tmp_path, llm) as client, client.websocket_connect(WS_URL) as ws:
+        ws.send_json({"type": "hello", "device": "Desk", "stage": True, "token": "s3cret"})
+        assert ws.receive_json() == IDLE
+        ws.send_json({"type": "text", "text": "hi"})
+        got = receive_until_idle(ws)
+        [segment] = [e for e in got if isinstance(e, dict) and e["type"] == "segment"]
+        assert segment["text"] == "Hello there." and segment["audio"] is False
+
+
+def test_hello_stage_must_be_bool(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json() == IDLE
+        ws.send_json({"type": "hello", "stage": "yes"})
+        assert ws.receive_json() == BAD

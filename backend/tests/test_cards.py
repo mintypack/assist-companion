@@ -88,6 +88,13 @@ def test_reveal_order():
     assert board.reveal_all() == ["c4"]
 
 
+def test_reset_drops_cards_not_yet_taken():
+    board = CardBoard()
+    board.add("list", "L", None, {"items": [{"text": "x"}]})
+    board.reset()
+    assert board.take_added() == []
+
+
 @pytest.mark.anyio
 async def test_show_card_tool_result_text():
     board = CardBoard()

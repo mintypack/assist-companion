@@ -181,6 +181,7 @@ class CardBoard:
 
     def reset(self) -> None:
         self._cards = []
+        self._added = []
         self._revealed = 0
 
 
