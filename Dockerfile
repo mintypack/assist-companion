@@ -1,3 +1,10 @@
+FROM node:24-slim AS avatar
+WORKDIR /avatar
+COPY avatar/package.json avatar/package-lock.json ./
+RUN npm ci
+COPY avatar/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.13 /uv /uvx /bin/
@@ -14,6 +21,7 @@ ENV UV_LINK_MODE=copy \
 WORKDIR /app
 COPY backend/ /app/
 RUN uv sync --frozen --no-dev
+COPY --from=avatar /avatar/dist /app/stage
 
 # Fixed UID so host directories mounted at /config and /data can be made writable for it
 RUN useradd --create-home --uid 1000 companion \
@@ -23,7 +31,8 @@ USER companion
 
 ENV COMPANION_CONFIG=/config/config.yaml \
     COMPANION_DATA=/data \
-    COMPANION_CHARACTERS=/characters
+    COMPANION_CHARACTERS=/characters \
+    COMPANION_STAGE=/app/stage
 
 EXPOSE 8765
 CMD ["uv", "run", "--no-sync", "companion"]

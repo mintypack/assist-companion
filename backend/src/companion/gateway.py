@@ -23,6 +23,7 @@ from companion.debug import DebugLog, console_handler
 from companion.paths import Paths
 from companion.runtime import IDLE, INPUT_SAMPLE_RATE, Runtime, RuntimeHolder
 from companion.settings_api import settings_router, validation_error, ws_token
+from companion.stage_api import stage_router
 
 logger = logging.getLogger(__name__)
 
@@ -361,6 +362,7 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
     app.add_middleware(HostCheckMiddleware, holder=holder)
     app.add_exception_handler(RequestValidationError, validation_error)
     app.include_router(settings_router(holder))
+    app.include_router(stage_router(holder))
 
     @app.get("/", response_class=HTMLResponse)
     async def chat() -> str:

@@ -52,6 +52,7 @@ def write_paths(
         config=tmp_path / "config.yaml",
         data=tmp_path / "data",
         characters=tmp_path / "characters",
+        stage=tmp_path / "stage",
     )
     paths.config.write_text(config_text)
     paths.data.mkdir(exist_ok=True)
