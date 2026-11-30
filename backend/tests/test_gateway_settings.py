@@ -699,7 +699,12 @@ def test_debug_routes_require_admin_and_return_data(tmp_path, monkeypatch):
         with client.stream("GET", "/api/debug/logs/stream", params=params, auth=auth) as r:
             assert r.status_code == 200
             assert r.headers["content-type"].startswith("text/event-stream")
-            line = next(line for line in r.iter_lines() if line)
+            lines = (line for line in r.iter_lines() if line)
+            # The boot event lets the page tell a restarted backend, which numbers lines anew
+            assert next(lines) == "event: boot"
+            started_at = client.get("/api/settings", auth=auth).json()["started_at"]
+            assert json.loads(next(lines).removeprefix("data: ")) == {"started_at": started_at}
+            line = next(lines)
             assert line.startswith("data: ")
             assert json.loads(line.removeprefix("data: ")) == record
 

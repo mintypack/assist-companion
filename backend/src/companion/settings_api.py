@@ -452,6 +452,9 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
     @router.get("/api/debug/logs/stream")
     async def debug_log_stream(after: int | None = None) -> StreamingResponse:
         async def events() -> AsyncIterator[str]:
+            # A restarted backend numbers its lines from 1 again, which the page tells by this
+            boot = {"started_at": holder.started_at.isoformat()}
+            yield f"event: boot\ndata: {json.dumps(boot)}\n\n"
             async with aclosing(holder.debug.subscribe(after)) as records:
                 async for record in records:
                     yield f"data: {json.dumps(record)}\n\n"

@@ -336,7 +336,10 @@ def test_log_stream_ends_on_server_shutdown(tmp_path: Path):
     with httpx2.stream("GET", url, timeout=10) as response:
         assert response.headers["content-type"].startswith("text/event-stream")
         lines = response.iter_lines()
-        messages = (json.loads(line.removeprefix("data: "))["message"] for line in lines if line)
+        records = (
+            json.loads(line.removeprefix("data: ")) for line in lines if line.startswith("data: ")
+        )
+        messages = (record.get("message") for record in records)
         assert "streamed" in messages
         server.should_exit = True
         for _ in lines:

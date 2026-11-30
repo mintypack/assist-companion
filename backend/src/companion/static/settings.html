@@ -541,7 +541,7 @@ const state = {
   mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, cancelling: new Set(), tests: {}, oauthOpen: {} },
   tools: { q: "", server: "all", state: "all" },
   // stream: off | connecting | open | error. frozen holds the lines shown while paused.
-  debug: { turns: null, turnsError: "", open: {}, expanded: {}, logs: [], frozen: null, lastSeq: 0, level: "debug", q: "", paused: false, autoScroll: true, stream: "off" },
+  debug: { turns: null, turnsError: "", open: {}, expanded: {}, logs: [], frozen: null, lastSeq: 0, boot: null, level: "debug", q: "", paused: false, autoScroll: true, stream: "off" },
 };
 
 let rendering = false;
@@ -870,7 +870,6 @@ function apiError(result) {
 }
 
 function applyState(body, resetDraft, requestedAt) {
-  if (state.data && state.data.started_at !== body.started_at) restartLogStream();
   state.data = body;
   state.loadError = "";
   if (state.busy !== "saving") state.status = body.runtime_error ? "error" : "running";
@@ -2294,7 +2293,11 @@ function removeServer(id) {
   state.mcp.confirmRemove = "";
   state.mcp.view = "list";
   state.selectedServer = "";
+  // A server added again under this name must start with a clean form and no login
   delete state.mcp.tests[id];
+  delete state.mcp.flows[id];
+  delete state.mcp.oauthOpen[id];
+  for (const key of Object.keys(state.mcp.rows)) if (key.startsWith(id + ".")) delete state.mcp.rows[key];
   flash(id + " removal staged. Save and apply to disconnect it.");
   editDraft("mcpServers." + id, undefined);
 }
@@ -2393,9 +2396,10 @@ function updateServer(target, field, change) {
   target.set(server, field);
 }
 
-function formErrors(target, field) {
+// Errors under a server field; errors under the skip subfield are left for another row.
+function formErrors(target, field, skip) {
   const base = "mcpServers." + target.id + "." + field;
-  return target.errors().filter((e) => ownsPath(base, e.path))
+  return target.errors().filter((e) => ownsPath(base, e.path) && !(skip && ownsPath(base + "." + skip, e.path)))
     .map((e) => (e.path === base ? "" : e.path.slice(base.length + 1) + ": ") + e.message).join("; ");
 }
 
@@ -2539,6 +2543,8 @@ function authSection(target) {
     control.push(el("div", { style: "display: flex; flex-direction: column; gap: 4px; max-width: 420px; margin-top: 4px" },
       el("label", { class: "def", for: prefix + "-secret", text: "Secret, sent as " + key + ": Bearer <secret>" }),
       secretSelect(current, "Choose a secret", (name) => setHeader(name ? "Bearer ${" + name + "}" : ""), { id: prefix + "-secret" })));
+    const headerError = formErrors(target, "headers." + key);
+    if (headerError) control.push(errMsg(headerError));
   } else {
     control.push(
       el("p", { class: "desc", text: "If the server requires sign-in, a Connect button appears after you apply." }),
@@ -2625,7 +2631,8 @@ function serverForm(target) {
     }));
     rows.push(fieldRow({
       id: prefix + "-headers-add", label: "Headers", desc: "Extra request headers. A value can be text or a secret.",
-      changed: formChanged(target, "headers"), error: formErrors(target, "headers"), control: kvEditor(target, "headers"),
+      changed: formChanged(target, "headers"), control: kvEditor(target, "headers"),
+      error: formErrors(target, "headers", authHeaderKey(isObject(server.headers) ? server.headers : {})),
     }));
     rows.push(authSection(target));
   }
@@ -2979,6 +2986,19 @@ function startLogStream() {
   d.stream = "connecting";
   eventSource = new EventSource("/api/debug/logs/stream?after=" + d.lastSeq);
   eventSource.onopen = () => { d.stream = "open"; renderLogStatus(); };
+  // The stream starts with the backend's start time; a restarted backend numbers its lines
+  // from 1 again, so the stream reopens from the start of its buffer
+  eventSource.addEventListener("boot", (event) => {
+    let boot;
+    try { boot = JSON.parse(event.data).started_at; } catch (e) { return; }
+    const restarted = d.boot !== null && d.boot !== boot;
+    d.boot = boot;
+    if (restarted && d.lastSeq) {
+      d.lastSeq = 0;
+      stopLogStream();
+      startLogStream();
+    }
+  });
   eventSource.onmessage = (event) => {
     let record;
     try { record = JSON.parse(event.data); } catch (e) { return; }
@@ -2998,15 +3018,6 @@ function stopLogStream() {
   if (eventSource) eventSource.close();
   eventSource = null;
   state.debug.stream = "off";
-}
-
-// A restarted backend numbers its log lines from 1 again
-function restartLogStream() {
-  state.debug.lastSeq = 0;
-  if (eventSource) {
-    stopLogStream();
-    startLogStream();
-  }
 }
 
 function addLogRecord(record) {

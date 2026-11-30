@@ -349,6 +349,15 @@ def test_http_rejects_args_and_env():
     assert paths == ["mcpServers.s.args", "mcpServers.s.env"]
 
 
+def test_blank_header_value_is_rejected():
+    server = {"type": "http", "url": "http://h/mcp", "headers": {"Authorization": " "}}
+    with pytest.raises(ConfigError) as info:
+        parse_config(minimal(mcp={"s": server}))
+    [error] = info.value.errors
+    assert error.path == "mcpServers.s.headers.Authorization"
+    assert "value is required" in error.message
+
+
 def test_stdio_rejects_headers():
     paths = error_paths(
         minimal(mcp={"s": {"type": "stdio", "command": "c", "headers": {"A": "b"}}})

@@ -56,6 +56,15 @@ def _check_host_name(value: str) -> str:
 HostName = Annotated[str, AfterValidator(_check_host_name)]
 
 
+def _check_header_value(value: str) -> str:
+    if not value.strip():
+        raise ValueError("a value is required; choose a secret or remove the header")
+    return value
+
+
+HeaderValue = Annotated[str, AfterValidator(_check_header_value)]
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -151,7 +160,7 @@ class McpServerConfig(_Strict):
     url: str | None = Field(
         default=None, validate_default=True, description="Server URL (http only)."
     )
-    headers: dict[str, str] = Field(
+    headers: dict[str, HeaderValue] = Field(
         default_factory=dict,
         description="HTTP headers (http only). Values may use ${NAME} secrets.",
     )
