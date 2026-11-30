@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from companion.atomic import write_atomic
+from companion.wake import WakePhrase, check_phrases
 
 _SERVER_ID_RE = re.compile(r"^[a-z0-9_-]{1,20}$")
 _NOT_IN_HOST_RE = re.compile(r"://|[/@\s]")
@@ -298,6 +299,12 @@ class Config(_Strict):
     timezone: str = Field(
         default="UTC", description="IANA timezone used for dates given to the model."
     )
+    wake_phrases: list[WakePhrase] = Field(
+        default_factory=list,
+        description=(
+            "Wake phrases for every tablet, replacing the character pack's. Empty uses the pack's."
+        ),
+    )
     stt: SttConfig | None = Field(
         default=None, description="Speech to text endpoint. Voice input is off when unset."
     )
@@ -334,6 +341,8 @@ class Config(_Strict):
         except (KeyError, ValueError, OSError) as exc:
             raise ValueError(f"unknown timezone {value!r}") from exc
         return value
+
+    _check_wake_phrases = field_validator("wake_phrases")(check_phrases)
 
     @field_validator("mcp_servers")
     @classmethod

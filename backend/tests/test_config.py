@@ -422,3 +422,17 @@ def test_secret_fields_include_speech_keys() -> None:
     fields = secret_fields({"stt": {"api_key": "${A}"}, "tts": {"api_key": "${B}"}})
     assert ("stt.api_key", "${A}") in fields
     assert ("tts.api_key", "${B}") in fields
+
+
+def test_wake_phrases_normalized():
+    cfg = parse_config(minimal(extra={"wake_phrases": ["Hey Nova"]}))
+    assert cfg.wake_phrases == ["hey nova"]
+
+
+def test_wake_phrases_default_empty():
+    assert parse_config(minimal()).wake_phrases == []
+
+
+def test_too_many_wake_phrases_rejected():
+    with pytest.raises(ConfigError, match="wake_phrases"):
+        parse_config(minimal(extra={"wake_phrases": ["a", "b", "c", "d", "e", "f"]}))

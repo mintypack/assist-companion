@@ -452,7 +452,7 @@ const GROUPS = [
   { title: "LLM", hint: "Any OpenAI-compatible endpoint", prefix: "llm" },
   { title: "Speech to text", hint: "Optional; any OpenAI-compatible transcription endpoint", prefix: "stt", optional: { base_url: "", model: "" } },
   { title: "Text to speech", hint: "Optional; any OpenAI-compatible speech endpoint", prefix: "tts", optional: { base_url: "", model: "", voice: "" } },
-  { title: "Character and time", keys: ["character", "timezone"] },
+  { title: "Character and time", keys: ["character", "timezone", "wake_phrases"] },
   { title: "Session", prefix: "session" },
   { title: "Memory", prefix: "memory" },
   { title: "Tool loading", hint: "Deferred tools load on demand; often-used ones are promoted", prefix: "tool_loading", note: toolLoadingNote },
@@ -481,6 +481,7 @@ const LABELS = {
   "tts.speed": "Speed",
   "character": "Character",
   "timezone": "Timezone",
+  "wake_phrases": "Wake phrases",
   "session.idle_timeout_minutes": "Idle timeout",
   "session.summary_window_hours": "Summary window",
   "session.context_budget_tokens": "Context budget",
@@ -497,6 +498,7 @@ const DESCRIPTIONS = {
   "tts.api_key": "Secret sent as the bearer token. Its value is never shown here.",
   "stt.language": "Language code sent with each transcription.",
   "tts.voice": "Default voice, used when the character pack sets none.",
+  "wake_phrases": "Overrides the character pack's wake phrases on every tablet. Leave empty to use the pack's. Tablets pick up a change within a minute.",
 };
 const SUFFIXES = {
   "session.idle_timeout_minutes": "minutes",
@@ -516,6 +518,7 @@ const PLACEHOLDERS = {
   "tts.base_url": "http://localhost:8880/v1",
   "tts.model": "tts-1",
   "tts.voice": "alloy",
+  "wake_phrases": "e.g. hey nova",
   "allowed_hosts": "e.g. companion.lan",
 };
 const DEFAULT_LABELS = {

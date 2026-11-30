@@ -1,7 +1,8 @@
 from pathlib import Path
 
 import pytest
-from conftest import app_client_with_paths
+import yaml
+from conftest import VALID, app_client_with_paths
 from fakes import FakeLLM
 from fastapi.testclient import TestClient
 
@@ -133,3 +134,34 @@ def test_stage_host_check_applies(tmp_path: Path) -> None:
     with client:
         response = client.get("/stage", headers={"host": "evil.example"})
     assert response.status_code == 421
+
+
+def set_pack_wake_phrases(paths: Paths, phrases: list[str]) -> None:
+    path = paths.characters / "default" / "character.yaml"
+    data = yaml.safe_load(path.read_text())
+    data["wake_phrases"] = phrases
+    path.write_text(yaml.safe_dump(data))
+
+
+def test_stage_character_wake_from_pack(tmp_path: Path) -> None:
+    client, _ = stage_client(tmp_path)
+    with client:
+        body = client.get("/api/stage/character").json()
+    assert body["wake"] == [{"text": "hey nova", "tokens": "▁HE Y ▁NO V A"}]
+
+
+def test_stage_character_wake_config_override(tmp_path: Path) -> None:
+    config = VALID + "wake_phrases: [Okay Nova]\n"
+    client, _ = stage_client(tmp_path, config)
+    with client:
+        body = client.get("/api/stage/character").json()
+    assert [phrase["text"] for phrase in body["wake"]] == ["okay nova"]
+    assert body["wake"][0]["tokens"].startswith("▁")
+
+
+def test_stage_character_wake_empty(tmp_path: Path) -> None:
+    client, paths = stage_client(tmp_path)
+    set_pack_wake_phrases(paths, [])
+    with client:
+        body = client.get("/api/stage/character").json()
+    assert body["wake"] == []

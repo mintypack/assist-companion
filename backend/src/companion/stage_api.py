@@ -5,6 +5,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
 from companion.runtime import RuntimeHolder
+from companion.wake import to_tokens
 
 # Lets browsers keep a copy but check it with the server before each use
 REVALIDATE = "no-cache"
@@ -68,7 +69,7 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
     @router.get("/api/stage/character")
     async def stage_character() -> Response:
         runtime = holder.current
-        if runtime.sessions is None:
+        if runtime.sessions is None or runtime.config is None:
             reason = runtime.error or "unknown error"
             return JSONResponse({"error": f"Backend is not configured: {reason}"}, 503)
         character = runtime.sessions.character
@@ -77,12 +78,14 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
             avatar = character.avatar.model_dump()
             key = "sheet" if character.avatar.kind == "sprites" else "model"
             avatar[key] = f"/characters/{character.id}/avatar/{avatar[key]}"
+        phrases = runtime.config.wake_phrases or list(character.wake_phrases)
         return JSONResponse(
             {
                 "id": character.id,
                 "name": character.name,
                 "emotions": list(character.emotions),
                 "avatar": avatar,
+                "wake": [{"text": phrase, "tokens": to_tokens(phrase)} for phrase in phrases],
             }
         )
 

@@ -98,3 +98,27 @@ def test_character_rejects_bad_framing(tmp_path: Path) -> None:
     )
     with pytest.raises(ConfigError, match=r"avatar\.framing\.bust"):
         load_character(chars, "c")
+
+
+def test_character_wake_phrases(tmp_path: Path) -> None:
+    chars = make_pack(tmp_path, {"name": "C", "wake_phrases": ["Hey  C", "okay see"]})
+    assert load_character(chars, "c").wake_phrases == ("hey c", "okay see")
+
+
+def test_character_without_wake_phrases(tmp_path: Path) -> None:
+    chars = make_pack(tmp_path, {"name": "C"})
+    assert load_character(chars, "c").wake_phrases == ()
+
+
+@pytest.mark.parametrize(
+    "phrases",
+    [
+        ["a", "b", "c", "d", "e", "f"],
+        ["hey c", "Hey  C"],
+        ["one two three four five"],
+    ],
+)
+def test_character_bad_wake_phrases(tmp_path: Path, phrases: list[str]) -> None:
+    chars = make_pack(tmp_path, {"name": "C", "wake_phrases": phrases})
+    with pytest.raises(ConfigError, match="wake_phrases"):
+        load_character(chars, "c")

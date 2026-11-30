@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from companion.config import ConfigError
+from companion.wake import WakePhrase, check_phrases
 
 FramingName = Literal["full", "knees", "bust"]
 VisualState = Literal["idle", "listening", "thinking", "working", "speaking"]
@@ -71,6 +72,7 @@ class _CharacterSpec(BaseModel):
     voice: str | None = None
     emotions: list[Annotated[str, Field(pattern=_EMOTION_RE)]] = Field(default_factory=list)
     avatar: Avatar | None = None
+    wake_phrases: list[WakePhrase] = Field(default_factory=list)
 
     @field_validator("voice")
     @classmethod
@@ -92,6 +94,8 @@ class _CharacterSpec(BaseModel):
             raise ValueError("emotion tags must not repeat")
         return value
 
+    _check_wake_phrases = field_validator("wake_phrases")(check_phrases)
+
 
 @dataclass(frozen=True)
 class Character:
@@ -101,6 +105,7 @@ class Character:
     voice: str | None = None
     emotions: tuple[str, ...] = ()
     avatar: Avatar | None = None
+    wake_phrases: tuple[str, ...] = ()
 
 
 def _read(path: Path) -> str:
@@ -150,4 +155,5 @@ def load_character(characters_dir: Path, character_id: str) -> Character:
         voice=fields.voice,
         emotions=tuple(fields.emotions),
         avatar=fields.avatar,
+        wake_phrases=tuple(fields.wake_phrases),
     )
