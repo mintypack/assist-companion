@@ -28,6 +28,7 @@ FIXTURE_AUTH = {"Authorization": "Bearer fixture-token"}
 
 SETTINGS_KEYS = {
     "auth_enabled",
+    "chat_token_enabled",
     "version",
     "started_at",
     "config_loaded_at",
@@ -70,6 +71,14 @@ def test_get_settings_never_returns_secret_values(tmp_path):
     with app_client(tmp_path, FakeLLM([]), secrets={"HA_TOKEN": "super-secret"}) as client:
         body = client.get("/api/settings").text
         assert "super-secret" not in body and '"HA_TOKEN"' in body
+
+
+def test_settings_report_chat_token(tmp_path, monkeypatch):
+    monkeypatch.delenv("WS_TOKEN", raising=False)
+    with app_client(tmp_path, FakeLLM([])) as client:
+        assert client.get("/api/settings").json()["chat_token_enabled"] is False
+        monkeypatch.setenv("WS_TOKEN", "s3cret")
+        assert client.get("/api/settings").json()["chat_token_enabled"] is True
 
 
 def test_get_settings_shape(tmp_path):

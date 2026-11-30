@@ -83,6 +83,10 @@ def admin_password() -> str | None:
     return os.environ.get("ADMIN_PASSWORD") or None
 
 
+def ws_token() -> str | None:
+    return os.environ.get("WS_TOKEN") or None
+
+
 def password_matches(authorization: str | None, password: str) -> bool:
     """Check an HTTP Basic Authorization header against the password; the username is ignored."""
     if authorization is None:
@@ -262,6 +266,7 @@ def settings_state(holder: RuntimeHolder, clients: int) -> dict[str, Any]:
     redact = holder.debug.redact
     state = {
         "auth_enabled": admin_password() is not None,
+        "chat_token_enabled": ws_token() is not None,
         "version": version("companion"),
         "started_at": holder.started_at,
         "config_loaded_at": runtime.config_loaded_at,

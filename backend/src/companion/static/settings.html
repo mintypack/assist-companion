@@ -1170,6 +1170,14 @@ function renderOverview() {
         " Anyone on your network can change these settings, including MCP servers that run commands."),
       el("span", { class: "banner-hint" }, ...ADMIN_HINT.split("ADMIN_PASSWORD").flatMap((part, i) => i ? [el("span", { class: "mono", text: "ADMIN_PASSWORD" }), part] : [part]))));
   }
+  if (!data.chat_token_enabled) {
+    nodes.push(el("div", { class: "banner" },
+      el("span", { class: "banner-mark", "aria-hidden": "true" }),
+      el("p", { class: "banner-body" },
+        el("strong", { text: "No chat token is set." }),
+        " Anyone on your network can talk to the assistant and use its tools, such as smart home controls."),
+      el("span", { class: "banner-hint" }, "Set ", el("span", { class: "mono", text: "WS_TOKEN" }), " to require one")));
+  }
 
   const [statusCls, statusLabel] = STATUS[state.status];
   const runtime = el("section", { class: "card" }, cardHead("Runtime", "", pill(statusCls, statusLabel)));

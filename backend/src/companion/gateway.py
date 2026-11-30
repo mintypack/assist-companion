@@ -22,7 +22,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from companion.debug import DebugLog, console_handler
 from companion.paths import Paths
 from companion.runtime import IDLE, Runtime, RuntimeHolder
-from companion.settings_api import settings_router, validation_error
+from companion.settings_api import settings_router, validation_error, ws_token
 
 logger = logging.getLogger(__name__)
 
@@ -116,10 +116,6 @@ class CrossOriginWriteMiddleware:
             await response(scope, receive, send)
             return
         await self.app(scope, receive, send)
-
-
-def ws_token() -> str | None:
-    return os.environ.get("WS_TOKEN") or None
 
 
 def not_configured(error: str) -> dict[str, Any]:
