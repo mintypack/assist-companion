@@ -1,0 +1,174 @@
+// Mirrors docs/protocol.md. Update both together.
+
+export type ServerState = "idle" | "listening" | "thinking" | "working";
+export type VisualState = ServerState | "speaking";
+export type FramingName = "full" | "knees" | "bust";
+
+export interface Hello {
+  type: "hello";
+  device?: string;
+  stage?: boolean;
+  token?: string;
+}
+
+export interface TextMessage {
+  type: "text";
+  text: string;
+}
+
+export interface Cancel {
+  type: "cancel";
+}
+
+export interface AudioStart {
+  type: "audio_start";
+  sample_rate: 16000;
+}
+
+export interface AudioEnd {
+  type: "audio_end";
+}
+
+export type ClientMessage = Hello | TextMessage | Cancel | AudioStart | AudioEnd;
+
+export interface StateMessage {
+  type: "state";
+  state: ServerState;
+}
+
+export interface ReplyText {
+  type: "reply_text";
+  delta: string;
+}
+
+export interface ToolMessage {
+  type: "tool";
+  name: string;
+  status: "start" | "done" | "error";
+}
+
+export interface TableData {
+  columns: string[];
+  rows: (string | number)[][];
+  highlight?: number[];
+}
+
+export interface ListItem {
+  text: string;
+  detail?: string | null;
+  done?: boolean | null;
+}
+
+export interface ListData {
+  items: ListItem[];
+}
+
+interface CardBase {
+  type: "card";
+  id: string;
+  title: string;
+  subtitle: string | null;
+  text: string;
+}
+
+export interface TableCard extends CardBase {
+  card_type: "table";
+  data: TableData;
+}
+
+export interface ListCard extends CardBase {
+  card_type: "list";
+  data: ListData;
+}
+
+export type CardMessage = TableCard | ListCard;
+
+export interface ErrorMessage {
+  type: "error";
+  message: string;
+}
+
+export interface Segment {
+  type: "segment";
+  id: number;
+  text: string;
+  emotion: string;
+  cards: string[];
+  sample_rate: number;
+  audio: boolean;
+}
+
+export interface SegmentEnd {
+  type: "segment_end";
+  id: number;
+}
+
+export interface Stop {
+  type: "stop";
+}
+
+export interface StandDown {
+  type: "stand_down";
+}
+
+export interface Timing {
+  type: "timing";
+  stt_ms: number | null;
+  first_token_ms: number | null;
+  first_audio_ms: number | null;
+  total_ms: number | null;
+}
+
+export interface Transcript {
+  type: "transcript";
+  text: string;
+}
+
+export type ServerMessage =
+  | StateMessage
+  | ReplyText
+  | ToolMessage
+  | CardMessage
+  | ErrorMessage
+  | Segment
+  | SegmentEnd
+  | Stop
+  | StandDown
+  | Timing
+  | Transcript;
+
+export interface Framing {
+  landscape: FramingName;
+  portrait: FramingName;
+  knees: number;
+  bust: number;
+}
+
+export interface Live2DAction {
+  motion: string | null;
+  expression: string | null;
+}
+
+export interface SpriteAvatar {
+  kind: "sprites";
+  sheet: string;
+  framing: Framing;
+}
+
+export interface Live2DAvatar {
+  kind: "live2d";
+  model: string;
+  states: Partial<Record<VisualState, Live2DAction>>;
+  emotions: Record<string, Live2DAction>;
+  framing: Framing;
+}
+
+export type AvatarInfo = SpriteAvatar | Live2DAvatar;
+
+// Payload of GET /api/stage/character
+export interface CharacterInfo {
+  id: string;
+  name: string;
+  emotions: string[];
+  avatar: AvatarInfo | null;
+}
