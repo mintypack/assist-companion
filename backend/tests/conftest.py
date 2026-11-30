@@ -125,8 +125,8 @@ def serve_app(app: ASGIApp, port: int) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def serve_http_mcp(port: int, seen: list[str] | None = None) -> Iterator[str]:
-    with serve_app(http_server.create_app(seen), port):
+def serve_http_mcp(port: int, seen: list[str] | None = None, legacy: bool = False) -> Iterator[str]:
+    with serve_app(http_server.create_app(seen, legacy), port):
         yield f"http://127.0.0.1:{port}/mcp"
 
 

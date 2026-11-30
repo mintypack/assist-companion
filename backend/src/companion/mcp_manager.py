@@ -3,7 +3,7 @@ import contextlib
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 import httpx2
 from mcp import Client, MCPError
-from mcp.types import CONNECTION_CLOSED, INVALID_REQUEST, CallToolResult, TextContent, Tool
+from mcp.types import CONNECTION_CLOSED, CallToolResult, TextContent, Tool
 
 from companion.config import McpServerConfig
 from companion.mcp_connect import HeaderRejected, connect_once
@@ -113,11 +113,10 @@ def describe_error(exc: BaseException) -> str:
 
 
 def _connection_lost(exc: Exception) -> bool:
-    """Tell whether a call failure means the transport or the server session is gone."""
+    """Tell whether a call failure means the transport is gone. A lost http session is
+    reported separately, by connect_once's on_session_lost."""
     if isinstance(exc, MCPError):
-        # The HTTP transport reports a 404 for an unknown session id this way
-        session_gone = exc.code == INVALID_REQUEST and exc.message == "Session terminated"
-        return exc.code == CONNECTION_CLOSED or session_gone
+        return exc.code == CONNECTION_CLOSED
     return isinstance(exc, httpx2.HTTPError)
 
 
@@ -209,6 +208,7 @@ class McpManager:
         except Exception as exc:
             if _connection_lost(exc):
                 self._lose(server, client, describe_error(exc))
+            if server.client is not client:
                 return f"Error: server {server.name} is not connected"
             return f"Error: {describe_error(exc)}"
         return self._format(result)
@@ -258,11 +258,13 @@ class McpManager:
         return text
 
     @asynccontextmanager
-    async def _connect(self, server_id: str, config: McpServerConfig) -> AsyncIterator[Client]:
+    async def _connect(
+        self, server_id: str, config: McpServerConfig, on_session_lost: Callable[[], None]
+    ) -> AsyncIterator[Client]:
         auth = None
         if config.type == "http":
             auth = background_auth(server_id, config, self._secrets, self._oauth_dir)
-        async with connect_once(config, self._secrets, auth) as client:
+        async with connect_once(config, self._secrets, auth, on_session_lost) as client:
             yield client
 
     def _publish(
@@ -335,6 +337,12 @@ class McpManager:
         """Connect once and stay connected until the connection is lost; return whether it
         connected. The connection is entered and exited in this task, as anyio requires."""
         connected = False
+        current: Client | None = None
+
+        def session_lost() -> None:
+            if current is not None:
+                self._lose(server, current, "Server ended the session (HTTP 404)")
+
         attempt_start = time.monotonic()
         server.status.last_attempt = datetime.now(UTC)
         server.status.state = "connecting"
@@ -345,7 +353,7 @@ class McpManager:
                 try:
                     async with asyncio.timeout(self._connect_timeout):
                         client = await stack.enter_async_context(
-                            self._connect(server.name, server.config)
+                            self._connect(server.name, server.config, session_lost)
                         )
                         listed = await list_all_tools(client)
                 except TimeoutError:
@@ -358,6 +366,7 @@ class McpManager:
                 # A wake during the connect is answered by this connect, not by the next backoff
                 server.retry.clear()
                 self._publish(server, client, listed, attempt_start)
+                current = client
                 connected = True
                 if not ready.done():
                     ready.set_result(None)

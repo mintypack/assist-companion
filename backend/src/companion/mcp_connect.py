@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 import httpx2
@@ -22,8 +22,11 @@ async def connect_once(
     config: McpServerConfig,
     secrets: SecretStore,
     auth: OAuthClientProvider | None,
+    on_session_lost: Callable[[], None] | None = None,
 ) -> AsyncIterator[Client]:
-    """Open one initialized MCP session to the server; auth applies to http servers only."""
+    """Open one initialized MCP session to the server; auth applies to http servers only.
+    on_session_lost is called when an http server answers 404 to a request in its session,
+    which means it no longer knows the session, for example after a restart."""
     if config.type == "stdio":
         assert config.command is not None
         env = {key: secrets.resolve(value) for key, value in config.env.items()}
@@ -40,6 +43,10 @@ async def connect_once(
     async def note_status(response: httpx2.Response) -> None:
         nonlocal unauthorized
         unauthorized = unauthorized or response.status_code == 401
+        # The 404 body is the server's own error text, so only the status is reliable
+        in_session = "mcp-session-id" in response.request.headers
+        if response.status_code == 404 and in_session and on_session_lost is not None:
+            on_session_lost()
 
     try:
         async with httpx2.AsyncClient(

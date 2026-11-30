@@ -260,14 +260,8 @@ async def test_lost_server_reconnects(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "error",
-    [
-        httpx2.ConnectError("refused"),
-        MCPError(code=INVALID_REQUEST, message="Session terminated"),
-    ],
-)
-async def test_dead_transport_or_session_reconnects(tmp_path: Path, error: Exception) -> None:
+async def test_dead_transport_reconnects(tmp_path: Path) -> None:
+    error = httpx2.ConnectError("refused")
     m = McpManager(
         {"fx": stdio_cfg()},
         SecretStore(tmp_path / "s", environ={}),
@@ -379,6 +373,28 @@ async def test_http_server_restart_reconnects(tmp_path: Path) -> None:
         assert await m.call("h__echo", {"text": "x"}) == "Error: server h is not connected"
         await wait_for(lambda: m.status()[0].state == "error", timeout=10)
         with serve_http_mcp(port):
+            await wait_connected(m)
+            assert await m.call("h__echo", {"text": "back"}) == "back"
+    finally:
+        await m.aclose()
+
+
+@pytest.mark.anyio
+async def test_http_server_restart_between_calls_reconnects(tmp_path: Path) -> None:
+    port = free_port()
+    secrets = SecretStore(tmp_path / "s", environ={"T": "fixture-token"})
+    cfg = McpServerConfig(
+        type="http",
+        url=f"http://127.0.0.1:{port}/mcp",
+        headers={"Authorization": "Bearer ${T}"},
+    )
+    m = McpManager({"h": cfg}, secrets, tmp_path / "oauth", reconnect_delay=0.05)
+    with serve_http_mcp(port, legacy=True):
+        await m.start()
+    try:
+        # The restarted server answers the old session id with a JSON 404 body
+        with serve_http_mcp(port, legacy=True):
+            assert await m.call("h__echo", {"text": "x"}) == "Error: server h is not connected"
             await wait_connected(m)
             assert await m.call("h__echo", {"text": "back"}) == "back"
     finally:
@@ -701,7 +717,7 @@ async def test_connected_since_is_cleared_while_reconnecting(tmp_path: Path) -> 
         blocked = asyncio.Event()
 
         @asynccontextmanager
-        async def hang(server_id: str, config: McpServerConfig) -> AsyncIterator[Any]:
+        async def hang(*args: Any) -> AsyncIterator[Any]:
             await blocked.wait()
             yield None
 
