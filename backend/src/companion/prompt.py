@@ -5,6 +5,22 @@ _TOOL_SEARCH_HINT = (
 )
 
 
+def _voice_block(emotions: tuple[str, ...]) -> str:
+    lines = ["## Speaking", "Your replies are spoken aloud by a character on a screen."]
+    if emotions:
+        tags = " ".join(f"[{name}]" for name in emotions)
+        lines.append(
+            "To show a feeling, put one of these tags right before the sentence it belongs to: "
+            f"{tags}. Use them only when the feeling is clear."
+        )
+    lines.append(
+        "To show a table or list, call show_card, then write [card] in the sentence that "
+        "mentions it. Describe the card briefly in speech; never read a table or list aloud "
+        "item by item."
+    )
+    return "\n".join(lines)
+
+
 def _join(sections: list[str]) -> str:
     return "\n\n".join(section for section in sections if section)
 
@@ -34,7 +50,7 @@ def build_prompt_sections(
     if session_note.strip():
         note = f"## Earlier in this session\n{session_note.strip()}"
     return {
-        "system": character.persona.strip(),
+        "system": _join([character.persona.strip(), _voice_block(character.emotions)]),
         "memory": _join(memory),
         "summaries": recent,
         "tool_index": tool_index,

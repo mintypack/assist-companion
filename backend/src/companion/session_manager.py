@@ -6,6 +6,7 @@ from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
 from companion.builtin_tools import datetime_tool, memory_tools, tool_search_tool, utc_now
+from companion.cards import CardBoard, show_card_tool
 from companion.character import Character
 from companion.config import Config
 from companion.llm import LLMClient
@@ -153,6 +154,7 @@ class SessionManager:
         memory: MemoryStore,
         clock: Callable[[], datetime] = utc_now,
         summary_timeout: float = 30,
+        cards: CardBoard | None = None,
     ) -> None:
         self.config = config
         self.llm = llm
@@ -161,6 +163,7 @@ class SessionManager:
         self.store = store
         self.usage = usage
         self.memory = memory
+        self.cards = cards if cards is not None else CardBoard()
         self._clock = clock
         self._summary_timeout = summary_timeout
         self._current: Session | None = None
@@ -257,6 +260,7 @@ class SessionManager:
         for spec in memory_tools(self.memory):
             registry.register(spec, loaded=True)
         registry.register(datetime_tool(ZoneInfo(self.config.timezone), self._clock), loaded=True)
+        registry.register(show_card_tool(self.cards), loaded=True)
         return registry
 
     def _classify(self, tools: list[McpTool]) -> dict[str, ToolState]:

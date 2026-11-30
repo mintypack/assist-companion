@@ -166,6 +166,7 @@ def test_loaded_set_always_all_promoted(tmp_path):
         "memory_replace",
         "memory_remove",
         "get_datetime",
+        "show_card",
         "ha__on",
         "cal__list",
         "web__search",
@@ -192,7 +193,14 @@ def test_tool_states_include_builtins_and_disabled(tmp_path):
         mcp=StubMcp([tool("ha", "on")], disabled=[tool("ha", "off")]),
     )
     entries = {e["name"]: e for e in m.tool_states()}
-    for name in ("memory_add", "memory_replace", "memory_remove", "get_datetime", "tool_search"):
+    for name in (
+        "memory_add",
+        "memory_replace",
+        "memory_remove",
+        "get_datetime",
+        "tool_search",
+        "show_card",
+    ):
         assert entries[name]["server"] == "built-in"
         assert entries[name]["state"] == "always"
         assert entries[name]["description"]
@@ -486,3 +494,10 @@ def test_reasoning_fields_persist_and_stay_out_of_transcript(tmp_path):
         "tool result: Done.",
         "assistant: It is on.",
     ]
+
+
+def test_show_card_always_loaded(tmp_path):
+    m = manager(tmp_path, FakeLLM([]))
+    assert "show_card" in {spec.name for spec in m.current().registry.loaded_specs()}
+    states = {e["name"]: e["state"] for e in m.tool_states()}
+    assert states["show_card"] == "always"

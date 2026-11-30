@@ -58,26 +58,34 @@ def test_all_sections_in_order():
     assert p.endswith("Earlier in this session\nnote")
 
 
+CARD_LINES = (
+    "To show a table or list, call show_card, then write [card] in the sentence that "
+    "mentions it. Describe the card briefly in speech; never read a table or list aloud "
+    "item by item."
+)
+VOICE = "## Speaking\nYour replies are spoken aloud by a character on a screen.\n" + CARD_LINES
+PERSONA = "You are Aria.\n\n" + VOICE
+
 HINT = "Call tool_search with keywords or select:name1,name2 to load one of these before using it."
 
 # Prompts produced by build_system_prompt before it was split into sections
 OLD_PROMPTS = [
     (
         ("u", "a", ["s1", "s2"], "idx", "note"),
-        "You are Aria.\n\n## About the owner\nu\n\n## Your notes\na\n\n"
+        PERSONA + "\n\n## About the owner\nu\n\n## Your notes\na\n\n"
         "## Recent conversations\n- s1\n- s2\n\n## Other tools\nidx\n" + HINT + "\n\n"
         "## Earlier in this session\nnote",
     ),
     (
         ("- likes tea", "", ["asked about weather"], "- ha__x: does x", ""),
-        "You are Aria.\n\n## About the owner\n- likes tea\n\n"
+        PERSONA + "\n\n## About the owner\n- likes tea\n\n"
         "## Recent conversations\n- asked about weather\n\n"
         "## Other tools\n- ha__x: does x\n" + HINT,
     ),
-    (("", "", [], "", ""), "You are Aria."),
+    (("", "", [], "", ""), PERSONA),
     (
         ("", "notes", [], "", "note"),
-        "You are Aria.\n\n## Your notes\nnotes\n\n## Earlier in this session\nnote",
+        PERSONA + "\n\n## Your notes\nnotes\n\n## Earlier in this session\nnote",
     ),
 ]
 
@@ -89,8 +97,25 @@ def test_prompt_sections_join_to_same_prompt(
     ch = Character("c", "Aria", "You are Aria.")
     sections = build_prompt_sections(ch, *inputs)
     assert list(sections) == ["system", "memory", "summaries", "tool_index", "session_note"]
-    assert sections["system"] == "You are Aria."
+    assert sections["system"] == PERSONA
     assert "Other tools" not in sections["summaries"]
     assert ("Other tools" in sections["tool_index"]) == bool(inputs[3])
     assert "\n\n".join(text for text in sections.values() if text) == expected
     assert build_system_prompt(ch, *inputs) == expected
+
+
+def test_voice_block_in_system_part():
+    ch = Character("c", "Aria", "You are Aria.", emotions=("joy", "surprise"))
+    system = build_prompt_sections(ch, "", "", [], "", "")["system"]
+    assert system.startswith("You are Aria.\n\n## Speaking")
+    assert (
+        "put one of these tags right before the sentence it belongs to: [joy] [surprise]." in system
+    )
+    assert "show_card" in system
+
+
+def test_voice_block_without_emotions_has_no_tag_line():
+    ch = Character("c", "Aria", "You are Aria.")
+    system = build_prompt_sections(ch, "", "", [], "", "")["system"]
+    assert "tags" not in system
+    assert "show_card" in system
