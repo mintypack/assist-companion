@@ -534,7 +534,7 @@ const state = {
   // modelOpen is the path of the open model combobox; modelFilter is false until typing since it opened.
   general: { tzOpen: false, tzQuery: "", tzIndex: 0, modelOpen: "", modelFilter: false, modelIndex: -1, listDrafts: {}, rawText: null, rawBase: null, rawError: "" },
   // Model ids from the endpoint; base_url is the base URL list or error belongs to.
-  models: { base_url: "", list: null, loading: false, error: "", autoLoaded: false },
+  models: { base_url: "", api_key: "", list: null, loading: false, error: "", autoLoaded: false },
   secrets: { addOpen: false, name: "", value: "", touched: false, error: "", editing: "", deleting: "", editValue: "", rowError: "" },
   // view: list | detail | add. rows holds the env and header rows being edited, keyed by form.
   // flows holds OAuth logins by server id. tests holds Test connection results by server id or "add".
@@ -547,6 +547,13 @@ const state = {
 let rendering = false;
 let toastTimer = 0;
 let focusAfterRender = "";
+// A redraw replaces the focused input, which would end an IME composition, so it waits
+let composing = false;
+let renderAfterComposing = false;
+// A press that blurred a field: redraws from the blur wait until it ends, so they do not
+// replace the element being clicked
+let pressing = false;
+let afterPress = null;
 
 /* ---------- DOM helpers ---------- */
 
@@ -1434,8 +1441,8 @@ function timezoneCombo(path, current, common, invalid) {
       const typed = (state.data.timezones || []).find((z) => z.toLowerCase() === g.tzQuery.trim().toLowerCase());
       g.tzOpen = false;
       g.tzQuery = "";
-      // Redraw after focus has moved, so the newly focused element keeps focus
-      setTimeout(() => { if (typed && typed !== current) editDraft(path, typed); else render(); }, 0);
+      // Redraw after focus has moved and any click has landed
+      whenPressEnds(() => { if (typed && typed !== current) editDraft(path, typed); else render(); });
     },
     onkeydown: (e) => {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -1476,23 +1483,37 @@ function draftBaseUrl() {
   return typeof baseUrl === "string" ? baseUrl : "";
 }
 
-// The fetched model ids, or null when none are loaded for the draft's base URL.
+function draftApiKey() {
+  const apiKey = draftLlm().api_key;
+  return typeof apiKey === "string" ? apiKey : "";
+}
+
+// What changed since the model list was fetched: "Base URL", "API key", or "".
+function modelsStaleBy() {
+  const m = state.models;
+  if (m.base_url !== draftBaseUrl()) return "Base URL";
+  if (m.api_key !== draftApiKey()) return "API key";
+  return "";
+}
+
+// The fetched model ids, or null when none are loaded for the draft's base URL and key.
 function freshModels() {
   const m = state.models;
-  return m.list !== null && m.base_url === draftBaseUrl() ? m.list : null;
+  return m.list !== null && !modelsStaleBy() ? m.list : null;
 }
 
 async function loadModels() {
   const m = state.models;
   const baseUrl = draftBaseUrl();
   if (!baseUrl.trim() || m.loading) return;
-  const apiKey = draftLlm().api_key;
+  const apiKey = draftApiKey();
   m.loading = true;
   m.error = "";
   render();
   try {
-    const result = await api("POST", "/api/settings/llm/models", { base_url: baseUrl, api_key: typeof apiKey === "string" ? apiKey : "" });
+    const result = await api("POST", "/api/settings/llm/models", { base_url: baseUrl, api_key: apiKey });
     m.base_url = baseUrl;
+    m.api_key = apiKey;
     if (result.ok && result.body && Array.isArray(result.body.models)) {
       m.list = result.body.models.map(String);
     } else {
@@ -1501,6 +1522,7 @@ async function loadModels() {
     }
   } catch (exc) {
     m.base_url = baseUrl;
+    m.api_key = apiKey;
     m.list = null;
     m.error = "Could not load models: " + exc.message;
   } finally {
@@ -1521,7 +1543,8 @@ function modelStatus() {
   const baseUrl = draftBaseUrl();
   if (m.loading) return "Loading";
   if (!baseUrl.trim()) return "Set a base URL to list models.";
-  if ((m.list !== null || m.error) && m.base_url !== baseUrl) return "Base URL changed. Reload to list its models.";
+  const staleBy = modelsStaleBy();
+  if ((m.list !== null || m.error) && staleBy) return staleBy + " changed. Reload to update the model list.";
   if (m.error) return m.error;
   if (m.list !== null) return plural(m.list.length, "model");
   return "";
@@ -1628,10 +1651,12 @@ function modelCombobox({ path, value, models, allowSame, common, invalid }) {
     },
   }, common));
 
+  // An unset or explicit null summary model both mean the "same as" option
+  const isCurrent = (option) => option.value === undefined ? value === undefined || value === null : option.value === value;
   const list = open ? el("div", { class: "combo-list", id: listId, role: "listbox" },
     options.map((option, i) => el("button", {
       type: "button", tabindex: "-1", role: "option", id: optId(i),
-      class: "combo-opt" + (option.value === value ? " on" : "") + (i === index ? " active" : ""),
+      class: "combo-opt" + (isCurrent(option) ? " on" : "") + (i === index ? " active" : ""),
       "aria-selected": i === index ? "true" : "false",
       onmousedown: (e) => e.preventDefault(),
       onclick: () => pickModel(path, option),
@@ -3410,6 +3435,10 @@ function renderContent() {
 
 function render() {
   if (rendering) return;
+  if (composing) {
+    renderAfterComposing = true;
+    return;
+  }
   const logBox = document.getElementById("log-lines");
   const logScroll = logBox ? logBox.scrollTop : null;
   const active = document.activeElement;
@@ -3453,6 +3482,29 @@ function initialTheme() {
   return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+function whenPressEnds(run) {
+  if (pressing) afterPress = run;
+  else setTimeout(run, 0);
+}
+
+document.addEventListener("compositionstart", () => { composing = true; });
+document.addEventListener("compositionend", () => {
+  composing = false;
+  if (renderAfterComposing) {
+    renderAfterComposing = false;
+    render();
+  }
+});
+document.addEventListener("pointerdown", () => { pressing = true; }, true);
+for (const type of ["pointerup", "pointercancel"]) {
+  document.addEventListener(type, () => {
+    pressing = false;
+    const run = afterPress;
+    afterPress = null;
+    // The click follows pointerup in the same task, so this runs after it
+    if (run) setTimeout(run, 0);
+  }, true);
+}
 document.getElementById("theme-btn").addEventListener("click", toggleTheme);
 window.addEventListener("beforeunload", (event) => {
   if (isDirty()) event.preventDefault();
