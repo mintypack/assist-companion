@@ -16,5 +16,9 @@
     "typescript": "7.0.2",
     "vite": "8.4.0",
     "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "pixi-live2d-display": "0.4.0",
+    "pixi.js": "6.5.10"
   }
 }

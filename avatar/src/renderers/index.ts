@@ -6,5 +6,7 @@ export async function createRenderer(
   host: HTMLElement,
 ): Promise<Renderer> {
   if (kind === "sprites") return new SpriteRenderer(host);
-  throw new Error("Live2D renderer is not available yet");
+  // Loaded on demand so pixi.js stays out of the main bundle.
+  const { Live2DRenderer } = await import("./live2d");
+  return new Live2DRenderer(host);
 }
