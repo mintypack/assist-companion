@@ -15,7 +15,7 @@ from fakes import FakeLLM
 
 from companion.context import estimate_tokens
 from companion.debug import DebugLog, console_handler, make_redactor
-from companion.gateway import Server, create_app
+from companion.gateway import Server, create_app, server_config
 from companion.runtime import RuntimeHolder
 from companion.secret_store import SecretStore
 
@@ -356,3 +356,18 @@ def test_recorder_failure_is_logged_not_raised(caplog: pytest.LogCaptureFixture)
     assert "Debug recorder failed" in caplog.text
     [entry] = log.turns()
     assert entry["reply"] == "ok" and entry["duration_ms"] is not None
+
+
+def test_uvicorn_errors_reach_the_debug_log(tmp_path: Path):
+    paths = write_paths(tmp_path, VALID)
+    holder = RuntimeHolder(paths, llm_factory=lambda config, store: FakeLLM([]))
+    root = logging.getLogger()
+    handler = holder.debug.handler()
+    root.addHandler(handler)
+    try:
+        config = server_config(create_app(holder), "127.0.0.1", free_port())
+        assert not config.access_log
+        logging.getLogger("uvicorn.error").error("Exception in ASGI application")
+    finally:
+        root.removeHandler(handler)
+    assert "Exception in ASGI application" in [r["message"] for r in holder.debug.logs()]

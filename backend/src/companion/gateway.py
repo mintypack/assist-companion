@@ -324,6 +324,26 @@ class Server(uvicorn.Server):
         await super().shutdown(sockets)
 
 
+# Uvicorn's loggers lose their own handlers and propagate to the root handlers, so its
+# tracebacks are redacted and reach the debug log like any other record
+UVICORN_LOG_CONFIG: dict[str, Any] = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "loggers": {
+        "uvicorn": {"handlers": [], "propagate": True},
+        "uvicorn.error": {"handlers": [], "propagate": True},
+        "uvicorn.access": {"handlers": [], "propagate": True},
+    },
+}
+
+
+def server_config(app: FastAPI, host: str, port: int) -> uvicorn.Config:
+    # Access lines would push real records out of the debug log buffer
+    return uvicorn.Config(
+        app, host=host, port=port, log_config=UVICORN_LOG_CONFIG, access_log=False
+    )
+
+
 def main() -> None:
     host = os.environ.get("COMPANION_HOST", "0.0.0.0")
     port = int(os.environ.get("COMPANION_PORT", "8765"))
@@ -333,4 +353,4 @@ def main() -> None:
     # Warnings still reach stderr as before; info records only go to the debug log
     root.addHandler(console_handler(holder.debug.redact))
     root.addHandler(holder.debug.handler())
-    Server(uvicorn.Config(create_app(holder), host=host, port=port), holder.debug).run()
+    Server(server_config(create_app(holder), host, port), holder.debug).run()
