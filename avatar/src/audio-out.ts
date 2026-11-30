@@ -4,6 +4,8 @@ export interface AudioOut {
   // Plays mono PCM16 at the given audio clock time and returns its end time.
   schedule(pcm: Int16Array, sampleRate: number, at: number): number;
   stopAll(): void;
+  // Seconds between scheduling a sample on the clock and hearing it.
+  latency(): number;
   // Current output level, 0 to 1.
   level(): number;
 }
@@ -45,10 +47,18 @@ export class WebAudioOut implements AudioOut {
     const source = this.ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(this.gain);
-    source.onended = () => this.sources.delete(source);
+    source.onended = () => {
+      source.disconnect();
+      this.sources.delete(source);
+    };
     source.start(at);
     this.sources.add(source);
     return at + buffer.duration;
+  }
+
+  latency(): number {
+    const latency = this.ctx.outputLatency;
+    return Number.isFinite(latency) ? latency : 0;
   }
 
   stopAll(): void {

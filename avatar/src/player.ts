@@ -30,7 +30,8 @@ export class SegmentPlayer {
   // Audio clock time when everything scheduled so far has finished.
   private tail = 0;
   private timers = new Set<Timer>();
-  private drainTimer: Timer | null = null;
+  // Bumped to cancel a pending drain, whose timer may re-arm under a new handle.
+  private drainGeneration = 0;
   private isPlaying = false;
 
   constructor(
@@ -67,7 +68,15 @@ export class SegmentPlayer {
   }
 
   segmentEnd(id: number): void {
-    const entry = this.entries.find((e) => e.seg.id === id);
+    // Ids restart per turn, so match the latest segment with this id that is still open.
+    let entry: Entry | undefined;
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      const candidate = this.entries[i];
+      if (candidate !== undefined && candidate.seg.id === id && !candidate.ended) {
+        entry = candidate;
+        break;
+      }
+    }
     if (entry === undefined) return;
     entry.ended = true;
     if (entry === this.current) this.current = null;
@@ -101,8 +110,9 @@ export class SegmentPlayer {
   private armDrain(): void {
     this.cancelDrain();
     if (this.entries.length === 0 || this.entries.some((e) => !e.ended)) return;
-    this.drainTimer = this.after(this.tail, () => {
-      this.drainTimer = null;
+    const generation = this.drainGeneration;
+    this.after(this.tail, () => {
+      if (generation !== this.drainGeneration) return;
       this.entries = [];
       this.isPlaying = false;
       this.hooks.onDrained();
@@ -110,21 +120,23 @@ export class SegmentPlayer {
   }
 
   private cancelDrain(): void {
-    if (this.drainTimer === null) return;
-    this.clearTimer(this.drainTimer);
-    this.timers.delete(this.drainTimer);
-    this.drainTimer = null;
+    this.drainGeneration += 1;
   }
 
-  // Runs fn once the audio clock reaches the given time, never before it.
-  private after(at: number, fn: () => void): Timer {
-    const ms = Math.max(0, Math.ceil((at - this.out.now()) * 1000));
+  // Runs fn once audio scheduled at the given clock time is audible, never before it.
+  // The timer re-arms when the audio clock runs behind the wall clock.
+  private after(at: number, fn: () => void): void {
+    const target = at + this.out.latency();
+    const ms = Math.max(0, Math.ceil((target - this.out.now()) * 1000));
     const timer = this.setTimer(() => {
       this.timers.delete(timer);
+      if (this.out.now() < target) {
+        this.after(at, fn);
+        return;
+      }
       fn();
     }, ms);
     this.timers.add(timer);
-    return timer;
   }
 }
 

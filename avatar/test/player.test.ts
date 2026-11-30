@@ -12,9 +12,15 @@ interface Scheduled {
 class FakeAudioOut implements AudioOut {
   scheduled: Scheduled[] = [];
   stopAllCalls = 0;
+  // Seconds the audio clock runs behind the wall clock.
+  lag = 0;
 
   now(): number {
-    return Date.now() / 1000;
+    return Date.now() / 1000 - this.lag;
+  }
+
+  latency(): number {
+    return 0;
   }
 
   schedule(pcm: Int16Array, sampleRate: number, at: number): number {
@@ -221,5 +227,49 @@ describe("SegmentPlayer", () => {
     vi.advanceTimersByTime(0);
     expect(started.map((s) => s.id)).toEqual([1]);
     expect(drained).toHaveLength(1);
+  });
+
+  it("matches segment_end to the open segment when ids repeat across turns", () => {
+    const { player, started, drained } = setup();
+    player.segment(seg(1));
+    player.audio(pcm(1));
+    player.segmentEnd(1);
+    vi.advanceTimersByTime(100);
+    player.segment(seg(1));
+    player.audio(pcm(0.5));
+    player.segmentEnd(1);
+    vi.advanceTimersByTime(3000);
+    expect(started.map((s) => s.id)).toEqual([1, 1]);
+    expect(started[1]?.at).toBeCloseTo(1.05);
+    expect(drained).toHaveLength(1);
+    expect(drained[0]).toBeCloseTo(1.55);
+    expect(player.playing).toBe(false);
+  });
+
+  it("holds cues until the audio clock reaches their time", () => {
+    const { out, player, started } = setup();
+    player.segment(seg(1));
+    player.audio(pcm(1));
+    out.lag = 0.5;
+    vi.advanceTimersByTime(300);
+    expect(started).toEqual([]);
+    out.lag = 0;
+    vi.advanceTimersByTime(300);
+    expect(started.map((s) => s.id)).toEqual([1]);
+  });
+
+  it("ignores binary after a segment's segment_end", () => {
+    const { out, player } = setup();
+    player.segment(seg(1));
+    player.segmentEnd(1);
+    player.audio(pcm(1));
+    expect(out.scheduled).toEqual([]);
+  });
+
+  it("ignores binary while the current segment has no audio", () => {
+    const { out, player } = setup();
+    player.segment(seg(1, "Caption only.", false));
+    player.audio(pcm(1));
+    expect(out.scheduled).toEqual([]);
   });
 });
