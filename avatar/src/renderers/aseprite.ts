@@ -31,9 +31,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function parseFrame(raw: unknown): SheetFrame {
+function requireNumber(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`Invalid Aseprite sheet: ${what} must be a number`);
+  }
+  return value;
+}
+
+function parseFrame(raw: unknown, index: number): SheetFrame {
   if (!isRecord(raw) || !isRecord(raw.frame)) throw new Error("Invalid Aseprite frame");
   const { frame, duration } = raw as unknown as RawFrame;
+  const label = `frame ${index}`;
+  requireNumber(frame.x, `${label} x`);
+  requireNumber(frame.y, `${label} y`);
+  requireNumber(frame.w, `${label} w`);
+  requireNumber(frame.h, `${label} h`);
+  requireNumber(duration, `${label} duration`);
   return { x: frame.x, y: frame.y, w: frame.w, h: frame.h, duration };
 }
 
@@ -64,10 +77,23 @@ export function parseSheet(json: unknown): Sheet {
   const rawFrames = Array.isArray(json.frames)
     ? json.frames
     : Object.values(json.frames as Record<string, unknown>);
-  const frames = rawFrames.map(parseFrame);
+  const frames = rawFrames.map((raw, index) => parseFrame(raw, index));
   const tags = new Map<string, number[]>();
   const rawTags = Array.isArray(meta.frameTags) ? (meta.frameTags as RawTag[]) : [];
   for (const tag of rawTags) {
+    const from = requireNumber(tag.from, `tag ${tag.name} from`);
+    const to = requireNumber(tag.to, `tag ${tag.name} to`);
+    if (
+      !Number.isInteger(from) ||
+      !Number.isInteger(to) ||
+      from < 0 ||
+      to < from ||
+      to >= frames.length
+    ) {
+      throw new Error(
+        `Invalid Aseprite sheet: tag ${tag.name} range ${from}-${to} is outside the frames`,
+      );
+    }
     tags.set(tag.name, tagSequence(tag.from, tag.to, tag.direction ?? "forward"));
   }
   return { image: meta.image, frames, tags };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseSheet, resolveTags } from "../src/renderers/aseprite";
-import { mouthFrameIndex, snapScale } from "../src/renderers/sprites";
+import { isMouthDriven, mouthFrameIndex, snapScale } from "../src/renderers/sprites";
 
 const frameA = { frame: { x: 0, y: 0, w: 32, h: 36 }, duration: 100 };
 const frameB = { frame: { x: 32, y: 0, w: 32, h: 36 }, duration: 200 };
@@ -43,6 +43,16 @@ describe("parseSheet", () => {
     expect(sheet.tags.get("p")).toEqual([3, 4, 5, 4]);
     expect(sheet.tags.get("pr")).toEqual([5, 4, 3, 4]);
     expect(sheet.tags.get("single")).toEqual([2]);
+  });
+
+  it("rejects a tag range outside the frames", () => {
+    const meta = { image: "a.png", frameTags: [{ name: "idle", from: 0, to: 2 }] };
+    expect(() => parseSheet({ frames: [frameA, frameB], meta })).toThrow(/range 0-2/);
+  });
+
+  it("rejects a non-numeric duration", () => {
+    const bad = { frame: { x: 0, y: 0, w: 1, h: 1 }, duration: "100" };
+    expect(() => parseSheet({ frames: [bad], meta: { image: "a.png" } })).toThrow(/duration/);
   });
 
   it("rejects input that is not an Aseprite export", () => {
@@ -94,5 +104,15 @@ describe("snapScale", () => {
     expect(snapScale(2.79)).toBe(2);
     expect(snapScale(1)).toBe(1);
     expect(snapScale(0.6)).toBe(0.6);
+  });
+});
+
+describe("isMouthDriven", () => {
+  it("applies to speaking tags with exactly three frames", () => {
+    expect(isMouthDriven("speaking", 3)).toBe(true);
+    expect(isMouthDriven("speaking.joy", 3)).toBe(true);
+    expect(isMouthDriven("speaking", 4)).toBe(false);
+    expect(isMouthDriven("idle", 3)).toBe(false);
+    expect(isMouthDriven(undefined, 3)).toBe(false);
   });
 });
