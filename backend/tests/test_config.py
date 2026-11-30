@@ -206,7 +206,7 @@ def test_allowed_hosts_parsed():
 
 
 @pytest.mark.parametrize(
-    "bad", ["http://tablet.lan", "tablet.lan/", "tablet lan", "user@tablet.lan", " nas"]
+    "bad", ["http://tablet.lan", "tablet.lan/", "tablet lan", "user@tablet.lan", " nas", ""]
 )
 def test_allowed_hosts_must_be_bare_host_names(bad):
     with pytest.raises(ConfigError) as info:

@@ -43,6 +43,8 @@ class ConfigError(Exception):
 
 
 def _check_host_name(value: str) -> str:
+    if not value:
+        raise ValueError("a host name is required, for example nas.local")
     if _NOT_IN_HOST_RE.search(value):
         raise ValueError(
             f"{value!r} is not a bare host name; "
