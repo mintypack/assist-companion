@@ -37,13 +37,20 @@ class SetupActivity : Activity() {
     private lateinit var checkButton: Button
     private lateinit var status: TextView
     private lateinit var settingsButton: Button
+    private lateinit var overlayButton: Button
+    private lateinit var skipOverlayButton: Button
 
-    private var addressChecked = false
-    private var micAsked = false
-    private var overlayAsked = false
+    // All of these are saved across recreation, for example a rotation
+    private var progress = SetupProgress()
 
-    // True while a system settings screen opened by this activity is in front
-    private var awaitingReturn = false
+    // A system settings screen was opened by this activity and the owner has not come back yet
+    private var settingsOpen = false
+
+    // That screen actually covered this activity (onStop ran); only then does onResume mean "came back"
+    private var settingsLeft = false
+
+    // The runtime permission dialog is showing; its result advances setup
+    private var permissionPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,13 +90,71 @@ class SetupActivity : Activity() {
             setOnClickListener { openAppSettings() }
         }
         layout.addView(settingsButton)
+        overlayButton = Button(this).apply {
+            setText(R.string.setup_overlay_open)
+            visibility = View.GONE
+            setOnClickListener { openOverlaySettings() }
+        }
+        layout.addView(overlayButton)
+        skipOverlayButton = Button(this).apply {
+            setText(R.string.setup_overlay_skip)
+            visibility = View.GONE
+            setOnClickListener {
+                progress = progress.copy(overlaySkipped = true)
+                advance()
+            }
+        }
+        layout.addView(skipOverlayButton)
         setContentView(layout)
+
+        if (savedInstanceState != null) {
+            restore(savedInstanceState)
+            // Shows the step setup was at; a pending dialog or settings screen advances by itself
+            if (!permissionPending && !settingsOpen) advance()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_ADDRESS, address.text.toString())
+        outState.putBoolean(KEY_ADDRESS_CHECKED, progress.addressChecked)
+        outState.putBoolean(KEY_MIC_ASKED, progress.micAsked)
+        outState.putBoolean(KEY_OVERLAY_ASKED, progress.overlayAsked)
+        outState.putBoolean(KEY_OVERLAY_RETURNED, progress.overlayReturned)
+        outState.putBoolean(KEY_OVERLAY_SKIPPED, progress.overlaySkipped)
+        outState.putBoolean(KEY_SETTINGS_OPEN, settingsOpen)
+        outState.putBoolean(KEY_SETTINGS_LEFT, settingsLeft)
+        outState.putBoolean(KEY_PERMISSION_PENDING, permissionPending)
+    }
+
+    private fun restore(state: Bundle) {
+        address.setText(state.getString(KEY_ADDRESS, ""))
+        progress = SetupProgress(
+            addressChecked = state.getBoolean(KEY_ADDRESS_CHECKED),
+            micAsked = state.getBoolean(KEY_MIC_ASKED),
+            overlayAsked = state.getBoolean(KEY_OVERLAY_ASKED),
+            overlayReturned = state.getBoolean(KEY_OVERLAY_RETURNED),
+            overlaySkipped = state.getBoolean(KEY_OVERLAY_SKIPPED),
+        )
+        settingsOpen = state.getBoolean(KEY_SETTINGS_OPEN)
+        settingsLeft = state.getBoolean(KEY_SETTINGS_LEFT)
+        permissionPending = state.getBoolean(KEY_PERMISSION_PENDING)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (settingsOpen) settingsLeft = true
     }
 
     override fun onResume() {
         super.onResume()
-        if (awaitingReturn) {
-            awaitingReturn = false
+        // The permission dialog only pauses this activity, so its resume never counts as a return
+        if (settingsOpen && settingsLeft) {
+            settingsOpen = false
+            settingsLeft = false
+            if (progress.overlayAsked && !progress.overlayReturned) {
+                progress = progress.copy(overlayReturned = true)
+            }
             advance()
         }
     }
@@ -149,52 +214,80 @@ class SetupActivity : Activity() {
         status.text = ""
         val store = tabletSettingsStore()
         store.save(store.load().copy(backendUrl = url))
-        addressChecked = true
+        progress = progress.copy(addressChecked = true)
         advance()
     }
 
-    /** Asks for the next missing permission, or opens the stage when nothing is left to ask. */
+    /** Carries out the next setup step: asks for a permission, explains a missing one, or opens the stage. */
     private fun advance() {
-        if (!addressChecked) return
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            if (!micAsked) {
-                micAsked = true
+        val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val step = nextSetupStep(progress, micGranted, Settings.canDrawOverlays(this))
+        settingsButton.visibility = if (step == SetupStep.MIC_DENIED) View.VISIBLE else View.GONE
+        val overlayChoice = step == SetupStep.WAIT_OVERLAY || step == SetupStep.OVERLAY_DENIED
+        overlayButton.visibility = if (overlayChoice) View.VISIBLE else View.GONE
+        skipOverlayButton.visibility = if (overlayChoice) View.VISIBLE else View.GONE
+        when (step) {
+            SetupStep.CHECK_ADDRESS -> {}
+            SetupStep.ASK_MIC -> {
+                progress = progress.copy(micAsked = true)
+                permissionPending = true
                 // Notifications are asked together with the mic; the app works without them
                 requestPermissions(
                     arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS),
                     PERMISSIONS_REQUEST,
                 )
-            } else {
-                status.setText(R.string.setup_mic_needed)
-                settingsButton.visibility = View.VISIBLE
             }
-            return
+            SetupStep.MIC_DENIED -> status.setText(R.string.setup_mic_needed)
+            SetupStep.ASK_OVERLAY -> openOverlaySettings()
+            // The buttons stay visible in case the settings screen never covered this one
+            SetupStep.WAIT_OVERLAY -> status.setText(R.string.setup_overlay)
+            SetupStep.OVERLAY_DENIED -> status.setText(R.string.setup_overlay_denied)
+            SetupStep.OPEN_STAGE -> {
+                // A fresh task holds only the new stage, so no earlier stage stays underneath.
+                // The stage starts the listening service while it is visible.
+                startActivity(
+                    Intent(this, StageActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                )
+                finish()
+            }
         }
-        settingsButton.visibility = View.GONE
-        if (!Settings.canDrawOverlays(this) && !overlayAsked) {
-            overlayAsked = true
-            status.setText(R.string.setup_overlay)
-            awaitingReturn = true
-            // Android has no dialog for this permission; it opens a settings screen with a switch
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            return
-        }
-        // The stage starts the listening service while it is visible
-        startActivity(Intent(this, StageActivity::class.java))
-        finish()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == PERMISSIONS_REQUEST) advance()
+        if (requestCode != PERMISSIONS_REQUEST) return
+        permissionPending = false
+        advance()
+    }
+
+    /** Opens the "Display over other apps" switch; Android has no dialog for this permission. */
+    private fun openOverlaySettings() {
+        progress = progress.copy(overlayAsked = true, overlayReturned = false)
+        status.setText(R.string.setup_overlay)
+        openSettingsScreen(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
     }
 
     private fun openAppSettings() {
-        awaitingReturn = true
-        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        openSettingsScreen(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+    }
+
+    private fun openSettingsScreen(intent: Intent) {
+        settingsOpen = true
+        settingsLeft = false
+        startActivity(intent)
     }
 
     private companion object {
         const val PERMISSIONS_REQUEST = 1
+        const val KEY_ADDRESS = "address"
+        const val KEY_ADDRESS_CHECKED = "addressChecked"
+        const val KEY_MIC_ASKED = "micAsked"
+        const val KEY_OVERLAY_ASKED = "overlayAsked"
+        const val KEY_OVERLAY_RETURNED = "overlayReturned"
+        const val KEY_OVERLAY_SKIPPED = "overlaySkipped"
+        const val KEY_SETTINGS_OPEN = "settingsOpen"
+        const val KEY_SETTINGS_LEFT = "settingsLeft"
+        const val KEY_PERMISSION_PENDING = "permissionPending"
     }
 }

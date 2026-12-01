@@ -17,5 +17,8 @@
     <string name="setup_not_companion">This address answered, but not like the companion backend.</string>
     <string name="setup_mic_needed">Companion needs the microphone to hear the wake phrase. Open the app settings, allow Microphone under Permissions, then come back.</string>
     <string name="setup_open_settings">Open app settings</string>
+    <string name="setup_overlay_denied">Display over other apps is still off for Companion. Without it Nova hears the wake phrase but cannot open the stage, and only posts a notification saying so.</string>
+    <string name="setup_overlay_open">Open Display over other apps</string>
+    <string name="setup_overlay_skip">Continue without it</string>
     <string name="setup_overlay">Allow Display over other apps for Companion, so the wake phrase can bring the stage to the front, then go back.</string>
 </resources>
