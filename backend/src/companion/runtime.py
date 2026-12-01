@@ -419,11 +419,14 @@ class TurnRunner:
         async with self._submit_lock:
             if not self._quiet() or self._clock() - self._last_activity < grace_s:
                 return None
-            device = self._proactive_device()
-            if device is None:
+            if self._proactive_device() is None:
                 return None
             await self._broadcast(notify)
             await self.cancel()
+            # A stage whose notify or stop failed was unsubscribed, so the choice comes after
+            device = self._proactive_device()
+            if device is None:
+                return None
             self._device = device
             result = _TurnResult()
             task = asyncio.create_task(self._run(text, device, result=result), name="turn")
@@ -433,8 +436,11 @@ class TurnRunner:
         connected = not result.gone and device in self._clients
         return ProactiveOutcome(heard=result.announced > 0 and connected, failed=result.failed)
 
-    async def announce(self, line: str) -> bool:
-        """Speak a fixed line on one stage without the agent; return whether it started."""
+    async def announce(self, line: str, note: str) -> bool:
+        """Speak a fixed line on one stage without the agent; return whether it started.
+
+        note is the reminder system's user message that the line answers in the session.
+        """
         async with self._submit_lock:
             if not self._quiet():
                 return False
@@ -443,21 +449,26 @@ class TurnRunner:
                 return False
             await self.cancel()
             self._device = device
-            self._task = asyncio.create_task(self._run_announcement(line, device), name="turn")
+            self._task = asyncio.create_task(
+                self._run_announcement(line, note, device), name="turn"
+            )
             return True
 
-    async def _run_announcement(self, line: str, device: Client) -> None:
-        """Speak line as one neutral segment and record it as the assistant's reply."""
+    async def _run_announcement(self, line: str, note: str, device: Client) -> None:
+        """Speak line as one neutral segment; once it reached the device, record note and line."""
         self._started = asyncio.current_task()
         self._cards.reset()
         speech = SpeechOut(device, self._synthesizer, self._cards, self._clock)
         stopped = False
         try:
             await self._send_state(THINKING, device)
-            self._sessions.current().add({"role": "assistant", "content": line})
             await self._broadcast({"type": "reply_text", "delta": line})
             await speech.put(Segment(text=line, emotion=NEUTRAL, cards=0))
             await speech.finish()
+            if speech.announced > 0:
+                session = self._sessions.current()
+                session.add({"role": "user", "content": note})
+                session.add({"role": "assistant", "content": line})
         except asyncio.CancelledError:
             # A second cancel must not cut off the stop and idle messages
             self._finishing = asyncio.current_task()

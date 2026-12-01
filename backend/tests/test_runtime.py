@@ -462,6 +462,7 @@ async def test_unsubscribed_listener_is_forgotten(tmp_path):
 
 
 NOTIFY = {"type": "reminder", "id": "r1"}
+NOTE = "[Timer done, id r3] stove"
 
 
 def segment_texts(client: FakeClient) -> list[str]:
@@ -610,7 +611,7 @@ async def test_announce_speaks_fixed_line_without_llm(tmp_path):
     runner, text_msgs = runner_with(tmp_path, llm, FakeSynthesizer())
     device = FakeClient()
     runner.subscribe(device)
-    assert await runner.announce("Stove timer is done.") is True
+    assert await runner.announce("Stove timer is done.", NOTE) is True
     await wait_for(lambda: IDLE in device.messages)
     kinds = [kind if kind == "bytes" else msg["type"] for kind, msg in device.entries]
     assert kinds == ["state", "reply_text", "segment", "bytes", "segment_end", "state"]
@@ -623,7 +624,10 @@ async def test_announce_speaks_fixed_line_without_llm(tmp_path):
         IDLE,
     ]
     history = runner._sessions.current().history
-    assert history[-1] == {"role": "assistant", "content": "Stove timer is done."}
+    assert history[-2:] == [
+        {"role": "user", "content": NOTE},
+        {"role": "assistant", "content": "Stove timer is done."},
+    ]
     assert llm.stream_calls == []
     finished = len(device.messages)
     await runner.cancel()
@@ -635,17 +639,17 @@ async def test_announce_refuses_while_turn_running(tmp_path):
     gate = asyncio.Event()
     llm = FakeLLM([[TextDelta("Wait"), Pause(gate)]])
     runner, text_msgs = runner_with(tmp_path, llm, transcriber=FakeTranscriber("hi"))
-    assert await runner.announce("Stove timer is done.") is False
+    assert await runner.announce("Stove timer is done.", NOTE) is False
     device = FakeClient()
     runner.subscribe(device)
     await runner.submit("hi", device)
     await wait_for(lambda: {"type": "reply_text", "delta": "Wait"} in device.messages)
-    assert await runner.announce("Stove timer is done.") is False
+    assert await runner.announce("Stove timer is done.", NOTE) is False
     await runner.cancel()
     assert await runner.start_utterance(device) is True
-    assert await runner.announce("Stove timer is done.") is False
+    assert await runner.announce("Stove timer is done.", NOTE) is False
     runner.close()
-    assert await runner.announce("Stove timer is done.") is False
+    assert await runner.announce("Stove timer is done.", NOTE) is False
     assert all("Stove" not in str(msg) for msg in text_msgs + device.messages)
 
 
@@ -655,12 +659,36 @@ async def test_cancelled_announcement_gets_one_stop_then_idle(tmp_path):
     runner, _ = runner_with(tmp_path, FakeLLM([]), synthesizer)
     device = FakeClient()
     runner.subscribe(device)
-    assert await runner.announce("Stove timer is done.") is True
+    assert await runner.announce("Stove timer is done.", NOTE) is True
     await wait_for(lambda: synthesizer.calls == ["Stove timer is done."])
     await runner.cancel()
     await runner.cancel()
     assert device.messages[-2:] == [STOP, IDLE]
     assert device.messages.count(STOP) == 1
+    assert runner._sessions.current().history == []
+
+
+@pytest.mark.anyio
+async def test_run_proactive_skips_stage_whose_notify_failed(tmp_path):
+    runner, text_msgs = runner_with(tmp_path, hello_replies(1))
+    healthy = FakeClient()
+    broken = FakeClient(app=True, fail=True)
+    runner.subscribe(healthy)
+    runner.subscribe(broken)
+    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
+    assert outcome == ProactiveOutcome(heard=True, failed=False)
+    assert segment_texts(healthy) == ["Hello."]
+    assert NOTIFY in text_msgs
+
+
+@pytest.mark.anyio
+async def test_run_proactive_returns_none_when_every_stage_failed_notify(tmp_path):
+    llm = FakeLLM([])
+    runner, text_msgs = runner_with(tmp_path, llm)
+    runner.subscribe(FakeClient(fail=True))
+    assert await runner.run_proactive("Remind me", NOTIFY, grace_s=0) is None
+    assert NOTIFY in text_msgs and THINKING not in text_msgs
+    assert llm.stream_calls == []
 
 
 @pytest.mark.anyio
@@ -673,7 +701,7 @@ async def test_failed_announcement_reports_error_and_ends_idle(tmp_path, monkeyp
         raise OSError("disk full")
 
     monkeypatch.setattr(runner._sessions, "current", broken)
-    assert await runner.announce("Stove timer is done.") is True
+    assert await runner.announce("Stove timer is done.", NOTE) is True
     await wait_for(lambda: IDLE in device.messages)
     assert {"type": "error", "message": "disk full"} in text_msgs
     assert text_msgs[-1] == IDLE
