@@ -3,7 +3,7 @@ export interface RingControl {
   stop(): void;
   // Pauses the ring while a turn runs or a reply plays; it resumes after pause(false) if it still runs.
   pause(paused: boolean): void;
-  // The looping ring video while one plays, for the alarm card to show.
+  // The looping ring video once it shows a frame, for the alarm card to show.
   videoElement(): HTMLVideoElement | null;
 }
 
@@ -40,6 +40,8 @@ export class Ring implements RingControl {
   // Bumped on each start and stop so a late media list from an earlier start is dropped.
   private generation = 0;
   private media: HTMLMediaElement | null = null;
+  // Set once the media has started playing, so the card never shows an empty video box.
+  private mediaPlaying = false;
   private beepTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -75,6 +77,7 @@ export class Ring implements RingControl {
   }
 
   videoElement(): HTMLVideoElement | null {
+    if (!this.mediaPlaying) return null;
     return this.media instanceof HTMLVideoElement ? this.media : null;
   }
 
@@ -85,6 +88,9 @@ export class Ring implements RingControl {
     media.loop = true;
     media.src = file;
     media.addEventListener("error", () => this.fallBack(media));
+    media.addEventListener("playing", () => {
+      if (media === this.media) this.mediaPlaying = true;
+    });
     this.media = media;
     if (!this.paused) this.playMedia();
   }
@@ -106,6 +112,7 @@ export class Ring implements RingControl {
     const media = this.media;
     if (media === null) return;
     this.media = null;
+    this.mediaPlaying = false;
     media.pause();
     media.removeAttribute("src");
     media.load();

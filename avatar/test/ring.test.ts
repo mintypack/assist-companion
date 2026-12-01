@@ -13,6 +13,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("Ring", () => {
@@ -48,6 +49,26 @@ describe("Ring", () => {
     resolve([]);
     await vi.advanceTimersByTimeAsync(2000);
     expect(tones).toEqual([]);
+    expect(ring.videoElement()).toBeNull();
+  });
+
+  it("shows the ring video only once it is playing", async () => {
+    const played: HTMLMediaElement[] = [];
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      played.push(this);
+      return Promise.resolve();
+    });
+    const ring = new Ring(out, async () => ["/media/alarm.mp4"]);
+    ring.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const [video] = played;
+    expect(video).toBeInstanceOf(HTMLVideoElement);
+    expect(ring.videoElement()).toBeNull();
+    video?.dispatchEvent(new Event("playing"));
+    expect(ring.videoElement()).toBe(video);
+    ring.stop();
     expect(ring.videoElement()).toBeNull();
   });
 });

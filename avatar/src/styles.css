@@ -603,6 +603,16 @@ body {
   background: #000000;
 }
 
+@keyframes media-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.alarm-media video {
+  animation: media-in 300ms ease-out;
+}
+
 .alarm-head {
   display: flex;
   align-items: baseline;
