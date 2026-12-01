@@ -1,8 +1,10 @@
 import "./styles.css";
+import { BridgeTransport, findBridge, type TabletSettings } from "./bridge";
 import { el } from "./dom";
-import type { CharacterInfo } from "./protocol";
+import type { CharacterInfo, ServerMessage } from "./protocol";
 import { type SocketStatus, StageSocket } from "./socket";
 import { Stage } from "./stage";
+import type { Transport } from "./transport";
 import { DesktopPanel } from "./ui/desktop";
 import {
   applyTheme,
@@ -12,6 +14,7 @@ import {
   saveSettings,
   settingsForm,
 } from "./ui/settings";
+import { tabletSettingsForm } from "./ui/tablet-settings";
 
 type Layout = "app" | "desktop";
 
@@ -95,28 +98,58 @@ async function boot(): Promise<void> {
   let panel: DesktopPanel | null = null;
   const connection = el("div", { class: "connection", text: "connecting" });
 
-  const socket = new StageSocket({
-    url: `${location.protocol === "https:" ? "wss://" : "ws://"}${location.host}/ws`,
-    device: settings.device,
-    onMessage: (m) => {
+  const handlers = {
+    onMessage: (m: ServerMessage) => {
       panel?.logIn(m);
       stage.handle(m);
       panel?.handle(m);
     },
-    onBinary: (data) => {
+    onBinary: (data: ArrayBuffer) => {
       panel?.logIn(data);
       stage.binary(data);
     },
-    onStatus: (status) => {
+    onStatus: (status: SocketStatus) => {
       connection.textContent = STATUS_TEXT[status];
       connection.hidden = status === "open";
       panel?.setStatus(STATUS_TEXT[status]);
       if (status !== "open") stage.disconnected();
       if (status === "unauthorized") token.show();
     },
-    onSend: (data) => panel?.logOut(data),
-  });
-  const token = tokenPrompt((value) => socket.setToken(value));
+  };
+
+  const bridge = findBridge(window);
+  const tabletSection = el("div", { class: "tablet-settings", hidden: true });
+  let tablet: TabletSettings | null = null;
+  let transport: Transport;
+  if (bridge !== null) {
+    const bridged = new BridgeTransport(bridge, {
+      ...handlers,
+      device: settings.device,
+      onMicLevel: (level) => stage.setMicLevel(level),
+      onSettings: (next) => {
+        if (JSON.stringify(next) === JSON.stringify(tablet)) return;
+        tablet = next;
+        tabletSection.replaceChildren(
+          el("h2", { text: "Tablet" }),
+          tabletSettingsForm(next, (edited) => {
+            tablet = edited;
+            bridged.saveSettings(edited);
+          }),
+        );
+        tabletSection.hidden = false;
+      },
+    });
+    stage.onPlayback((event) => bridged.playback(event));
+    transport = bridged;
+  } else {
+    transport = new StageSocket({
+      ...handlers,
+      url: `${location.protocol === "https:" ? "wss://" : "ws://"}${location.host}/ws`,
+      device: settings.device,
+      onSend: (data) => panel?.logOut(data),
+    });
+  }
+  const token = tokenPrompt((value) => transport.setToken(value));
 
   const form = settingsForm(settings, (next) => {
     const renamed = next.device !== settings.device;
@@ -124,19 +157,24 @@ async function boot(): Promise<void> {
     saveSettings(settings);
     applyTheme(settings.theme);
     stage.setSettings(settings);
-    if (renamed) socket.setDevice(settings.device);
+    if (renamed) transport.setDevice(settings.device);
   });
 
   if (layout === "app") {
     root.append(frame, connection);
-    attachSettingsSheet(root, form);
-    tapToStart(resumeAudio);
+    const sheetForm = el("div", {}, form, tabletSection);
+    // A tap while the character is busy cancels the turn (bridge only).
+    const onShortTap = () => {
+      if (stage.serverState !== "idle") transport.send({ type: "cancel" });
+    };
+    attachSettingsSheet(root, sheetForm, bridge === null ? undefined : onShortTap);
+    if (bridge === null) tapToStart(resumeAudio);
   } else {
     panel = new DesktopPanel({
       frame,
       settings: form,
-      send: (message) => socket.send(message),
-      sendBinary: (data) => socket.sendBinary(data),
+      send: (message) => transport.send(message),
+      sendBinary: (data) => transport.sendBinary(data),
       resumeAudio,
       onMicLevel: (level) => stage.setMicLevel(level),
     });
@@ -144,7 +182,7 @@ async function boot(): Promise<void> {
     document.addEventListener("pointerdown", resumeAudio, { once: true });
     document.addEventListener("keydown", resumeAudio, { once: true });
   }
-  socket.connect();
+  transport.connect();
 }
 
 void boot();

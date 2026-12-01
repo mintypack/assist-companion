@@ -25,6 +25,8 @@ export class Stage {
   private server: ServerState = "idle";
   private emotion = "neutral";
   private lipSyncFrame = 0;
+  private playbackActive = false;
+  private playbackListener: ((event: "started" | "drained") => void) | null = null;
 
   constructor(
     private readonly host: HTMLElement,
@@ -52,6 +54,15 @@ export class Stage {
   setSettings(settings: DeviceSettings): void {
     this.settings = settings;
     this.resize();
+  }
+
+  get serverState(): ServerState {
+    return this.server;
+  }
+
+  // Reports "started" when playback begins from an empty queue and "drained" when it empties.
+  onPlayback(listener: (event: "started" | "drained") => void): void {
+    this.playbackListener = listener;
   }
 
   // Mic level for the listening bars, or null when no mic is running.
@@ -89,7 +100,7 @@ export class Stage {
         this.captions.error(m.message);
         break;
       case "stand_down":
-        this.player.stop();
+        this.stopPlayer();
         this.server = "idle";
         break;
     }
@@ -156,20 +167,36 @@ export class Stage {
     // No drain follows a stop, so the card timeout starts here; with nothing
     // playing the drain already started it, or no card is shown.
     const wasPlaying = this.player.playing;
-    this.player.stop();
+    this.stopPlayer();
     this.captions.clear();
     if (wasPlaying) this.cards.scheduleTimeout(this.settings.cardTimeout);
     this.setEmotion("neutral");
   }
 
   private newTurn(): void {
-    this.player.stop();
+    this.stopPlayer();
     this.cards.clear();
     this.captions.clear();
     this.setEmotion("neutral");
   }
 
+  // Stop the player; no drain follows, so report one if playback was active.
+  private stopPlayer(): void {
+    this.player.stop();
+    this.endPlayback();
+  }
+
+  private endPlayback(): void {
+    if (!this.playbackActive) return;
+    this.playbackActive = false;
+    this.playbackListener?.("drained");
+  }
+
   private onSegmentStart(seg: Segment): void {
+    if (!this.playbackActive) {
+      this.playbackActive = true;
+      this.playbackListener?.("started");
+    }
     this.setEmotion(seg.emotion);
     this.captions.show(seg.text);
     this.cards.reveal(seg.cards);
@@ -177,6 +204,7 @@ export class Stage {
   }
 
   private onDrained(): void {
+    this.endPlayback();
     this.captions.drained();
     this.cards.scheduleTimeout(this.settings.cardTimeout);
     this.updateVisual();

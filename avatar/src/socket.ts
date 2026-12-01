@@ -1,4 +1,5 @@
 import type { ClientMessage, ServerMessage } from "./protocol";
+import type { Transport } from "./transport";
 
 export type SocketStatus = "open" | "closed" | "unauthorized";
 
@@ -17,7 +18,7 @@ export const TOKEN_KEY = "companion-token";
 const UNAUTHORIZED = 4401;
 const RECONNECT_MS = 2000;
 
-export class StageSocket {
+export class StageSocket implements Transport {
   private socket: WebSocket | null = null;
   private unauthorized = false;
   private device: string;

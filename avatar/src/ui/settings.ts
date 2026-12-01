@@ -122,7 +122,12 @@ export function settingsForm(
 }
 
 // A sheet over the stage holding the settings form, opened by a long press anywhere on root.
-export function attachSettingsSheet(root: HTMLElement, form: HTMLElement): void {
+// A press released before LONG_PRESS_MS without a drag calls onShortTap.
+export function attachSettingsSheet(
+  root: HTMLElement,
+  form: HTMLElement,
+  onShortTap?: () => void,
+): void {
   const sheet = el(
     "div",
     { class: "sheet", hidden: true },
@@ -142,24 +147,31 @@ export function attachSettingsSheet(root: HTMLElement, form: HTMLElement): void 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let startX = 0;
   let startY = 0;
+  let pressing = false;
   const cancel = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
+    pressing = false;
   };
   root.addEventListener("pointerdown", (event) => {
     if (!sheet.hidden) return;
     startX = event.clientX;
     startY = event.clientY;
     cancel();
+    pressing = true;
     timer = setTimeout(() => {
-      timer = null;
+      cancel();
       sheet.hidden = false;
     }, LONG_PRESS_MS);
   });
   root.addEventListener("pointermove", (event) => {
     if (Math.hypot(event.clientX - startX, event.clientY - startY) > LONG_PRESS_SLOP) cancel();
   });
-  root.addEventListener("pointerup", cancel);
+  root.addEventListener("pointerup", () => {
+    const shortTap = pressing;
+    cancel();
+    if (shortTap) onShortTap?.();
+  });
   root.addEventListener("pointercancel", cancel);
 }
 

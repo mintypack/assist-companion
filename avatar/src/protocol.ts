@@ -171,4 +171,5 @@ export interface CharacterInfo {
   name: string;
   emotions: string[];
   avatar: AvatarInfo | null;
+  wake: { text: string; tokens: string }[];
 }

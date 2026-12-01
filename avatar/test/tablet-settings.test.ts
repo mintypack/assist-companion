@@ -1,0 +1,98 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from "vitest";
+import type { TabletSettings } from "../src/bridge";
+import { tabletSettingsForm } from "../src/ui/tablet-settings";
+
+const BASE: TabletSettings = {
+  backendUrl: "http://nas:8000",
+  token: "t",
+  followUpSeconds: 8,
+  listenWhileTalking: false,
+  sensitivity: "normal",
+  screenOffMinutes: 10,
+  kiosk: false,
+};
+
+function setup(initial: TabletSettings = BASE) {
+  const changes: TabletSettings[] = [];
+  const form = tabletSettingsForm(initial, (next) => changes.push(next));
+  const input = (label: string) =>
+    Array.from(form.querySelectorAll("label")).find((l) => l.textContent?.startsWith(label))
+      ?.lastElementChild as HTMLInputElement;
+  const edit = (node: HTMLInputElement, value: string) => {
+    node.value = value;
+    node.dispatchEvent(new Event("change"));
+  };
+  return { form, changes, input, edit };
+}
+
+describe("tabletSettingsForm", () => {
+  it("shows the field labels", () => {
+    const { input } = setup();
+    for (const label of [
+      "Backend address",
+      "Access token",
+      "Follow-up window (seconds, 0 = off)",
+      "Wake sensitivity",
+      "Screen off after (minutes, empty = never)",
+      "Start on boot (kiosk mode)",
+      "Listen while talking",
+    ]) {
+      expect(input(label)).toBeDefined();
+    }
+    expect(input("Access token").type).toBe("password");
+  });
+
+  it("reports each edited field", () => {
+    const { input, edit, changes } = setup();
+    edit(input("Backend address"), " http://other:9 ");
+    edit(input("Access token"), "secret");
+    edit(input("Follow-up"), "12");
+    edit(input("Wake sensitivity"), "high");
+    edit(input("Screen off"), "30");
+    const kiosk = input("Start on boot");
+    kiosk.checked = true;
+    kiosk.dispatchEvent(new Event("change"));
+    const listen = input("Listen while talking");
+    listen.checked = true;
+    listen.dispatchEvent(new Event("change"));
+    expect(changes.at(-1)).toEqual({
+      backendUrl: "http://other:9",
+      token: "secret",
+      followUpSeconds: 12,
+      listenWhileTalking: true,
+      sensitivity: "high",
+      screenOffMinutes: 30,
+      kiosk: true,
+    });
+    expect(changes).toHaveLength(7);
+  });
+
+  it("reverts invalid follow-up values", () => {
+    const { input, edit, changes } = setup();
+    for (const bad of ["-1", "abc", "", "31", "1.5"]) {
+      const node = input("Follow-up");
+      edit(node, bad);
+      expect(node.value).toBe("8");
+    }
+    expect(changes).toEqual([]);
+  });
+
+  it("accepts zero to turn the follow-up window off", () => {
+    const { input, edit, changes } = setup();
+    edit(input("Follow-up"), "0");
+    expect(changes[0]?.followUpSeconds).toBe(0);
+  });
+
+  it("gives null for an empty screen-off field and reverts invalid values", () => {
+    const { input, edit, changes } = setup();
+    const node = input("Screen off");
+    edit(node, "0");
+    expect(node.value).toBe("10");
+    edit(node, "500");
+    expect(node.value).toBe("10");
+    expect(changes).toEqual([]);
+    edit(node, "");
+    expect(changes[0]?.screenOffMinutes).toBeNull();
+  });
+});

@@ -45,6 +45,7 @@ const info: CharacterInfo = {
   id: "nova",
   name: "Nova",
   emotions: ["joy"],
+  wake: [],
   avatar: {
     kind: "sprites",
     sheet: "nova.json",
@@ -187,6 +188,55 @@ describe("Stage turn boundaries", () => {
     expect(shownCard()).not.toBeNull();
     await vi.advanceTimersByTimeAsync(100);
     expect(shownCard()).toBeNull();
+  });
+});
+
+describe("Stage playback events", () => {
+  function segment(id: number, text: string): ServerMessage {
+    return {
+      type: "segment",
+      id,
+      text,
+      emotion: "joy",
+      cards: [],
+      sample_rate: 24000,
+      audio: false,
+    };
+  }
+
+  it("reports started once and drained once for a gapless two-segment turn", async () => {
+    const events: string[] = [];
+    stage.onPlayback((e) => events.push(e));
+    stage.handle({ type: "state", state: "thinking" });
+    stage.handle(segment(1, "One."));
+    stage.handle(segment(2, "Two."));
+    stage.handle({ type: "segment_end", id: 1 });
+    stage.handle({ type: "segment_end", id: 2 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(events).toEqual(["started", "drained"]);
+  });
+
+  it("reports started again when a segment arrives after the player drained", async () => {
+    const events: string[] = [];
+    stage.onPlayback((e) => events.push(e));
+    stage.handle({ type: "state", state: "thinking" });
+    stage.handle(segment(1, "One."));
+    stage.handle({ type: "segment_end", id: 1 });
+    await vi.advanceTimersByTimeAsync(5000);
+    stage.handle(segment(2, "Two."));
+    stage.handle({ type: "segment_end", id: 2 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(events).toEqual(["started", "drained", "started", "drained"]);
+  });
+
+  it("reports drained when a stop cuts playback off", async () => {
+    const events: string[] = [];
+    stage.onPlayback((e) => events.push(e));
+    stage.handle({ type: "state", state: "thinking" });
+    stage.handle(segment(1, "One."));
+    await vi.advanceTimersByTimeAsync(10);
+    stage.handle({ type: "stop" });
+    expect(events).toEqual(["started", "drained"]);
   });
 });
 
