@@ -60,10 +60,25 @@ RESTARTING: dict[str, Any] = {
     "type": "error",
     "message": "Backend is restarting, try again in a moment.",
 }
-STT_MISSING: dict[str, Any] = {
-    "type": "error",
-    "message": "Voice input needs the stt section in the config. Open /settings.",
-}
+STT_MISSING = "Voice input is not set up yet. Add speech to text in /settings."
+TTS_MISSING = (
+    "Spoken replies are not set up yet, so replies show as text only. "
+    "Add text to speech in /settings."
+)
+VOICE_MISSING = "Voice is not set up yet. Add speech to text and text to speech in /settings."
+
+
+def voice_notice(config: Config) -> dict[str, Any] | None:
+    """A setup hint for stage devices naming the voice parts the config lacks, or None."""
+    if config.stt is None and config.tts is None:
+        message = VOICE_MISSING
+    elif config.stt is None:
+        message = STT_MISSING
+    elif config.tts is None:
+        message = TTS_MISSING
+    else:
+        return None
+    return {"type": "notice", "message": message}
 
 
 def openai_llm(config: Config, secrets: SecretStore) -> LLMClient:
@@ -190,10 +205,6 @@ class TurnRunner:
 
         return unsubscribe
 
-    @property
-    def has_transcriber(self) -> bool:
-        return self._transcriber is not None
-
     def close(self) -> None:
         self._closed = True
 
@@ -217,7 +228,7 @@ class TurnRunner:
                 await self._broadcast(RESTARTING)
                 return False
             if self._transcriber is None:
-                await self._send_to_device(STT_MISSING, device)
+                await self._send_to_device({"type": "notice", "message": STT_MISSING}, device)
                 return False
             now = self._clock()
             if self._last_wake is not None:

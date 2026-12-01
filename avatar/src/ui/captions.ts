@@ -4,10 +4,11 @@ import { el } from "../dom";
 const FADE_MS = 150;
 const CLEAR_AFTER_DRAIN_MS = 2000;
 const ERROR_MS = 4000;
+const NOTICE_MS = 8000;
 
-type Style = "reply" | "transcript" | "error";
+type Style = "reply" | "transcript" | "error" | "notice";
 
-// The owner's transcript, then the text of the segment being spoken, or a server error.
+// The owner's transcript, then the text of the segment being spoken, or a server error or notice.
 export class Captions {
   readonly element = el("div", { class: "captions" });
   private readonly line = el("p", { class: "caption" });
@@ -28,11 +29,12 @@ export class Captions {
 
   // Show an error briefly; the next caption replaces it.
   error(text: string): void {
-    this.set(text, "error");
-    this.clearTimer = setTimeout(() => {
-      this.clearTimer = null;
-      this.set("", "reply");
-    }, ERROR_MS);
+    this.showFor(text, "error", ERROR_MS);
+  }
+
+  // Show a setup hint long enough to read; the next caption replaces it.
+  notice(text: string): void {
+    this.showFor(text, "notice", NOTICE_MS);
   }
 
   // Clear the caption a moment after the reply has finished playing.
@@ -49,6 +51,14 @@ export class Captions {
     this.set("", "reply");
   }
 
+  private showFor(text: string, style: Style, ms: number): void {
+    this.set(text, style);
+    this.clearTimer = setTimeout(() => {
+      this.clearTimer = null;
+      this.set("", "reply");
+    }, ms);
+  }
+
   // Fade the current line out, swap its text, and fade it back in.
   private set(text: string, style: Style): void {
     this.cancelClear();
@@ -58,6 +68,7 @@ export class Captions {
       this.line.textContent = text;
       this.line.classList.toggle("transcript", style === "transcript");
       this.line.classList.toggle("error", style === "error");
+      this.line.classList.toggle("notice", style === "notice");
       this.line.classList.toggle("visible", text !== "");
     };
     if (!this.line.classList.contains("visible")) {

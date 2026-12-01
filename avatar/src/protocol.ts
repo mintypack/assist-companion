@@ -95,6 +95,12 @@ export interface ErrorMessage {
   message: string;
 }
 
+// A setup hint (for example voice not configured), shown calmly rather than as an error.
+export interface NoticeMessage {
+  type: "notice";
+  message: string;
+}
+
 export interface Segment {
   type: "segment";
   id: number;
@@ -175,6 +181,7 @@ export type ServerMessage =
   | ToolMessage
   | CardMessage
   | ErrorMessage
+  | NoticeMessage
   | Segment
   | SegmentEnd
   | Stop

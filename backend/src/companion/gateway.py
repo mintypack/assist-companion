@@ -21,7 +21,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from companion.debug import DebugLog, console_handler
 from companion.paths import Paths
-from companion.runtime import IDLE, INPUT_SAMPLE_RATE, Runtime, RuntimeHolder
+from companion.runtime import IDLE, INPUT_SAMPLE_RATE, Runtime, RuntimeHolder, voice_notice
 from companion.settings_api import settings_router, validation_error, ws_token
 from companion.stage_api import stage_router
 
@@ -208,6 +208,9 @@ class Connection:
             self._unsubscribe = runtime.turns.subscribe(self)
             if runtime.scheduler is not None:
                 self._send_soon(runtime.scheduler.list_message())
+            notice = self._voice_notice()
+            if notice is not None:
+                self._send_soon(notice)
         elif runtime.error is not None:
             self._send_soon(not_configured(runtime.error))
 
@@ -216,6 +219,13 @@ class Connection:
         if runtime.sessions is not None and not self.broken.is_set():
             self._send_soon({"type": "character", "id": runtime.sessions.character.id})
         self.attach(runtime)
+
+    def _voice_notice(self) -> dict[str, Any] | None:
+        """The voice setup hint for a stage device on a configured backend, or None."""
+        runtime = self._runtime
+        if not self.stage or runtime is None or runtime.config is None or runtime.turns is None:
+            return None
+        return voice_notice(runtime.config)
 
     def detach(self) -> None:
         if self._unsubscribe is not None:
@@ -233,7 +243,11 @@ class Connection:
             await self.send(BAD_MESSAGE)
             return
         if message["type"] == "hello":
+            was_stage = self.stage
             self.apply_hello(message)
+            notice = None if was_stage else self._voice_notice()
+            if notice is not None:
+                await self.send(notice)
             return
         if message["type"] == "reminder_action":
             scheduler = self._runtime.scheduler if self._runtime is not None else None
@@ -298,11 +312,12 @@ class Connection:
         turns = runtime.turns
         if turns is None:
             await self.send(not_configured(runtime.error or "unknown error"))
+            self._discarding = True
         elif await turns.start_utterance(self):
             self._utterance = bytearray()
         else:
-            # Without speech to text the audio is unexpected; otherwise it is ignored
-            self._discarding = turns.has_transcriber
+            # The device streams before the answer arrives, so the refused audio is ignored
+            self._discarding = True
 
     async def _end_utterance(self) -> None:
         if self._discarding:

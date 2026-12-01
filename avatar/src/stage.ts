@@ -143,6 +143,9 @@ export class Stage {
       case "error":
         this.captions.error(m.message);
         break;
+      case "notice":
+        this.captions.notice(m.message);
+        break;
       case "reminders":
         this.reminders.update(m);
         break;

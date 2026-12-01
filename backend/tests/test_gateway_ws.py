@@ -13,7 +13,7 @@ from fixtures.speech_server import SpeechState
 from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
 
-from companion import gateway
+from companion import gateway, runtime
 from companion.gateway import create_app, parse_message
 from companion.llm import Completion, TextDelta, ToolCall
 from companion.runtime import RuntimeHolder
@@ -312,12 +312,15 @@ def test_token_is_ignored_when_not_set(tmp_path):
 Entry = dict[str, Any] | tuple[str, int]
 
 
-def stage_hello(ws: WebSocketTestSession, name: str) -> None:
-    """Read the connect idle, then make the socket a stage device and wait until it applies."""
+def stage_hello(ws: WebSocketTestSession, name: str) -> list[dict[str, Any]]:
+    """Read the connect idle, make the socket a stage device, and return what arrives meanwhile."""
     assert ws.receive_json() == IDLE
     ws.send_json({"type": "hello", "device": name, "stage": True})
     ws.send_text("probe")
-    assert ws.receive_json() == BAD
+    received: list[dict[str, Any]] = []
+    while (message := ws.receive_json()) != BAD:
+        received.append(message)
+    return received
 
 
 def receive_until_idle(ws: WebSocketTestSession) -> list[Entry]:
@@ -556,10 +559,24 @@ def test_token_hello_sets_stage(tmp_path, monkeypatch):
     with app_client(tmp_path, llm) as client, client.websocket_connect(WS_URL) as ws:
         ws.send_json({"type": "hello", "device": "Desk", "stage": True, "token": "s3cret"})
         assert ws.receive_json() == IDLE
+        assert ws.receive_json() == {"type": "notice", "message": runtime.VOICE_MISSING}
         ws.send_json({"type": "text", "text": "hi"})
         got = receive_until_idle(ws)
         [segment] = [e for e in got if isinstance(e, dict) and e["type"] == "segment"]
         assert segment["text"] == "Hello there." and segment["audio"] is False
+
+
+def test_unconfigured_backend_ignores_refused_audio(tmp_path):
+    with (
+        app_client(tmp_path, FakeLLM([]), config_text="llm: {}\n") as client,
+        client.websocket_connect(WS_URL) as ws,
+    ):
+        [error] = stage_hello(ws, "Desk")
+        ws.send_json({"type": "audio_start", "sample_rate": 16000})
+        assert ws.receive_json() == error
+        ws.send_bytes(b"\x00\x00" * 160)
+        ws.send_json({"type": "audio_end"})
+        assert drain(ws) == []
 
 
 def test_hello_stage_must_be_bool(tmp_path):
@@ -616,6 +633,7 @@ def test_hello_app_flag_is_stored_and_bad_type_rejected(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
         ws.receive_json()
         ws.send_json({"type": "hello", "stage": True, "app": True})
+        assert ws.receive_json() == {"type": "notice", "message": runtime.VOICE_MISSING}
         ws.send_json({"type": "hello", "app": "yes"})
         assert ws.receive_json() == BAD
     assert gateway.parse_message('{"type":"hello","app":true}') is not None

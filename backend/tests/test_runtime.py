@@ -19,7 +19,16 @@ from companion.llm import Completion, TextDelta, ToolCall
 from companion.mcp_manager import McpTool, ServerStatus
 from companion.memory import MemoryStore
 from companion.oauth import OAuthLoginError
-from companion.runtime import ProactiveOutcome, Runtime, RuntimeHolder, TurnRunner
+from companion.runtime import (
+    STT_MISSING,
+    TTS_MISSING,
+    VOICE_MISSING,
+    ProactiveOutcome,
+    Runtime,
+    RuntimeHolder,
+    TurnRunner,
+    voice_notice,
+)
 from companion.session_manager import SessionManager
 from companion.sessions import SessionStore
 from companion.speech import SpeechError, Synthesizer, Transcriber
@@ -315,12 +324,7 @@ async def test_start_utterance_without_transcriber(tmp_path):
     device = FakeClient()
     runner.subscribe(device)
     assert await runner.start_utterance(device) is False
-    assert device.messages == [
-        {
-            "type": "error",
-            "message": "Voice input needs the stt section in the config. Open /settings.",
-        }
-    ]
+    assert device.messages == [{"type": "notice", "message": STT_MISSING}]
     assert text_msgs == []
 
 
@@ -1157,3 +1161,21 @@ async def test_malformed_token_file_does_not_stop_runtime(tmp_path, oauth_mcp: O
         assert rt.mcp.status()[0].state == "error"
     finally:
         await rt.stop()
+
+
+STT_SECTION = "stt:\n  base_url: http://stt.invalid/v1\n  model: whisper-1\n"
+TTS_SECTION = "tts:\n  base_url: http://tts.invalid/v1\n  model: tts-1\n  voice: alloy\n"
+
+
+@pytest.mark.parametrize(
+    ("sections", "message"),
+    [
+        ("", VOICE_MISSING),
+        (TTS_SECTION, STT_MISSING),
+        (STT_SECTION, TTS_MISSING),
+        (STT_SECTION + TTS_SECTION, None),
+    ],
+)
+def test_voice_notice_names_what_is_missing(sections, message):
+    notice = voice_notice(parse_config(VALID + sections))
+    assert notice == (None if message is None else {"type": "notice", "message": message})

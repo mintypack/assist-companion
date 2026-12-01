@@ -128,18 +128,22 @@ def test_empty_transcript_goes_idle(tmp_path):
     assert llm.stream_calls == []
 
 
-def test_stt_missing_config_error(tmp_path):
+def test_stt_missing_gives_a_notice(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as a:
-        stage_hello(a, "Desk")
+        assert stage_hello(a, "Desk") == [{"type": "notice", "message": runtime.VOICE_MISSING}]
         a.send_json(AUDIO_START)
-        assert a.receive_json() == {
-            "type": "error",
-            "message": "Voice input needs the stt section in the config. Open /settings.",
-        }
+        assert a.receive_json() == {"type": "notice", "message": runtime.STT_MISSING}
         a.send_bytes(FRAMES[0])
-        assert a.receive_json() == BAD
         a.send_json(AUDIO_END)
-        assert a.receive_json() == BAD
+        assert drain(a) == []
+
+
+def test_no_voice_notice_when_voice_is_configured(tmp_path):
+    with (
+        voice_app(tmp_path, FakeLLM([]), SpeechState()) as (client, _),
+        client.websocket_connect(WS_URL) as a,
+    ):
+        assert stage_hello(a, "Desk") == []
 
 
 def test_double_wake_stand_down(tmp_path, monkeypatch):

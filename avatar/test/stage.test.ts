@@ -314,6 +314,21 @@ describe("Stage errors", () => {
   });
 });
 
+describe("Stage notices", () => {
+  it("shows a setup notice calmly, not as an error, for about eight seconds", async () => {
+    stage.handle({ type: "notice", message: "Voice input is not set up yet." });
+    const line = host.querySelector(".caption");
+    expect(caption()).toBe("Voice input is not set up yet.");
+    expect(line?.classList.contains("notice")).toBe(true);
+    expect(line?.classList.contains("error")).toBe(false);
+    await vi.advanceTimersByTimeAsync(7900);
+    expect(line?.classList.contains("visible")).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(caption()).toBe("");
+    expect(line?.classList.contains("notice")).toBe(false);
+  });
+});
+
 describe("Stage reminders", () => {
   it("routes reminders to the board, ignores alarm and timer notify, and sends Done", async () => {
     // The ring's media list never arrives, so it stays silent.

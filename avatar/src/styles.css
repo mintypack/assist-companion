@@ -185,6 +185,11 @@ body {
   border-left: 3px solid var(--error);
 }
 
+.caption.notice {
+  color: var(--muted);
+  border-left: 3px solid var(--accent);
+}
+
 /* State effects */
 
 .effects > * {
