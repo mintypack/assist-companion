@@ -163,6 +163,7 @@ class Connection:
     def __init__(self, websocket: WebSocket) -> None:
         self._ws = websocket
         self.stage = False
+        self.app = False
         self.device: str | None = None
         self._send_lock = asyncio.Lock()
         self._runtime: Runtime | None = None

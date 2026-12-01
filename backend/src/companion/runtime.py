@@ -3,6 +3,7 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import aclosing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,7 +18,7 @@ from companion.agent import (
 from companion.cards import CardBoard, card_message
 from companion.character import Character, load_character
 from companion.config import Config, ConfigError, load_config
-from companion.cues import Chunk, SpeechChunker
+from companion.cues import NEUTRAL, Chunk, Segment, SpeechChunker
 from companion.debug import DebugLog, make_redactor
 from companion.llm import LLMClient, OpenAIChatClient
 from companion.mcp_manager import McpManager
@@ -102,6 +103,27 @@ def _elapsed_ms(start: float, at: float | None) -> int | None:
     return None if at is None else round((at - start) * 1000)
 
 
+@dataclass(frozen=True)
+class ProactiveOutcome:
+    """How a turn the backend started went.
+
+    heard: at least one segment reached the device and it was still connected
+    when the turn ended. failed: the turn ended with an error.
+    """
+
+    heard: bool
+    failed: bool
+
+
+@dataclass
+class _TurnResult:
+    """What one running turn records for the caller that awaits it."""
+
+    announced: int = 0
+    gone: bool = False
+    failed: bool = False
+
+
 class TurnRunner:
     """Runs one turn at a time and routes its output.
 
@@ -115,6 +137,9 @@ class TurnRunner:
 
     A device may still be playing a reply after its turn has finished. It gets a
     stop when the next turn starts or a cancel arrives, unless it already got one.
+
+    The backend may start a turn itself (a reminder) or speak a fixed line (a
+    timer) on one stage, but only while nothing else is going on.
     """
 
     def __init__(
@@ -148,6 +173,10 @@ class TurnRunner:
         self._started: asyncio.Task[Any] | None = None
         self._finishing: asyncio.Task[Any] | None = None
         self._closed = False
+        # The stage that last started a turn or an utterance
+        self._last_stage: Client | None = None
+        # When the last turn or utterance ended, by self._clock
+        self._last_activity = float("-inf")
 
     def subscribe(self, client: Client) -> Callable[[], None]:
         self._clients.append(client)
@@ -171,6 +200,8 @@ class TurnRunner:
                 return
             await self.cancel()
             await self._forget_listener()
+            if device is not None:
+                self._last_stage = device
             self._device = device
             # Not yielding after this lets a caller subscribe before the turn's first message
             self._task = asyncio.create_task(self._run(text, device), name="turn")
@@ -196,6 +227,8 @@ class TurnRunner:
                 await self._forget_listener()
             self._listener = device
             self._last_wake = (device, now)
+            self._last_stage = device
+            self._last_activity = now
             await self._send_to_device(LISTENING, device)
             return True
 
@@ -225,6 +258,7 @@ class TurnRunner:
         async with self._submit_lock:
             if self._listener is device:
                 self._listener = None
+            self._last_activity = self._clock()
             await self._send_to_device(IDLE, device)
 
     async def _forget_listener(self) -> None:
@@ -266,6 +300,7 @@ class TurnRunner:
         except asyncio.CancelledError:
             # Nothing was queued for playback yet, so idle alone ends the turn
             self._finishing = asyncio.current_task()
+            self._last_activity = self._clock()
             await self._send_to_device(IDLE, device)
             raise
         except Exception as exc:
@@ -277,11 +312,13 @@ class TurnRunner:
                 logger.exception("Speech to text failed")
                 reason = _describe(exc)
             message = {"type": "error", "message": f"Speech to text failed: {reason}"}
+            self._last_activity = self._clock()
             await self._send_to_device(message, device)
             await self._send_to_device(IDLE, device)
             return
         if not text:
             self._finishing = asyncio.current_task()
+            self._last_activity = self._clock()
             await self._send_to_device(IDLE, device)
             return
         await self._run(text, device, started_at, stt_ms, device_thinking=True)
@@ -294,8 +331,12 @@ class TurnRunner:
         stt_ms: int | None = None,
         *,
         device_thinking: bool = False,
+        result: _TurnResult | None = None,
     ) -> None:
-        """Run one turn; device_thinking means the device already got its thinking state."""
+        """Run one turn; device_thinking means the device already got its thinking state.
+
+        A given result records whether the turn reached the device and whether it failed.
+        """
         self._started = asyncio.current_task()
         if started_at is None:
             started_at = self._clock()
@@ -323,6 +364,8 @@ class TurnRunner:
                             first_token_at = self._clock()
                         await self._say(chunker.feed(event.text), speech)
                     else:
+                        if isinstance(event, TurnError) and result is not None:
+                            result.failed = True
                         await self._report(event, device)
             await self._say(chunker.finish(), speech)
             if speech is not None:
@@ -348,6 +391,8 @@ class TurnRunner:
         except Exception as exc:
             logger.exception("Turn failed")
             message = str(exc) or type(exc).__name__
+            if result is not None:
+                result.failed = True
             if recorder is not None:
                 recorder.error(message)
             await self._broadcast({"type": "error", "message": message})
@@ -357,7 +402,97 @@ class TurnRunner:
                 await speech.aclose()
                 if not stopped:
                     self._spoken = device
+                if result is not None:
+                    result.announced = speech.announced
+                    result.gone = speech.gone
+            self._last_activity = self._clock()
             await self._send_state(IDLE, device)
+
+    async def run_proactive(
+        self, text: str, notify: dict[str, Any], grace_s: float
+    ) -> ProactiveOutcome | None:
+        """Run a turn the backend starts on one stage; None when it is not a good moment.
+
+        notify goes to every client first. The turn is the current task, so a
+        wake word or a new message cancels it like any other turn.
+        """
+        async with self._submit_lock:
+            if not self._quiet() or self._clock() - self._last_activity < grace_s:
+                return None
+            device = self._proactive_device()
+            if device is None:
+                return None
+            await self._broadcast(notify)
+            await self.cancel()
+            self._device = device
+            result = _TurnResult()
+            task = asyncio.create_task(self._run(text, device, result=result), name="turn")
+            self._task = task
+        await asyncio.wait([task])
+        # A device dropped mid-turn is unsubscribed when a message to it fails
+        connected = not result.gone and device in self._clients
+        return ProactiveOutcome(heard=result.announced > 0 and connected, failed=result.failed)
+
+    async def announce(self, line: str) -> bool:
+        """Speak a fixed line on one stage without the agent; return whether it started."""
+        async with self._submit_lock:
+            if not self._quiet():
+                return False
+            device = self._proactive_device()
+            if device is None:
+                return False
+            await self.cancel()
+            self._device = device
+            self._task = asyncio.create_task(self._run_announcement(line, device), name="turn")
+            return True
+
+    async def _run_announcement(self, line: str, device: Client) -> None:
+        """Speak line as one neutral segment and record it as the assistant's reply."""
+        self._started = asyncio.current_task()
+        self._cards.reset()
+        speech = SpeechOut(device, self._synthesizer, self._cards, self._clock)
+        stopped = False
+        try:
+            await self._send_state(THINKING, device)
+            self._sessions.current().add({"role": "assistant", "content": line})
+            await self._broadcast({"type": "reply_text", "delta": line})
+            await speech.put(Segment(text=line, emotion=NEUTRAL, cards=0))
+            await speech.finish()
+        except asyncio.CancelledError:
+            # A second cancel must not cut off the stop and idle messages
+            self._finishing = asyncio.current_task()
+            await speech.aclose()
+            await self._send_to_device(STOP, device)
+            stopped = True
+            raise
+        except Exception as exc:
+            logger.exception("Announcement failed")
+            await self._broadcast({"type": "error", "message": str(exc) or type(exc).__name__})
+        finally:
+            self._finishing = asyncio.current_task()
+            await speech.aclose()
+            if not stopped:
+                self._spoken = device
+            self._last_activity = self._clock()
+            await self._send_state(IDLE, device)
+
+    def _quiet(self) -> bool:
+        """Whether nothing is going on: the runner is open, no turn runs, nobody is listening."""
+        running = self._task is not None and not self._task.done()
+        return not self._closed and not running and self._listener is None
+
+    def _proactive_device(self) -> Client | None:
+        """Pick the stage to speak on: app stages first, the last used one before others."""
+        stages = [client for client in reversed(self._clients) if client.stage]
+        last = self._last_stage
+        if last is not None and last.app:
+            return last
+        for client in stages:
+            if client.app:
+                return client
+        if last is not None:
+            return last
+        return stages[0] if stages else None
 
     async def _say(self, chunk: Chunk, speech: SpeechOut | None) -> None:
         """Send cleaned reply text to every client and queue its segments for speech."""
@@ -377,6 +512,9 @@ class TurnRunner:
             for card in self._cards.take_added():
                 await self._broadcast(card_message(card))
             await self._send_to_device(THINKING, device)
+
+    async def broadcast(self, message: dict[str, Any]) -> None:
+        await self._broadcast(message)
 
     async def _broadcast(self, message: dict[str, Any]) -> None:
         await self._send(message, lambda client: True)
@@ -404,6 +542,8 @@ class TurnRunner:
             self._listener = None
         if self._spoken is client:
             self._spoken = None
+        if self._last_stage is client:
+            self._last_stage = None
         if self._last_wake is not None and self._last_wake[0] is client:
             self._last_wake = None
         for index, existing in enumerate(self._clients):

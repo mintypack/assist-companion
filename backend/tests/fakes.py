@@ -45,8 +45,9 @@ class FakeLLM:
 
 
 class FakeClient:
-    def __init__(self, stage: bool = True, fail: bool = False) -> None:
+    def __init__(self, stage: bool = True, fail: bool = False, app: bool = False) -> None:
         self.stage = stage
+        self.app = app
         self.fail = fail
         self.entries: list[tuple[str, Any]] = []
         self.messages: list[dict[str, Any]] = []

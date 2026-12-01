@@ -220,3 +220,27 @@ async def test_aclose_cancels_running_synthesis() -> None:
     assert synthesizer.closed is True
     await asyncio.wait_for(out.aclose(), 1)
     await asyncio.wait_for(out.finish(), 1)
+
+
+async def test_announced_counts_segments_sent_to_device() -> None:
+    out = SpeechOut(FakeClient(), None, CardBoard())
+    assert out.announced == 0
+    await out.put(Segment("One.", "neutral", 0))
+    await out.put(Segment("Two.", "neutral", 0))
+    await out.finish()
+    assert out.announced == 2
+
+
+async def test_announced_counts_trailing_card_segment() -> None:
+    board = CardBoard()
+    board.add("list", "First", None, LIST)
+    out = SpeechOut(FakeClient(), None, board)
+    await out.finish()
+    assert out.announced == 1
+
+
+async def test_announced_skips_segments_the_device_missed() -> None:
+    out = SpeechOut(FakeClient(fail=True), None, CardBoard())
+    await out.put(Segment("One.", "neutral", 0))
+    await out.finish()
+    assert out.announced == 0

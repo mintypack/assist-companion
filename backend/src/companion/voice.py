@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 class Client(Protocol):
     stage: bool
+    app: bool
 
     async def send(self, message: dict[str, Any]) -> None: ...
 
@@ -40,9 +41,15 @@ class SpeechOut:
         self._queue: asyncio.Queue[Segment | None] = asyncio.Queue()
         self._finishing = False
         self._next_id = 1
+        self._announced = 0
         self.first_audio_at: float | None = None
         self.gone = False
         self._worker = asyncio.create_task(self._run())
+
+    @property
+    def announced(self) -> int:
+        """Number of segments the device was told about, captions included."""
+        return self._announced
 
     async def put(self, segment: Segment) -> None:
         await self._queue.put(segment)
@@ -140,7 +147,7 @@ class SpeechOut:
     async def _announce(
         self, segment_id: int, text: str, emotion: str, cards: list[str], audio: bool
     ) -> bool:
-        return await self._send(
+        sent = await self._send(
             {
                 "type": "segment",
                 "id": segment_id,
@@ -151,6 +158,9 @@ class SpeechOut:
                 "audio": audio,
             }
         )
+        if sent:
+            self._announced += 1
+        return sent
 
     def _sample_rate(self) -> int:
         # Read per segment, since a synthesizer learns the rate from each response's audio
