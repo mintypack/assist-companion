@@ -80,21 +80,23 @@ allowed_hosts: []
 # MCP servers, in the same shape as Claude Code's mcpServers. Tools are exposed
 # to the model as <server id>__<tool>. Server ids match [a-z0-9_-]{1,20}.
 # Every tool a server lists is enabled unless it is named in disabled.
+# To add servers, delete the line "mcpServers: {}" and uncomment the examples below.
 mcpServers: {}
-  # Example stdio server. The image ships uv but not Node, so launch
-  # Python servers with uvx; npx-based servers do not run in the image.
-  # fetch:
-  #   type: stdio
-  #   command: uvx
-  #   args: ["mcp-server-fetch"]
-  #   env:
-  #     EXAMPLE_TOKEN: ${EXAMPLE_TOKEN}
-
-  # Example http server that needs OAuth with a pre-registered client. Omit
-  # oauth to register a client dynamically when the server supports it.
-  # calendar:
-  #   type: http
-  #   url: https://example.com/mcp
-  #   oauth:
-  #     clientId: abc123
-  #     clientSecret: ${CALENDAR_CLIENT_SECRET}
+# mcpServers:
+#   # Example stdio server. The image ships uv but not Node, so launch
+#   # Python servers with uvx; npx-based servers do not run in the image.
+#   fetch:
+#     type: stdio
+#     command: uvx
+#     args: ["mcp-server-fetch"]
+#     env:
+#       EXAMPLE_TOKEN: ${EXAMPLE_TOKEN}
+#
+#   # Example http server that needs OAuth with a pre-registered client. Omit
+#   # oauth to register a client dynamically when the server supports it.
+#   calendar:
+#     type: http
+#     url: https://example.com/mcp
+#     oauth:
+#       clientId: abc123
+#       clientSecret: ${CALENDAR_CLIENT_SECRET}

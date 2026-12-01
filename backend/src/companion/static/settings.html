@@ -3400,7 +3400,11 @@ function removeHomeAssistant() {
   resetHomeAssistantForms();
   delete state.mcp.tests[HA_ID];
   clearPicked();
-  flash("Home Assistant removal staged. Save and apply to disconnect it. The " + HA_TOKEN + " secret is kept.");
+  if (isObject(state.saved && state.saved.home_assistant)) {
+    flash("Home Assistant removal staged. Save and apply to disconnect it. The " + HA_TOKEN + " secret is kept.");
+  } else {
+    flash("Unsaved Home Assistant section removed. The " + HA_TOKEN + " secret is kept.");
+  }
   focusAfterRender = "ha-add";
   editDraft(HA_ID, undefined);
 }
@@ -3414,7 +3418,11 @@ async function saveHomeAssistantToken() {
   // The section's own error is the missing token, which no longer holds
   state.errors = state.errors.filter((e) => e.path !== HA_ID);
   focusAfterRender = "ha-token-set";
-  flash("Token saved. Home Assistant reconnects.");
+  if (isObject(state.saved && state.saved.home_assistant)) {
+    flash("Token saved. Home Assistant reconnects.");
+  } else {
+    flash("Token saved. Home Assistant connects after you save and apply.");
+  }
   render();
 }
 

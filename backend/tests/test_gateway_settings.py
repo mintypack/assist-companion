@@ -349,6 +349,7 @@ def test_home_assistant_test_probes_the_address(tmp_path, ha_mcp):
         body = r.json()
         assert body["state"] == "ok" and body["error"] is None
         assert "echo" in [t["name"] for t in body["tools"]]
+        assert TOKEN not in r.text
 
 
 def test_home_assistant_test_rejects_a_bad_address(tmp_path):

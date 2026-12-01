@@ -308,8 +308,11 @@ class HomeAssistantConfig(_Strict):
         value = value.strip()
         if not value.startswith(("http://", "https://")):
             raise ValueError("the address must start with http:// or https://")
-        value = value.removesuffix("/").removesuffix(_HA_MCP_PATH).removesuffix("/")
-        return value
+        scheme, _, rest = value.partition("://")
+        rest = rest.rstrip("/").removesuffix(_HA_MCP_PATH).rstrip("/")
+        if not rest or rest.startswith("/"):
+            raise ValueError("the address needs a host after http:// or https://")
+        return f"{scheme}://{rest}"
 
     @field_validator("disabled")
     @classmethod

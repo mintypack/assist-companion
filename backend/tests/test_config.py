@@ -462,6 +462,8 @@ def test_home_assistant_section_builds_the_mcp_server():
         "http://ha:8123/api/mcp",
         "http://ha:8123/api/mcp/",
         " http://ha:8123 ",
+        "http://ha:8123//",
+        "http://ha:8123/api/mcp//",
     ],
 )
 def test_home_assistant_url_is_trimmed(url):
@@ -471,6 +473,12 @@ def test_home_assistant_url_is_trimmed(url):
 def test_home_assistant_url_needs_a_scheme():
     with pytest.raises(ConfigError, match="http:// or https://"):
         parse_config(minimal(extra={"home_assistant": {"url": "ha:8123"}}))
+
+
+@pytest.mark.parametrize("url", ["http://", "https:///"])
+def test_home_assistant_url_needs_a_host(url):
+    with pytest.raises(ConfigError, match="needs a host"):
+        parse_config(minimal(extra={"home_assistant": {"url": url}}))
 
 
 def test_home_assistant_always_and_disabled_overlap_is_an_error():
