@@ -1,6 +1,9 @@
 package io.github.mintypack.companion.service
 
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
@@ -12,6 +15,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import io.github.mintypack.companion.BuildConfig
 import io.github.mintypack.companion.audio.FRAME_SAMPLES
 import io.github.mintypack.companion.audio.MicCapture
 import io.github.mintypack.companion.audio.SherpaWakeWordEngine
@@ -99,6 +103,15 @@ class CompanionService : Service() {
     private var router: FrameRouter? = null
     private var chime: WakeChime? = null
 
+    // Debug builds only: level log and the DUMP_AUDIO broadcast
+    private var diagnostics: MicDiagnostics? = null
+    private val dumpReceiver = object : BroadcastReceiver() {
+        // Runs on the worker thread, the handler it was registered with
+        override fun onReceive(context: Context, intent: Intent) {
+            diagnostics?.dump()
+        }
+    }
+
     private var started = false
     private var destroyed = false
 
@@ -176,6 +189,11 @@ class CompanionService : Service() {
         )
         socket = BackendSocket(http, socketListener)
         poller = WakeConfigPoller(http, onChange = { list -> worker.post { onWakeList(list) } })
+        if (BuildConfig.DEBUG) {
+            diagnostics = MicDiagnostics(cacheDir)
+            // Exported so "adb shell am broadcast" can reach it; release builds never register it
+            registerReceiver(dumpReceiver, IntentFilter(DUMP_AUDIO_ACTION), null, worker, Context.RECEIVER_EXPORTED)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -202,6 +220,7 @@ class CompanionService : Service() {
     }
 
     override fun onDestroy() {
+        if (diagnostics != null) unregisterReceiver(dumpReceiver)
         worker.post { shutdown() }
         workerThread.quitSafely()
         super.onDestroy()
@@ -481,7 +500,10 @@ class CompanionService : Service() {
             micRetries = 0
             updateNotification()
         }
-        val result = router?.accept(frame) ?: return
+        val activeRouter = router ?: return
+        val mode = activeRouter.mode
+        diagnostics?.onFrame(frame, mode, fedToWake = mode == MicMode.WAKE_ONLY || mode == MicMode.WAKE_DURING_PLAYBACK)
+        val result = activeRouter.accept(frame)
         result.stream?.let { socket.sendBinary(it.toPcm16Le()) }
         if (micLevelShown) {
             levelSum += sumOfSquares(frame)

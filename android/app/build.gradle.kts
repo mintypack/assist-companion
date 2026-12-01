@@ -19,6 +19,11 @@ android {
         }
     }
 
+    buildFeatures {
+        // BuildConfig.DEBUG turns on the debug-only mic diagnostics
+        buildConfig = true
+    }
+
     lint {
         // A tablet-only app; ChromeOS x86 devices are not a target, so the arm64-only build is intended
         disable += "ChromeOsAbiSupport"
