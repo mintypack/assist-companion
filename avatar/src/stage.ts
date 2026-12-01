@@ -158,6 +158,7 @@ export class Stage {
 
   // The socket dropped: no segment_end or idle will arrive for the current turn.
   disconnected(): void {
+    this.reminders.disconnected();
     this.stopPlayback();
     this.server = "idle";
     this.updateVisual();

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CharacterInfo, ServerMessage } from "../src/protocol";
 import type { Renderer } from "../src/renderers/types";
+import { Ring } from "../src/ring";
 import { Stage } from "../src/stage";
 import type { DeviceSettings } from "../src/ui/settings";
 
@@ -314,7 +315,7 @@ describe("Stage errors", () => {
 });
 
 describe("Stage reminders", () => {
-  it("routes reminders to the board, ignores alarm and timer notify, and sends Done", () => {
+  it("routes reminders to the board, ignores alarm and timer notify, and sends Done", async () => {
     // The ring's media list never arrives, so it stays silent.
     vi.stubGlobal("fetch", () => new Promise(() => {}));
     const sent: unknown[] = [];
@@ -347,7 +348,9 @@ describe("Stage reminders", () => {
     });
     stage.handle({ type: "alarm", id: "t2" });
     stage.handle({ type: "notify", kind: "timer", ids: ["t2"], texts: ["Stove"] });
-    expect(host.querySelector(".timer-time")?.textContent).toBe("1:05");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(host.querySelector(".reminder-toast")).toBeNull();
+    expect(host.querySelector(".timer-time")?.textContent).toBe("1:03");
     (host.querySelector(".alarm-done") as HTMLButtonElement).click();
     expect(sent).toEqual([{ type: "reminder_action", id: "t2", action: "done" }]);
   });
@@ -367,5 +370,32 @@ describe("Stage reminders", () => {
     stage.handle({ ...notify, ids: ["r2"] });
     await vi.advanceTimersByTimeAsync(2000);
     expect(host.querySelector(".reminder-toast")?.textContent).toBe("Reminder: Bins");
+  });
+});
+
+describe("Stage ring pause", () => {
+  it("pauses the ring while a segment plays and resumes on drain and stop", async () => {
+    const pause = vi.spyOn(Ring.prototype, "pause");
+    const segment = (id: number): ServerMessage => ({
+      type: "segment",
+      id,
+      text: "Tea timer is done.",
+      emotion: "neutral",
+      cards: [],
+      sample_rate: 24000,
+      audio: false,
+    });
+    stage.handle({ type: "state", state: "thinking" });
+    stage.handle(segment(1));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(pause.mock.calls).toEqual([[true]]);
+    stage.handle({ type: "segment_end", id: 1 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(pause.mock.calls).toEqual([[true], [false]]);
+    stage.handle(segment(2));
+    await vi.advanceTimersByTimeAsync(10);
+    stage.handle({ type: "stop" });
+    expect(pause.mock.calls).toEqual([[true], [false], [true], [false]]);
+    pause.mockRestore();
   });
 });

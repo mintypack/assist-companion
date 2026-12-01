@@ -25,6 +25,9 @@ interface Alarm {
   detail: HTMLElement;
 }
 
+// A stage cut off from the backend stops ringing on its own after this long, like the backend does.
+const RING_TIMEOUT_MS = 10 * 60 * 1000;
+
 // Remaining time of a timer when this page first saw it with this due time.
 interface Sighting {
   due: number;
@@ -43,6 +46,15 @@ export class ReminderBoard {
   private chips: Chip[] = [];
   private alarm: Alarm | null = null;
   private sightings = new Map<string, Sighting>();
+  private items: ReminderItem[] = [];
+  // Ringing items this stage stopped locally, until a list confirms or overrules it.
+  private silenced = new Set<string>();
+  // Pressed actions not sent yet, held while disconnected until the next list; the latest per id.
+  private queue = new Map<string, ReminderAction["action"]>();
+  // A list arrived since the last disconnect, so actions can be sent.
+  private connected = false;
+  // Local time of the latest list.
+  private listAt = 0;
 
   constructor(
     host: HTMLElement,
@@ -60,12 +72,28 @@ export class ReminderBoard {
   update(message: RemindersMessage): void {
     const serverNow = Date.parse(message.now);
     if (Number.isFinite(serverNow)) this.offset = serverNow - this.now();
+    this.connected = true;
+    this.listAt = this.now();
+    this.items = message.items;
+    const byId = new Map(message.items.map((item) => [item.id, item]));
+    // A local stop ends once the list no longer rings the item, or once its action was
+    // delivered: the backend decides from then on.
+    for (const id of this.silenced) {
+      const item = byId.get(id);
+      if (item?.status !== "ringing" || !this.queue.has(id)) this.silenced.delete(id);
+    }
+    for (const id of this.queue.keys()) {
+      if (!byId.has(id)) this.queue.delete(id);
+    }
     this.renderChips(message.items.filter(isRunningTimer));
-    const ringing = message.items
-      .filter((item) => item.status === "ringing")
-      .sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
-    this.renderAlarm(ringing);
+    this.renderAlarm();
+    this.flush();
     this.tick();
+  }
+
+  // The connection dropped; actions wait for the next list.
+  disconnected(): void {
+    this.connected = false;
   }
 
   // Refresh the countdowns, the ringing time, and the ring video; called each second.
@@ -77,6 +105,11 @@ export class ReminderBoard {
       chip.fill.style.width = `${this.elapsedShare(chip.item, remaining)}%`;
     }
     if (this.alarm === null) return;
+    if (this.now() - this.listAt >= RING_TIMEOUT_MS) {
+      for (const item of this.ringingItems()) this.silenced.add(item.id);
+      this.renderAlarm();
+      if (this.alarm === null) return;
+    }
     if (this.alarm.item.kind === "timer") {
       this.alarm.detail.textContent = timerDetail(this.alarm.item, now);
     }
@@ -140,7 +173,15 @@ export class ReminderBoard {
     return Math.round(Math.min(1, Math.max(0, share)) * 1000) / 10;
   }
 
-  private renderAlarm(ringing: ReminderItem[]): void {
+  // Ringing items not stopped locally, oldest first.
+  private ringingItems(): ReminderItem[] {
+    return this.items
+      .filter((item) => item.status === "ringing" && !this.silenced.has(item.id))
+      .sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
+  }
+
+  private renderAlarm(): void {
+    const ringing = this.ringingItems();
     const wasShown = this.alarm !== null;
     const first = ringing[0];
     if (first === undefined) {
@@ -167,7 +208,14 @@ export class ReminderBoard {
     const detail = el("p", { class: "alarm-detail", text: reminderDetail(item) });
     const card = el(
       "section",
-      { class: enter ? "alarm-card enter" : "alarm-card" },
+      {
+        class: enter ? "alarm-card enter" : "alarm-card",
+        // The app layout treats a tap anywhere as an interrupt or a long press, so taps on
+        // the card stop here.
+        onpointerdown: stopEvent,
+        onpointerup: stopEvent,
+        onclick: stopEvent,
+      },
       media,
       el(
         "div",
@@ -186,23 +234,40 @@ export class ReminderBoard {
     return { key, item, card, media, detail };
   }
 
-  // The app layout treats a tap anywhere as an interrupt, so these taps stop here.
+  // The card stops the taps, so the button only acts.
   private actionButton(
     text: string,
     className: string,
     id: string,
     action: ReminderAction["action"],
   ): HTMLButtonElement {
-    const button = el("button", { type: "button", class: className, text });
-    const stop = (event: Event) => event.stopPropagation();
-    button.addEventListener("pointerdown", stop);
-    button.addEventListener("pointerup", stop);
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      this.opts.send({ type: "reminder_action", id, action });
+    return el("button", {
+      type: "button",
+      class: className,
+      text,
+      onclick: () => this.act(id, action),
     });
-    return button;
   }
+
+  // Stop the item here at once, whatever the connection, and send the action when possible.
+  private act(id: string, action: ReminderAction["action"]): void {
+    this.silenced.add(id);
+    this.queue.set(id, action);
+    this.flush();
+    this.renderAlarm();
+  }
+
+  private flush(): void {
+    if (!this.connected) return;
+    for (const [id, action] of this.queue) {
+      this.opts.send({ type: "reminder_action", id, action });
+    }
+    this.queue.clear();
+  }
+}
+
+function stopEvent(event: Event): void {
+  event.stopPropagation();
 }
 
 function isRunningTimer(item: ReminderItem): boolean {

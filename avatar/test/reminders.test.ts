@@ -201,19 +201,97 @@ describe("ReminderBoard alarm card", () => {
     for (const type of ["pointerdown", "pointerup", "click"]) {
       parent.addEventListener(type, () => bubbled.push(type));
     }
-    board.update(message([item("tea", { status: "ringing" })]));
-    const done = alarm()?.querySelector("button.alarm-done") as HTMLButtonElement;
-    const snooze = alarm()?.querySelector("button.alarm-snooze") as HTMLButtonElement;
-    for (const button of [done, snooze]) {
+    const press = (selector: string) => {
+      const button = alarm()?.querySelector(selector) as HTMLButtonElement;
       button.dispatchEvent(new Event("pointerdown", { bubbles: true }));
       button.dispatchEvent(new Event("pointerup", { bubbles: true }));
       button.click();
-    }
+    };
+    board.update(message([item("tea", { status: "ringing" })]));
+    press("button.alarm-done");
+    board.update(message([item("tea", { status: "ringing" })]));
+    press("button.alarm-snooze");
     expect(sent).toEqual([
       { type: "reminder_action", id: "tea", action: "done" },
       { type: "reminder_action", id: "tea", action: "snooze" },
     ]);
     expect(bubbled).toEqual([]);
+  });
+
+  it("taps on the card body do not bubble", () => {
+    const parent = document.createElement("div");
+    parent.append(host);
+    const bubbled: string[] = [];
+    for (const type of ["pointerdown", "pointerup", "click"]) {
+      parent.addEventListener(type, () => bubbled.push(type));
+    }
+    board.update(message([item("tea", { status: "ringing" })]));
+    const title = alarm()?.querySelector("h2") as HTMLElement;
+    title.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    title.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    title.click();
+    expect(bubbled).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it("done silences the item at once and the next list decides", () => {
+    board.update(message([item("tea", { status: "ringing" })]));
+    (host.querySelector(".alarm-card .alarm-done") as HTMLButtonElement).click();
+    expect(alarm()).toBeNull();
+    expect(ring.calls).toEqual(["start", "stop"]);
+    expect(sent).toEqual([{ type: "reminder_action", id: "tea", action: "done" }]);
+    // The action was delivered, so a list that still rings it wins.
+    board.update(message([item("tea", { status: "ringing" })]));
+    expect(alarm()).not.toBeNull();
+  });
+
+  it("keeps the action while disconnected and sends it after the next list", () => {
+    board.update(
+      message([item("tea", { status: "ringing" }), item("stove", { status: "ringing" })]),
+    );
+    board.disconnected();
+    (host.querySelector(".alarm-card .alarm-snooze") as HTMLButtonElement).click();
+    expect(alarm()?.querySelector("h2")?.textContent).toBe("stove");
+    (host.querySelector(".alarm-card .alarm-done") as HTMLButtonElement).click();
+    expect(alarm()).toBeNull();
+    expect(ring.calls).toEqual(["start", "stop"]);
+    expect(sent).toEqual([]);
+    // The list on reconnect was made before the actions, so the items stay silenced.
+    board.update(
+      message([item("tea", { status: "ringing" }), item("stove", { status: "ringing" })]),
+    );
+    expect(alarm()).toBeNull();
+    expect(sent).toEqual([
+      { type: "reminder_action", id: "tea", action: "snooze" },
+      { type: "reminder_action", id: "stove", action: "done" },
+    ]);
+    board.update(message([item("tea", { status: "snoozed", due: iso(LOCAL + 600_000) })]));
+    expect(alarm()).toBeNull();
+    expect(chips()).toHaveLength(1);
+  });
+
+  it("drops a queued action for an id the next list no longer has", () => {
+    board.update(message([item("tea", { status: "ringing" })]));
+    board.disconnected();
+    (host.querySelector(".alarm-card .alarm-done") as HTMLButtonElement).click();
+    board.update(message([]));
+    expect(sent).toEqual([]);
+  });
+
+  it("stops ringing locally after 10 minutes without a list", () => {
+    board.update(message([item("tea", { status: "ringing" })]));
+    board.disconnected();
+    clock += 10 * 60_000 - 1000;
+    board.tick();
+    expect(alarm()).not.toBeNull();
+    clock += 1000;
+    board.tick();
+    expect(alarm()).toBeNull();
+    expect(ring.calls).toEqual(["start", "stop"]);
+    expect(sent).toEqual([]);
+    // A list that still rings it after reconnecting rings again.
+    board.update(message([item("tea", { status: "ringing" })]));
+    expect(alarm()).not.toBeNull();
   });
 
   it("ring stops when no item rings", () => {
