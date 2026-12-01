@@ -117,6 +117,7 @@ class BackendSocket(
         val hello = JSONObject()
             .put("type", "hello")
             .put("stage", true)
+            .put("app", true)
             .put("device", device)
         if (token.isNotEmpty()) hello.put("token", token)
         return hello.toString()

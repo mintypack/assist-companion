@@ -17,10 +17,12 @@ sealed interface LoopEvent {
     data object PageDetached : LoopEvent
     data object Disconnected : LoopEvent
     data object StageUnavailable : LoopEvent // the activity could not be brought to front
+    data object Alarm : LoopEvent // the server started an alarm ringing
 }
 
 sealed interface LoopEffect {
     data object BringStageToFront : LoopEffect
+    data object ShowStage : LoopEffect // bring the stage to front and turn the screen on, without the wake chime
     data object SendAudioStart : LoopEffect // includes the ring buffer audio before live frames
     data object StartStreaming : LoopEffect
     data object StopStreaming : LoopEffect
@@ -90,6 +92,7 @@ class ListeningLoop(
             LoopEvent.StandDown -> if (state == LoopState.IDLE) emptyList() else returnToIdle(sendCancel = false)
             LoopEvent.WakeWord -> onWakeWord()
             LoopEvent.StageUnavailable -> onStageUnavailable()
+            LoopEvent.Alarm -> listOf(LoopEffect.ShowStage)
             LoopEvent.SpeechStarted -> onSpeechStarted()
             LoopEvent.SpeechEnded -> onSpeechEnded()
             is LoopEvent.Tick -> onTick(event.nowMs)
@@ -179,6 +182,10 @@ class ListeningLoop(
     }
 
     private fun onServerState(serverState: String): List<LoopEffect> {
+        // A turn the server started on its own, for example a reminder
+        if (serverState == "thinking" && (state == LoopState.IDLE || state == LoopState.FOLLOW_UP)) {
+            return startProactiveTurn()
+        }
         return when (state) {
             LoopState.LISTENING -> {
                 if (serverState == "listening") serverListening = true
@@ -263,6 +270,19 @@ class ListeningLoop(
         state = LoopState.FOLLOW_UP
         followUpStartedMs = lastNowMs
         return listOf(LoopEffect.SetMicMode(MicMode.SPEECH), LoopEffect.ShowMicLevel(true))
+    }
+
+    private fun startProactiveTurn(): List<LoopEffect> {
+        val micLevelShown = state == LoopState.FOLLOW_UP
+        resetTurnFlags()
+        serverThinking = true
+        state = LoopState.WAITING
+        waitStartedMs = lastNowMs
+        val effects = mutableListOf(LoopEffect.ShowStage, LoopEffect.SetMicMode(MicMode.PAUSED))
+        if (micLevelShown) {
+            effects.add(LoopEffect.ShowMicLevel(false))
+        }
+        return effects
     }
 
     private fun startUtterance(): List<LoopEffect> {

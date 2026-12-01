@@ -140,6 +140,8 @@ class CompanionService : Service() {
     private var pageReady = false
     private var screenOnSent = true
     private val pageQueue = ArrayDeque<String>()
+    // The latest reminders envelope, delivered when the page becomes ready
+    private var remindersEnvelope: String? = null
 
     private var micLevelShown = false
     private var levelSum = 0.0
@@ -311,6 +313,7 @@ class CompanionService : Service() {
             Log.w(TAG, "server sent a message that is not a JSON object")
             return
         }
+        if (isRemindersMessage(json)) remindersEnvelope = envelope
         toPage(envelope)
     }
 
@@ -366,6 +369,8 @@ class CompanionService : Service() {
         current.deliver(BridgeEnvelope.settings(settings))
         socketStatus?.let { current.deliver(BridgeEnvelope.status(it)) }
         while (pageQueue.isNotEmpty()) current.deliver(pageQueue.removeFirst())
+        // Last, so an older list in the queue never replaces the latest one
+        remindersEnvelope?.let { current.deliver(it) }
     }
 
     /**
@@ -563,6 +568,7 @@ class CompanionService : Service() {
                 if (settings.wakeChime) playChime()
                 bringStageToFront()
             }
+            LoopEffect.ShowStage -> bringStageToFront()
             LoopEffect.SendAudioStart -> sendAudioStart()
             LoopEffect.StartStreaming -> router?.startStreaming()
             LoopEffect.StopStreaming -> router?.stopStreaming()

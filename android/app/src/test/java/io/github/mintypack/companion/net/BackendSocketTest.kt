@@ -78,6 +78,15 @@ class BackendSocketTest {
     }
 
     @Test
+    fun helloCarriesAppFlag() {
+        upgrade(serverListener())
+        newSocket().connect(server.url("/").toString(), "", "Desk")
+
+        assertEquals("open", status())
+        assertTrue(frame().getBoolean("app"))
+    }
+
+    @Test
     fun sendsHelloWithoutTokenWhenEmpty() {
         upgrade(serverListener())
         newSocket().connect(server.url("/").toString(), "", "Desk")

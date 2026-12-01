@@ -24,11 +24,20 @@ fun serverLoopEvent(json: String): LoopEvent? {
         "state" -> (obj.opt("state") as? String)?.let { LoopEvent.ServerState(it) }
         "stand_down" -> LoopEvent.StandDown
         "stop" -> LoopEvent.ServerStop
+        "alarm" -> LoopEvent.Alarm
         // Raised for every segment, also one without audio, so a caption-only reply is spoken like any other
         "segment" -> LoopEvent.ReplyArrived
         else -> null
     }
 }
+
+/** Whether a server JSON message is the reminders list. */
+fun isRemindersMessage(json: String): Boolean =
+    try {
+        JSONObject(json).opt("type") == "reminders"
+    } catch (e: JSONException) {
+        false
+    }
 
 /**
  * Whether the call audio mode and the echo-cancelled mic input are held. They are taken when a

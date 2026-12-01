@@ -570,4 +570,60 @@ class ListeningLoopTest {
         loop.handle(LoopEvent.PlaybackStarted)
         assertEquals(followUpOpened, loop.handle(LoopEvent.PlaybackDrained))
     }
+
+    @Test
+    fun thinkingWhileIdleFollowsProactiveTurnIntoFollowUp() {
+        val loop = newLoop()
+        val effects = loop.handle(LoopEvent.ServerState("thinking"))
+        assertEquals(LoopState.WAITING, loop.state)
+        assertEquals(listOf(LoopEffect.ShowStage, LoopEffect.SetMicMode(MicMode.PAUSED)), effects)
+        loop.handle(LoopEvent.ReplyArrived)
+        assertEquals(LoopState.SPEAKING, loop.state)
+        loop.handle(LoopEvent.PlaybackDrained)
+        loop.handle(LoopEvent.ServerState("idle"))
+        assertEquals(LoopState.FOLLOW_UP, loop.state)
+    }
+
+    @Test
+    fun thinkingWhileIdleThatEndsWithoutReplyReturnsToIdle() {
+        val loop = newLoop()
+        loop.handle(LoopEvent.ServerState("thinking"))
+        val effects = loop.handle(LoopEvent.ServerState("idle"))
+        assertEquals(LoopState.IDLE, loop.state)
+        assertEquals(backToIdle, effects)
+    }
+
+    @Test
+    fun thinkingDuringFollowUpPausesMicAndWaits() {
+        val loop = newLoop()
+        loop.toFollowUp()
+        val effects = loop.handle(LoopEvent.ServerState("thinking"))
+        assertEquals(LoopState.WAITING, loop.state)
+        assertEquals(
+            listOf(
+                LoopEffect.ShowStage,
+                LoopEffect.SetMicMode(MicMode.PAUSED),
+                LoopEffect.ShowMicLevel(false),
+            ),
+            effects,
+        )
+    }
+
+    @Test
+    fun alarmShowsStageInEveryStateWithoutChangingIt() {
+        val setups = listOf<(ListeningLoop) -> Unit>(
+            {},
+            { it.toListening() },
+            { it.toWaiting() },
+            { it.toSpeaking() },
+            { it.toFollowUp() },
+        )
+        for (setup in setups) {
+            val loop = newLoop()
+            setup(loop)
+            val before = loop.state
+            assertEquals(listOf(LoopEffect.ShowStage), loop.handle(LoopEvent.Alarm))
+            assertEquals(before, loop.state)
+        }
+    }
 }

@@ -45,6 +45,18 @@ class ServiceLogicTest {
     }
 
     @Test
+    fun serverLoopEventMapsAlarm() {
+        assertEquals(LoopEvent.Alarm, serverLoopEvent("""{"type":"alarm","id":"t1"}"""))
+    }
+
+    @Test
+    fun isRemindersMessageDetectsOnlyReminders() {
+        assertTrue(isRemindersMessage("""{"type":"reminders","items":[]}"""))
+        assertFalse(isRemindersMessage("""{"type":"alarm","id":"t1"}"""))
+        assertFalse(isRemindersMessage("not json"))
+    }
+
+    @Test
     fun otherServerMessagesMapToNothing() {
         assertNull(serverLoopEvent("""{"type":"segment_end","id":1}"""))
         assertNull(serverLoopEvent("""{"type":"transcript","text":"hi"}"""))
