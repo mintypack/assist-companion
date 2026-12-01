@@ -405,8 +405,8 @@ class CompanionService : Service() {
     }
 
     /**
-     * Records through the echo canceller (the voice-communication input) while a reply plays with
-     * listen while talking on. The recorder restarts when this changes.
+     * Records through the echo canceller (the voice-communication input) while call audio is held
+     * (see holdsCallAudio). The recorder restarts when this changes.
      */
     private fun applyEchoCancel(on: Boolean) {
         try {
@@ -425,8 +425,8 @@ class CompanionService : Service() {
     }
 
     /**
-     * Holds the call audio mode while a reply plays with listen while talking on, so the echo
-     * canceller has its reference; restores the earlier mode afterwards.
+     * Holds the call audio mode from a reply with listen while talking on until the loop is idle,
+     * so the echo canceller has its reference; restores the earlier mode afterwards.
      */
     private fun setCommunicationMode(on: Boolean) {
         val audio = getSystemService(AudioManager::class.java)
@@ -576,9 +576,9 @@ class CompanionService : Service() {
         if (state == LoopState.IDLE || state == LoopState.LISTENING || state == LoopState.WAITING) {
             replyAudioSeen = false
         }
-        val duringReply = holdsCallAudio(state, router?.mode)
-        setCommunicationMode(duringReply)
-        applyEchoCancel(duringReply)
+        val holdCallAudio = holdsCallAudio(state, router?.mode, savedAudioMode != null)
+        setCommunicationMode(holdCallAudio)
+        applyEchoCancel(holdCallAudio)
         if (state == LoopState.SPEAKING) lastPlaybackEventMs = nowMs
         // A turn that ended before the stage was ready has nothing left to show
         if (state == LoopState.IDLE && !pageReady) pageQueue.clear()

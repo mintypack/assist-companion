@@ -29,11 +29,16 @@ fun serverLoopEvent(json: String): LoopEvent? {
 }
 
 /**
- * Whether the call audio mode and the echo-cancelled mic input are held: only while a reply
- * plays and the router feeds the wake engine during playback (listen while talking on).
+ * Whether the call audio mode and the echo-cancelled mic input are held. They are taken when a
+ * reply starts playing with the wake engine fed during playback (listen while talking on), kept
+ * through the follow-up window and any later states of the turn, and released at IDLE, so the
+ * recorder never restarts while the owner is likely to speak.
  */
-fun holdsCallAudio(state: LoopState, mode: MicMode?): Boolean =
-    state == LoopState.SPEAKING && mode == MicMode.WAKE_DURING_PLAYBACK
+fun holdsCallAudio(state: LoopState, mode: MicMode?, held: Boolean): Boolean = when {
+    state == LoopState.IDLE -> false
+    held -> true
+    else -> state == LoopState.SPEAKING && mode == MicMode.WAKE_DURING_PLAYBACK
+}
 
 /** The loop event for a socket status: a closed or rejected socket ends any running turn. */
 fun statusLoopEvent(status: String): LoopEvent? = when (status) {

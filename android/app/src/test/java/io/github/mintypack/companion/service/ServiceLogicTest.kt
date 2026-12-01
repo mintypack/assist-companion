@@ -146,12 +146,29 @@ class ServiceLogicTest {
     }
 
     @Test
-    fun callAudioIsHeldOnlyWhileSpeakingWithTheWakeEngineFed() {
-        assertTrue(holdsCallAudio(LoopState.SPEAKING, MicMode.WAKE_DURING_PLAYBACK))
-        assertFalse(holdsCallAudio(LoopState.SPEAKING, MicMode.PAUSED))
-        assertFalse(holdsCallAudio(LoopState.SPEAKING, null))
-        assertFalse(holdsCallAudio(LoopState.FOLLOW_UP, MicMode.SPEECH))
-        assertFalse(holdsCallAudio(LoopState.IDLE, MicMode.WAKE_ONLY))
-        assertFalse(holdsCallAudio(LoopState.WAITING, MicMode.PAUSED))
+    fun callAudioIsTakenWhenAReplyStartsWithTheWakeEngineFed() {
+        assertTrue(holdsCallAudio(LoopState.SPEAKING, MicMode.WAKE_DURING_PLAYBACK, held = false))
+        assertFalse(holdsCallAudio(LoopState.SPEAKING, MicMode.PAUSED, held = false))
+        assertFalse(holdsCallAudio(LoopState.SPEAKING, null, held = false))
+        assertFalse(holdsCallAudio(LoopState.FOLLOW_UP, MicMode.SPEECH, held = false))
+        assertFalse(holdsCallAudio(LoopState.WAITING, MicMode.PAUSED, held = false))
+    }
+
+    @Test
+    fun callAudioIsKeptUntilIdleAndReleasedOnce() {
+        val states = listOf(
+            LoopState.SPEAKING, LoopState.FOLLOW_UP, LoopState.LISTENING, LoopState.WAITING,
+            LoopState.SPEAKING, LoopState.IDLE,
+        )
+        var held = false
+        var releases = 0
+        for (state in states) {
+            val next = holdsCallAudio(state, if (state == LoopState.SPEAKING) MicMode.WAKE_DURING_PLAYBACK else MicMode.SPEECH, held)
+            if (held && !next) releases++
+            if (state != LoopState.IDLE) assertTrue("held in $state", next)
+            held = next
+        }
+        assertFalse(held)
+        assertEquals(1, releases)
     }
 }
