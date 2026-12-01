@@ -3391,18 +3391,9 @@ function haTokenSource() {
   return entry ? entry.source : "none";
 }
 
-// Stage the section. An mcpServers.home_assistant entry moves into it with its address and tool choices.
 function addHomeAssistant() {
-  const old = draftServers()[HA_ID];
-  const section = { url: "" };
-  if (isObject(old)) {
-    section.url = String(old.url || "").replace(/\/+$/, "").replace(/\/api\/mcp$/, "");
-    if (Array.isArray(old.always)) section.always = clone(old.always);
-    if (listOf(old.disabled).length) section.disabled = clone(old.disabled);
-    editDraft("mcpServers." + HA_ID, undefined);
-  }
   focusAfterRender = "ha-url";
-  editDraft(HA_ID, section);
+  editDraft(HA_ID, { url: "" });
 }
 
 function removeHomeAssistant() {
@@ -3541,15 +3532,17 @@ function renderHomeAssistant() {
   }
   const section = state.draft.home_assistant;
   if (!isObject(section)) {
-    const old = isObject(draftServers()[HA_ID]);
+    const taken = HA_ID in draftServers();
+    const removing = isObject(state.saved && state.saved.home_assistant);
     return [
       pageHead("Home Assistant", "Lets the assistant control your smart home."),
       el("section", { class: "card" },
         cardHead("Not connected", ""),
         el("div", { class: "card-body" },
           el("p", { class: "muted", text: "Needs the Model Context Protocol Server integration in Home Assistant and a long-lived access token from your Home Assistant profile." }),
-          old ? el("p", { class: "warnbox", text: "An MCP server named " + HA_ID + " is set up under MCP servers. Adding Home Assistant here moves its address and tool choices into this section; the token then comes from the " + HA_TOKEN + " secret." }) : null,
-          el("div", { class: "actions" }, button("Add Home Assistant", addHomeAssistant, { id: "ha-add", class: "btn sm primary" })))),
+          removing ? el("p", { class: "warnbox", text: "Removal staged. Home Assistant disconnects after you save and apply." }) : null,
+          taken ? el("p", { class: "warnbox", text: "An MCP server named " + HA_ID + " exists under MCP servers. Remove it there before adding Home Assistant here." }) : null,
+          el("div", { class: "actions" }, button("Add Home Assistant", addHomeAssistant, { id: "ha-add", class: "btn sm primary", disabled: taken })))),
     ];
   }
 
@@ -3563,7 +3556,8 @@ function renderHomeAssistant() {
       el("p", { class: "sub" }, "Its tools reach the model as ", el("span", { class: "mono", text: HA_ID + "__<tool>" }), ". Address and tool edits are staged until you save and apply.")),
     el("div", { class: "actions" },
       button(testLabel(HA_ID), testHomeAssistant, { id: "ha-test", class: "btn sm", disabled: Boolean(test.busy) }),
-      canUseRuntime(status) ? button("Reconnect", () => reconnectServer(HA_ID), { id: "ha-reconnect", class: "btn sm" }) : null,
+      canUseRuntime(status) && (status.state === "error" || status.state === "connected")
+        ? button("Reconnect", () => reconnectServer(HA_ID), { id: "ha-reconnect", class: "btn sm" }) : null,
       button("Remove", () => { resetHomeAssistantForms(); h.confirmRemove = true; focusAfterRender = "ha-remove-yes"; render(); }, { id: "ha-remove", class: "btn sm danger" }))));
   if (h.confirmRemove) {
     nodes.push(el("div", { class: "confirm", role: "alertdialog", "aria-label": "Confirm remove" },
