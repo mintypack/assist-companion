@@ -707,6 +707,92 @@ async def test_failed_announcement_reports_error_and_ends_idle(tmp_path, monkeyp
     assert text_msgs[-1] == IDLE
 
 
+class ManualClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+# 22050 Hz, 16-bit mono
+def audio(seconds: float) -> bytes:
+    return b"\x00" * round(22050 * 2 * seconds)
+
+
+class ClockedSynthesizer(FakeSynthesizer):
+    """Moves the clock to a set time before synthesizing a given text."""
+
+    def __init__(self, clock: ManualClock, moves: dict[str, float], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._clock = clock
+        self._moves = moves
+
+    async def synthesize(self, text: str):
+        if text in self._moves:
+            self._clock.now = self._moves[text]
+        async for chunk in super().synthesize(text):
+            yield chunk
+
+
+async def finished_long_reply(tmp_path: Path, clock: ManualClock) -> tuple[TurnRunner, FakeClient]:
+    """A turn whose audio (10 s from t=0, then 2 s more sent at t=6) plays until t=12."""
+    llm = FakeLLM(
+        [
+            [TextDelta("Hello there. More."), Completion("Hello there. More.", [])],
+            [TextDelta("Hello."), Completion("Hello.", [])],
+        ]
+    )
+    synthesizer = ClockedSynthesizer(
+        clock, {"More.": 6.0}, scripts={"Hello there.": [audio(10)], "More.": [audio(2)]}
+    )
+    runner, _ = runner_with(tmp_path, llm, synthesizer, clock)
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit("hi", device)
+    await wait_for(lambda: IDLE in device.messages)
+    return runner, device
+
+
+@pytest.mark.anyio
+async def test_run_proactive_grace_counts_from_estimated_playback_end(tmp_path):
+    clock = ManualClock()
+    runner, device = await finished_long_reply(tmp_path, clock)
+    clock.now = 31.9
+    assert await runner.run_proactive("Remind me", NOTIFY, grace_s=20) is None
+    assert STOP not in device.messages
+    clock.now = 32.0
+    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=20)
+    assert outcome == ProactiveOutcome(heard=True, failed=False)
+
+
+@pytest.mark.anyio
+async def test_announce_waits_for_estimated_playback_end(tmp_path):
+    clock = ManualClock()
+    runner, device = await finished_long_reply(tmp_path, clock)
+    clock.now = 11.9
+    assert await runner.announce("Stove timer is done.", NOTE) is False
+    assert STOP not in device.messages
+    clock.now = 12.0
+    assert await runner.announce("Stove timer is done.", NOTE) is True
+    await wait_for(lambda: device.messages[-1] == IDLE and "Stove" in str(device.messages))
+
+
+@pytest.mark.anyio
+async def test_cancelled_reply_leaves_no_playback_to_wait_for(tmp_path):
+    clock = ManualClock()
+    gate = asyncio.Event()
+    llm = FakeLLM([[TextDelta("Hello there. More"), Pause(gate)]])
+    synthesizer = FakeSynthesizer(scripts={"Hello there.": [audio(10)]})
+    runner, _ = runner_with(tmp_path, llm, synthesizer, clock)
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit("hi", device)
+    await wait_for(lambda: segment_texts(device) == ["Hello there."])
+    await runner.cancel()
+    assert await runner.announce("Stove timer is done.", NOTE) is True
+
+
 @pytest.mark.anyio
 async def test_runtime_with_invalid_config_has_error(tmp_path):
     paths = write_paths(tmp_path, config_text="llm: {}\n")

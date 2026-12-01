@@ -244,3 +244,17 @@ async def test_announced_skips_segments_the_device_missed() -> None:
     await out.put(Segment("One.", "neutral", 0))
     await out.finish()
     assert out.announced == 0
+
+
+async def test_audio_seconds_counts_sent_audio_and_not_captions() -> None:
+    # 22050 Hz, 16-bit mono: 44100 bytes are one second
+    synthesizer = FakeSynthesizer(
+        {"One.": [b"\x00" * 44100, b"\x00" * 22050], "Two.": [b"\x00" * 88200], "Three.": []}
+    )
+    out = SpeechOut(FakeClient(), synthesizer, CardBoard())
+    assert out.audio_seconds == 0
+    await out.put(Segment("One.", "neutral", 0))
+    await out.put(Segment("Two.", "neutral", 0))
+    await out.put(Segment("Three.", "neutral", 0))
+    await out.finish()
+    assert out.audio_seconds == pytest.approx(3.5)

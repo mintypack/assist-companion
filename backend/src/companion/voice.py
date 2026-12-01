@@ -43,6 +43,8 @@ class SpeechOut:
         self._next_id = 1
         self._announced = 0
         self.first_audio_at: float | None = None
+        # Seconds of audio sent to the device; caption-only segments add nothing
+        self.audio_seconds = 0.0
         self.gone = False
         self._worker = asyncio.create_task(self._run())
 
@@ -189,7 +191,18 @@ class SpeechOut:
             return False
         if self.first_audio_at is None:
             self.first_audio_at = self._clock()
+        # 16-bit mono PCM: two bytes per sample
+        self.audio_seconds += len(data) / 2 / self._sample_rate()
         return True
+
+    def unplayed_seconds(self, now: float) -> float:
+        """Estimated seconds of sent audio the device has not played yet at now.
+
+        Playback is taken to start with the first audio and run without gaps.
+        """
+        if self.first_audio_at is None:
+            return 0.0
+        return max(self.audio_seconds - (now - self.first_audio_at), 0.0)
 
     def _mark_gone(self, error: Exception) -> None:
         self.gone = True

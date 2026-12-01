@@ -178,7 +178,8 @@ class TurnRunner:
         self._closed = False
         # The stage that last started a turn or an utterance
         self._last_stage: Client | None = None
-        # When the last turn or utterance ended, by self._clock
+        # When the last turn or utterance ended, by self._clock; for a spoken reply, when
+        # its audio should finish playing on the device
         self._last_activity = float("-inf")
 
     def subscribe(self, client: Client) -> Callable[[], None]:
@@ -408,7 +409,7 @@ class TurnRunner:
                 if result is not None:
                     result.announced = speech.announced
                     result.gone = speech.gone
-            self._last_activity = self._clock()
+            self._end_activity(speech, stopped)
             await self._send_state(IDLE, device)
 
     async def run_proactive(
@@ -417,7 +418,9 @@ class TurnRunner:
         """Run a turn the backend starts on one stage; None when it is not a good moment.
 
         notify goes to every client first. The turn is the current task, so a
-        wake word or a new message cancels it like any other turn.
+        wake word or a new message cancels it like any other turn. grace_s counts
+        from the end of the last activity, which for a spoken reply is when its
+        audio should finish playing.
         """
         async with self._submit_lock:
             if not self._quiet() or self._clock() - self._last_activity < grace_s:
@@ -443,9 +446,10 @@ class TurnRunner:
         """Speak a fixed line on one stage without the agent; return whether it started.
 
         note is the reminder system's user message that the line answers in the session.
+        The line does not start while the last reply should still be playing.
         """
         async with self._submit_lock:
-            if not self._quiet():
+            if not self._quiet() or self._clock() < self._last_activity:
                 return False
             device = self._proactive_device()
             if device is None:
@@ -487,8 +491,19 @@ class TurnRunner:
             await speech.aclose()
             if not stopped:
                 self._spoken = device
-            self._last_activity = self._clock()
+            self._end_activity(speech, stopped)
             await self._send_state(IDLE, device)
+
+    def _end_activity(self, speech: SpeechOut | None, stopped: bool) -> None:
+        """Record when the turn's activity ends: now, or when its reply should finish playing.
+
+        A stopped reply plays no further, and a gone device plays nothing.
+        """
+        now = self._clock()
+        unplayed = 0.0
+        if speech is not None and not stopped and not speech.gone:
+            unplayed = speech.unplayed_seconds(now)
+        self._last_activity = now + unplayed
 
     def _quiet(self) -> bool:
         """Whether nothing is going on: the runner is open, no turn runs, nobody is listening."""
