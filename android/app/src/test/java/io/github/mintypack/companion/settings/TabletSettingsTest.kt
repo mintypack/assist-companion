@@ -2,7 +2,9 @@ package io.github.mintypack.companion.settings
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TabletSettingsTest {
@@ -16,6 +18,14 @@ class TabletSettingsTest {
         assertEquals(Sensitivity.NORMAL, settings.sensitivity)
         assertNull(settings.screenOffMinutes)
         assertEquals(false, settings.kiosk)
+    }
+
+    @Test
+    fun toStringRedactsTheToken() {
+        val text = TabletSettings(backendUrl = "http://nas.lan:8765", token = "secret").toString()
+        assertFalse(text.contains("secret"))
+        assertTrue(text.contains("<redacted>"))
+        assertTrue(text.contains("http://nas.lan:8765"))
     }
 
     @Test

@@ -21,6 +21,12 @@ data class TabletSettings(
     val screenOffMinutes: Int? = null,
     val kiosk: Boolean = false,
 ) {
+    // Leaves the token out, so a logged settings value cannot leak it
+    override fun toString(): String =
+        "TabletSettings(backendUrl=$backendUrl, token=${if (token.isEmpty()) "" else "<redacted>"}, " +
+            "followUpSeconds=$followUpSeconds, listenWhileTalking=$listenWhileTalking, " +
+            "sensitivity=$sensitivity, screenOffMinutes=$screenOffMinutes, kiosk=$kiosk)"
+
     fun toJson(): String = toJsonObject().toString()
 
     fun toJsonObject(): JSONObject = JSONObject()

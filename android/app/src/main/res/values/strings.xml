@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_listening">Listening</string>
+    <string name="channel_alerts">Alerts</string>
+    <string name="stage_unavailable">Nova heard you but cannot open the stage: allow Display over other apps</string>
+    <string name="stage_unreachable">Cannot reach the backend at %1$s (%2$s). Trying again every few seconds.\n\nLong-press here to change the address.</string>
+
+    <string name="setup_title">Set up Companion</string>
+    <string name="setup_intro">Enter the address of the companion backend on your home network, for example http://10.0.0.5:8765.</string>
+    <string name="setup_address_label">Backend address</string>
+    <string name="setup_address_hint">http://10.0.0.5:8765</string>
+    <string name="setup_check">Check</string>
+    <string name="setup_checking">Checking the address</string>
+    <string name="setup_invalid">Enter an http address with a host, for example http://10.0.0.5:8765.</string>
+    <string name="setup_check_failed">Could not reach the backend: %1$s</string>
+    <string name="setup_http_error">The backend answered with HTTP %1$d.</string>
+    <string name="setup_not_companion">This address answered, but not like the companion backend.</string>
+    <string name="setup_mic_needed">Companion needs the microphone to hear the wake phrase. Open the app settings, allow Microphone under Permissions, then come back.</string>
+    <string name="setup_open_settings">Open app settings</string>
+    <string name="setup_overlay">Allow Display over other apps for Companion, so the wake phrase can bring the stage to the front, then go back.</string>
+</resources>

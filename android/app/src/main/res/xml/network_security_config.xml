@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The backend runs over plain http on the home network, at whatever address the owner enters
+    during setup. A domain-config cannot name "any LAN address", so cleartext is allowed for all
+    hosts. The app itself only talks to that one backend: the stage WebView refuses to navigate
+    to any other origin.
+-->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config
+        cleartextTrafficPermitted="true"
+        tools:ignore="InsecureBaseConfiguration" />
+</network-security-config>

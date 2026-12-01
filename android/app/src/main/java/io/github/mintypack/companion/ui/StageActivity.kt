@@ -1,5 +1,278 @@
 package io.github.mintypack.companion.ui
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ComponentName
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.TextView
+import io.github.mintypack.companion.R
+import io.github.mintypack.companion.bridge.PageBridge
+import io.github.mintypack.companion.service.CompanionService
+import io.github.mintypack.companion.service.PageHost
+import io.github.mintypack.companion.settings.TabletSettings
+import io.github.mintypack.companion.settings.tabletSettingsStore
+import org.json.JSONObject
 
-class StageActivity : Activity()
+/**
+ * Full-screen stage: a WebView showing the backend's stage page, wired to [CompanionService]
+ * through the page bridge. Opens setup instead when the backend address or the microphone
+ * permission is missing.
+ */
+class StageActivity : Activity() {
+    private val main = Handler(Looper.getMainLooper())
+
+    // Set on the main thread, read by the WebView's bridge thread
+    @Volatile
+    private var binder: CompanionService.LocalBinder? = null
+
+    private var bound = false
+    private var opened = false
+    private var backendUrl = ""
+    private lateinit var root: FrameLayout
+    private lateinit var errorView: TextView
+    private var webView: WebView? = null
+    private var loadFailed = false
+
+    private val retryLoad = Runnable { webView?.loadUrl(stageUrl(backendUrl)) }
+
+    // Called by the service on its own thread; everything hops to the main thread
+    private val host = object : PageHost {
+        override fun deliver(envelope: String) {
+            val script = "window.companionBridge && window.companionBridge.receive(" + JSONObject.quote(envelope) + ")"
+            main.post { webView?.evaluateJavascript(script, null) }
+        }
+
+        override fun setKeepScreenOn(on: Boolean) {
+            main.post {
+                // Without the flag the system screen timeout turns the screen off
+                if (on) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+        }
+
+        override fun settingsChanged(previous: TabletSettings, current: TabletSettings) {
+            main.post { onSettingsChanged(previous, current) }
+        }
+    }
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, service: IBinder) {
+            val localBinder = service as CompanionService.LocalBinder
+            binder = localBinder
+            localBinder.attachPage(host)
+            webView?.loadUrl(stageUrl(backendUrl))
+        }
+
+        // Only happens if the service's process dies, which is this app's own process
+        override fun onServiceDisconnected(name: ComponentName) {
+            binder = null
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val settings = tabletSettingsStore().load()
+        val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (settings.backendUrl.isEmpty() || !micGranted) {
+            openSetup()
+            return
+        }
+        opened = true
+        backendUrl = settings.backendUrl
+
+        // Show over the lock screen and turn the screen on when this activity comes to the front
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        root = FrameLayout(this)
+        root.setBackgroundColor(Color.BLACK)
+        errorView = TextView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setPadding(48, 48, 48, 48)
+            visibility = View.GONE
+            setOnLongClickListener {
+                openSetup()
+                true
+            }
+        }
+        setContentView(root)
+        addWebView()
+        root.addView(errorView, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        hideSystemBars()
+
+        // Lets chrome://inspect on the PC debug the page in debug builds
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+
+        // The page loads once the service is bound, so its first messages have somewhere to go
+        bound = bindService(Intent(this, CompanionService::class.java), connection, BIND_AUTO_CREATE)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!opened) return
+        // Started while visible: Android only lets a microphone foreground service start from the foreground
+        startForegroundService(Intent(this, CompanionService::class.java))
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && opened) hideSystemBars()
+    }
+
+    override fun onDestroy() {
+        main.removeCallbacksAndMessages(null)
+        if (bound) {
+            binder?.detachPage(host)
+            unbindService(connection)
+            bound = false
+        }
+        binder = null
+        webView?.destroy()
+        webView = null
+        super.onDestroy()
+    }
+
+    private fun openSetup() {
+        startActivity(Intent(this, SetupActivity::class.java))
+        finish()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled") // The stage page is a JavaScript app from the owner's own backend
+    private fun addWebView() {
+        val view = WebView(this)
+        view.setBackgroundColor(Color.BLACK)
+        view.settings.javaScriptEnabled = true
+        view.settings.domStorageEnabled = true
+        // Replies play without a tap first
+        view.settings.mediaPlaybackRequiresUserGesture = false
+        // The page finds this object as window.CompanionApp
+        view.addJavascriptInterface(PageBridge { json -> binder?.fromPage(json) }, "CompanionApp")
+        view.webViewClient = StageClient()
+        root.addView(view, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        webView = view
+    }
+
+    /** Detaches the current page from the service and loads the stage again, optionally in a new WebView. */
+    private fun restartPage(newWebView: Boolean) {
+        val currentBinder = binder
+        currentBinder?.detachPage(host)
+        if (newWebView) {
+            webView?.let {
+                root.removeView(it)
+                it.destroy()
+            }
+            webView = null
+            addWebView()
+        }
+        if (currentBinder != null) {
+            currentBinder.attachPage(host)
+            webView?.loadUrl(stageUrl(backendUrl))
+        }
+    }
+
+    private fun onSettingsChanged(previous: TabletSettings, current: TabletSettings) {
+        if (current.backendUrl != previous.backendUrl && current.backendUrl.isNotEmpty()) {
+            backendUrl = current.backendUrl
+            restartPage(newWebView = false)
+        }
+        if (current.kiosk && !previous.kiosk) requestBatteryExemption()
+    }
+
+    // Kiosk mode keeps running for days; battery optimization could otherwise stop the service
+    @SuppressLint("BatteryLife") // A kiosk app that must hear its wake word is the case this request exists for
+    private fun requestBatteryExemption() {
+        val power = getSystemService(PowerManager::class.java)
+        if (power.isIgnoringBatteryOptimizations(packageName)) return
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+        try {
+            startActivity(intent)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "cannot ask for the battery optimization exemption: ${e.message}")
+        }
+    }
+
+    private fun hideSystemBars() {
+        val controller = window.insetsController ?: return
+        controller.hide(WindowInsets.Type.systemBars())
+        // A swipe from the edge shows the bars for a moment
+        controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    private fun showLoadError(reason: String) {
+        loadFailed = true
+        errorView.text = getString(R.string.stage_unreachable, backendUrl, reason)
+        errorView.visibility = View.VISIBLE
+        main.removeCallbacks(retryLoad)
+        main.postDelayed(retryLoad, RETRY_MS)
+    }
+
+    private inner class StageClient : WebViewClient() {
+        // Keeps the WebView, and the bridge it exposes, on the backend's own pages
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+            !isBackendOrigin(request.url.toString(), backendUrl)
+
+        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            loadFailed = false
+        }
+
+        override fun onPageFinished(view: WebView, url: String) {
+            if (!loadFailed) errorView.visibility = View.GONE
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) showLoadError(error.description.toString())
+        }
+
+        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+            if (request.isForMainFrame) showLoadError("HTTP ${response.statusCode}")
+        }
+
+        // The page's renderer crashed or was killed; this WebView cannot be used again
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            Log.w(TAG, "stage renderer gone, crashed: ${detail.didCrash()}")
+            if (view !== webView) return true
+            restartPage(newWebView = true)
+            return true
+        }
+    }
+
+    private companion object {
+        const val TAG = "StageActivity"
+        const val RETRY_MS = 5_000L
+    }
+}

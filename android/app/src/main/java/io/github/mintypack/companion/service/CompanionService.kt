@@ -1,0 +1,658 @@
+package io.github.mintypack.companion.service
+
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.os.Binder
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import io.github.mintypack.companion.audio.FRAME_SAMPLES
+import io.github.mintypack.companion.audio.MicCapture
+import io.github.mintypack.companion.audio.RingBuffer
+import io.github.mintypack.companion.audio.SherpaWakeWordEngine
+import io.github.mintypack.companion.audio.SileroSpeechDetector
+import io.github.mintypack.companion.audio.SpeechEvent
+import io.github.mintypack.companion.audio.WakePhrase
+import io.github.mintypack.companion.audio.toPcm16Le
+import io.github.mintypack.companion.bridge.BridgeEnvelope
+import io.github.mintypack.companion.loop.ListeningLoop
+import io.github.mintypack.companion.loop.LoopEffect
+import io.github.mintypack.companion.loop.LoopEvent
+import io.github.mintypack.companion.loop.LoopState
+import io.github.mintypack.companion.loop.MicMode
+import io.github.mintypack.companion.net.BackendSocket
+import io.github.mintypack.companion.net.WakeConfigPoller
+import io.github.mintypack.companion.net.WakeListGate
+import io.github.mintypack.companion.settings.TabletSettings
+import io.github.mintypack.companion.settings.TabletSettingsStore
+import io.github.mintypack.companion.settings.tabletSettingsStore
+import io.github.mintypack.companion.ui.StageActivity
+import okhttp3.OkHttpClient
+import org.json.JSONException
+import java.util.concurrent.TimeUnit
+
+/** What the stage activity gives the service. The service calls these on its own thread. */
+interface PageHost {
+    /** Delivers one native envelope to the stage page. */
+    fun deliver(envelope: String)
+
+    fun setKeepScreenOn(on: Boolean)
+
+    fun settingsChanged(previous: TabletSettings, current: TabletSettings)
+}
+
+/**
+ * Foreground service (type microphone) that owns the mic, the wake word spotter, the VAD,
+ * the listening loop and the one WebSocket to the backend. It runs whether or not the stage is visible.
+ *
+ * Threads: every piece of state lives on one "companion-service" HandlerThread (the worker).
+ * The capture thread, OkHttp threads and WebView's bridge thread only post to it. Wake word
+ * spotting and VAD also run on the worker, so frame routing, the ring buffer and the loop
+ * see one ordered sequence of frames and events. The 100 ms tick runs there too.
+ */
+class CompanionService : Service() {
+
+    /** Local binder for the stage activity. Every call hops onto the worker thread. */
+    inner class LocalBinder : Binder() {
+        fun attachPage(host: PageHost) {
+            worker.post { onAttach(host) }
+        }
+
+        /** Detaches [host] if it is still the attached one; a running reply is cancelled. */
+        fun detachPage(host: PageHost) {
+            worker.post { onDetach(host) }
+        }
+
+        fun fromPage(json: String) {
+            worker.post { onPageMessage(json) }
+        }
+    }
+
+    private val binder = LocalBinder()
+    private val workerThread = HandlerThread("companion-service")
+    private lateinit var worker: Handler
+
+    // Read on the main thread when the foreground notification is posted again
+    @Volatile
+    private var notificationText = notificationText(null, phrasesRejected = false, micDown = false)
+
+    // Everything below is used on the worker thread only
+    private lateinit var store: TabletSettingsStore
+    private lateinit var settings: TabletSettings
+    private lateinit var loop: ListeningLoop
+    // Pings find a connection that died silently, for example after the Wi-Fi dropped, so it reconnects
+    private val http = OkHttpClient.Builder().pingInterval(30, TimeUnit.SECONDS).build()
+    private lateinit var socket: BackendSocket
+    private lateinit var poller: WakeConfigPoller
+    private val gate = WakeListGate()
+    private val ring = RingBuffer()
+    private val mic = MicCapture()
+
+    // The native engines load when work starts, since loading takes a moment
+    private var wake: SherpaWakeWordEngine? = null
+    private var speech: SileroSpeechDetector? = null
+
+    private var started = false
+    private var destroyed = false
+
+    private val pendingEvents = ArrayDeque<LoopEvent>()
+    private var dispatching = false
+
+    private var micMode = MicMode.WAKE_ONLY
+    private var streaming = false
+    private var micDown = false
+    private var micRetries = 0
+    private var communicationMode = false
+
+    private var activePhrases: List<WakePhrase>? = null
+    private var phrasesRejected = false
+
+    private var deviceName = DEFAULT_DEVICE
+    private var socketStatus: String? = null
+    private var replyAudioSeen = false
+    private var lastPlaybackEventMs = 0L
+    private var lastActiveMs = 0L
+
+    private var host: PageHost? = null
+    private var pageReady = false
+    private var screenOnSent = true
+    private val pageQueue = ArrayDeque<String>()
+
+    private var micLevelShown = false
+    private var levelSum = 0.0
+    private var levelSamples = 0
+
+    private val tick = object : Runnable {
+        override fun run() {
+            onTick()
+            worker.postDelayed(this, TICK_MS)
+        }
+    }
+
+    private val postMicLevel = object : Runnable {
+        override fun run() {
+            if (levelSamples > 0) {
+                deliverLive(BridgeEnvelope.mic(micLevel(levelSum, levelSamples)))
+                levelSum = 0.0
+                levelSamples = 0
+            }
+            worker.postDelayed(this, MIC_LEVEL_MS)
+        }
+    }
+
+    private val restartMic = Runnable { if (!destroyed) startMic() }
+
+    private val socketListener = object : BackendSocket.Listener {
+        override fun onStatus(status: String) {
+            worker.post { onSocketStatus(status) }
+        }
+
+        override fun onText(json: String) {
+            worker.post { onServerText(json) }
+        }
+
+        override fun onBinary(bytes: ByteArray) {
+            worker.post { onServerAudio(bytes) }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        Notifications.createChannels(this)
+        workerThread.start()
+        worker = Handler(workerThread.looper)
+        store = tabletSettingsStore()
+        settings = store.load()
+        loop = ListeningLoop(
+            followUpMs = settings.followUpSeconds * 1_000L,
+            listenWhileTalking = settings.listenWhileTalking,
+            nowMs = now(),
+        )
+        socket = BackendSocket(http, socketListener)
+        poller = WakeConfigPoller(http, onChange = { list -> worker.post { onWakeList(list) } })
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            // The microphone type needs RECORD_AUDIO and the app in the foreground (the stage activity visible)
+            startForeground(
+                Notifications.LISTENING_ID,
+                Notifications.listening(this, notificationText),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        } catch (e: RuntimeException) {
+            // For example a restart by the system while the app is in the background
+            Log.w(TAG, "cannot enter the foreground: ${e.message}")
+            reopenStage()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        worker.post {
+            if (!started) startWork() else applySettings(store.load())
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        worker.post { shutdown() }
+        workerThread.quitSafely()
+        super.onDestroy()
+    }
+
+    /** Opens the stage, which starts this service again while visible; possible with the overlay permission. */
+    private fun reopenStage() {
+        if (!Settings.canDrawOverlays(this)) return
+        try {
+            startActivity(Intent(this, StageActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "cannot open the stage: ${e.message}")
+        }
+    }
+
+    private fun startWork() {
+        started = true
+        // Setup or the page may have changed the settings since onCreate; the loop is idle, so this applies at once
+        settings = store.load()
+        loop.configure(settings.followUpSeconds * 1_000L, settings.listenWhileTalking)
+        wake = SherpaWakeWordEngine(assets)
+        speech = SileroSpeechDetector(assets)
+        applyListenWhileTalking(settings.listenWhileTalking)
+        startMic()
+        connectBackend()
+        lastActiveMs = now()
+        worker.post(tick)
+    }
+
+    private fun shutdown() {
+        destroyed = true
+        worker.removeCallbacksAndMessages(null)
+        if (!started) return
+        mic.stop()
+        socket.close()
+        poller.stop()
+        wake?.release()
+        speech?.release()
+        if (communicationMode) {
+            getSystemService(AudioManager::class.java).mode = AudioManager.MODE_NORMAL
+        }
+    }
+
+    // Backend connection
+
+    private fun connectBackend() {
+        if (settings.backendUrl.isEmpty()) {
+            // Setup has not run yet; never connect to an empty address
+            socket.close()
+            poller.stop()
+            return
+        }
+        socket.connect(settings.backendUrl, settings.token, deviceName)
+        poller.start(settings.backendUrl)
+    }
+
+    private fun onSocketStatus(status: String) {
+        socketStatus = status
+        deliverLive(BridgeEnvelope.status(status))
+        if (status == "open") poller.refreshNow()
+        statusLoopEvent(status)?.let { dispatch(it) }
+    }
+
+    private fun onServerText(json: String) {
+        serverLoopEvent(json)?.let { dispatch(it) }
+        val envelope = try {
+            BridgeEnvelope.server(json)
+        } catch (e: JSONException) {
+            Log.w(TAG, "server sent a message that is not a JSON object")
+            return
+        }
+        toPage(envelope)
+    }
+
+    private fun onServerAudio(bytes: ByteArray) {
+        toPage(BridgeEnvelope.audio(bytes))
+        if (!replyAudioSeen) {
+            replyAudioSeen = true
+            dispatch(LoopEvent.ReplyAudioArrived)
+        }
+    }
+
+    // Stage page
+
+    private fun onAttach(newHost: PageHost) {
+        host = newHost
+        pageReady = false
+        lastActiveMs = now()
+        screenOnSent = true
+        newHost.setKeepScreenOn(true)
+    }
+
+    private fun onDetach(oldHost: PageHost) {
+        if (host !== oldHost) return
+        host = null
+        pageReady = false
+        pageQueue.clear()
+        dispatch(LoopEvent.PageDetached)
+    }
+
+    private fun onPageMessage(json: String) {
+        when (val action = pageAction(json, settings) ?: return) {
+            is PageAction.Loop -> {
+                val event = action.event
+                if (event == LoopEvent.PlaybackStarted || event == LoopEvent.PlaybackDrained) {
+                    lastPlaybackEventMs = now()
+                }
+                dispatch(event)
+            }
+            is PageAction.Forward -> if (!socket.send(action.messageJson)) Log.w(TAG, "page message dropped: not connected")
+            is PageAction.Device -> {
+                deviceName = action.name
+                socket.setDevice(action.name)
+            }
+            is PageAction.Save -> {
+                store.save(action.settings)
+                applySettings(action.settings)
+                // Sends back what was kept, for example the old address when the new one was invalid
+                toPage(BridgeEnvelope.settings(settings))
+            }
+            PageAction.Ready -> onPageReady()
+        }
+    }
+
+    private fun onPageReady() {
+        val current = host ?: return
+        pageReady = true
+        current.deliver(BridgeEnvelope.settings(settings))
+        socketStatus?.let { current.deliver(BridgeEnvelope.status(it)) }
+        while (pageQueue.isNotEmpty()) current.deliver(pageQueue.removeFirst())
+    }
+
+    /**
+     * Delivers an envelope to the page. While the page is not ready (the stage is still opening)
+     * envelopes of a running turn are kept until it is; outside a turn they are dropped.
+     */
+    private fun toPage(envelope: String) {
+        val current = host
+        if (current != null && pageReady) {
+            current.deliver(envelope)
+            return
+        }
+        if (loop.state == LoopState.IDLE) return
+        pageQueue.addLast(envelope)
+        while (pageQueue.size > PAGE_QUEUE_MAX) pageQueue.removeFirst()
+    }
+
+    /** Delivers an envelope that is only useful right now (status, mic level); dropped when the page is not ready. */
+    private fun deliverLive(envelope: String) {
+        val current = host
+        if (current != null && pageReady) current.deliver(envelope)
+    }
+
+    // Settings
+
+    private fun applySettings(new: TabletSettings) {
+        val previous = settings
+        if (new == previous) return
+        settings = new
+        if (!started) return
+        if (new.backendUrl != previous.backendUrl || new.token != previous.token) {
+            // A turn on the old connection cannot finish
+            dispatch(LoopEvent.Disconnected)
+            connectBackend()
+        }
+        if (new.followUpSeconds != previous.followUpSeconds || new.listenWhileTalking != previous.listenWhileTalking) {
+            loop.configure(new.followUpSeconds * 1_000L, new.listenWhileTalking)
+        }
+        if (new.listenWhileTalking != previous.listenWhileTalking) {
+            applyListenWhileTalking(new.listenWhileTalking)
+        }
+        if (new.sensitivity != previous.sensitivity) {
+            activePhrases?.let { applyPhrases(it) }
+        }
+        host?.settingsChanged(previous, new)
+    }
+
+    /** Listen while talking records through the echo canceller, which needs the call audio mode for its reference. */
+    private fun applyListenWhileTalking(on: Boolean) {
+        val audio = getSystemService(AudioManager::class.java)
+        if (on) {
+            audio.mode = AudioManager.MODE_IN_COMMUNICATION
+            communicationMode = true
+        } else if (communicationMode) {
+            audio.mode = AudioManager.MODE_NORMAL
+            communicationMode = false
+        }
+        try {
+            mic.setEchoCancel(on)
+        } catch (e: RuntimeException) {
+            // The recorder restart failed and capture is stopped
+            onMicError(e)
+        }
+    }
+
+    // Wake phrases
+
+    private fun onWakeList(list: List<WakePhrase>) {
+        gate.offer(list)
+        gate.onLoopState(loop.state)?.let { applyPhrases(it) }
+    }
+
+    private fun applyPhrases(list: List<WakePhrase>) {
+        val engine = wake ?: return
+        try {
+            engine.setPhrases(list, settings.sensitivity)
+            activePhrases = list
+            phrasesRejected = false
+            Log.i(WAKE_TAG, "wake phrases: ${list.joinToString { it.text }}")
+        } catch (e: IllegalArgumentException) {
+            // The backend sent tokens the model lacks; the previous phrases stay active
+            phrasesRejected = true
+            Log.w(WAKE_TAG, "wake phrases rejected: ${e.message}")
+        } catch (e: IllegalStateException) {
+            // The engine was released during shutdown
+            return
+        }
+        updateNotification()
+    }
+
+    // Microphone
+
+    private fun startMic() {
+        try {
+            mic.start(onFrame = ::postFrame, onError = ::postMicError)
+        } catch (e: RuntimeException) {
+            onMicError(e)
+        }
+    }
+
+    // Runs on the capture thread, which does not catch exceptions, so nothing may escape
+    private fun postFrame(frame: ShortArray) {
+        try {
+            worker.post { onFrame(frame) }
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "cannot hand a mic frame to the service thread", e)
+        }
+    }
+
+    // Runs on the capture thread
+    private fun postMicError(error: Throwable) {
+        try {
+            worker.post { onMicError(error) }
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "cannot report a mic error", e)
+        }
+    }
+
+    private fun onMicError(error: Throwable) {
+        if (destroyed) return
+        val delay = MIC_RETRY_MS[minOf(micRetries, MIC_RETRY_MS.size - 1)]
+        micRetries++
+        Log.w(TAG, "microphone failed, retrying in $delay ms: ${error.message}")
+        micDown = true
+        updateNotification()
+        worker.removeCallbacks(restartMic)
+        worker.postDelayed(restartMic, delay)
+    }
+
+    private fun onFrame(frame: ShortArray) {
+        if (destroyed) return
+        if (micDown) {
+            micDown = false
+            micRetries = 0
+            updateNotification()
+        }
+        when (micMode) {
+            MicMode.WAKE_ONLY, MicMode.WAKE_DURING_PLAYBACK -> {
+                ring.write(frame)
+                if (wake?.accept(frame) == true) onWakeDetected()
+            }
+            MicMode.SPEECH -> onSpeechFrame(frame)
+            // Nothing listens, but the ring buffer keeps the latest audio
+            MicMode.PAUSED -> ring.write(frame)
+        }
+    }
+
+    private fun onSpeechFrame(frame: ShortArray) {
+        if (streaming) {
+            socket.sendBinary(frame.toPcm16Le())
+        } else {
+            // Kept so the speech that starts the follow-up utterance is sent too
+            ring.write(frame)
+        }
+        if (micLevelShown) {
+            levelSum += sumOfSquares(frame)
+            levelSamples += frame.size
+        }
+        when (speech?.accept(frame)) {
+            SpeechEvent.STARTED -> dispatch(LoopEvent.SpeechStarted)
+            SpeechEvent.ENDED -> dispatch(LoopEvent.SpeechEnded)
+            null -> {}
+        }
+    }
+
+    private fun onWakeDetected() {
+        Log.i(WAKE_TAG, "wake phrase heard while ${loop.state}")
+        // The buffered audio is the wake phrase itself; only what follows it is sent
+        ring.clear()
+        // Without the overlay permission the stage cannot come to the front, so no turn starts
+        val event = if (Settings.canDrawOverlays(this)) LoopEvent.WakeWord else LoopEvent.StageUnavailable
+        dispatch(event)
+    }
+
+    // Listening loop
+
+    /** Feeds an event to the loop and carries out its effects; events raised by effects queue up behind it. */
+    private fun dispatch(event: LoopEvent) {
+        pendingEvents.addLast(event)
+        if (dispatching) return
+        dispatching = true
+        try {
+            while (pendingEvents.isNotEmpty()) {
+                val next = pendingEvents.removeFirst()
+                val before = loop.state
+                loop.handle(next).forEach { perform(it) }
+                if (loop.state != before) onLoopStateChanged(loop.state)
+            }
+        } finally {
+            dispatching = false
+        }
+    }
+
+    private fun perform(effect: LoopEffect) {
+        when (effect) {
+            LoopEffect.BringStageToFront -> bringStageToFront()
+            LoopEffect.SendAudioStart -> sendAudioStart()
+            LoopEffect.StartStreaming -> streaming = true
+            LoopEffect.StopStreaming -> streaming = false
+            LoopEffect.SendAudioEnd -> socket.send(AUDIO_END)
+            LoopEffect.SendCancel -> socket.send(CANCEL)
+            is LoopEffect.SetMicMode -> setMicMode(effect.mode)
+            is LoopEffect.ShowMicLevel -> showMicLevel(effect.on)
+            LoopEffect.NotifyStageUnavailable -> Notifications.postStageUnavailable(this)
+        }
+    }
+
+    private fun onLoopStateChanged(state: LoopState) {
+        val nowMs = now()
+        lastActiveMs = nowMs
+        gate.onLoopState(state)?.let { applyPhrases(it) }
+        if (state == LoopState.IDLE || state == LoopState.LISTENING) replyAudioSeen = false
+        if (state == LoopState.SPEAKING) lastPlaybackEventMs = nowMs
+        // A turn that ended before the stage was ready has nothing left to show
+        if (state == LoopState.IDLE && !pageReady) pageQueue.clear()
+    }
+
+    private fun onTick() {
+        val nowMs = now()
+        dispatch(LoopEvent.Tick(nowMs))
+        if (loop.state == LoopState.SPEAKING && speakingStalled(lastPlaybackEventMs, nowMs)) {
+            Log.w(TAG, "no playback event from the page while speaking; dropping the turn")
+            dispatch(LoopEvent.PageDetached)
+        }
+        if (loop.state != LoopState.IDLE) lastActiveMs = nowMs
+        val current = host ?: return
+        val on = keepScreenOn(settings.screenOffMinutes, lastActiveMs, nowMs)
+        if (on != screenOnSent) {
+            screenOnSent = on
+            current.setKeepScreenOn(on)
+        }
+    }
+
+    private fun sendAudioStart() {
+        if (!socket.send(AUDIO_START)) {
+            Log.w(TAG, "wake phrase heard but the backend is not connected")
+            ring.clear()
+            dispatch(LoopEvent.Disconnected)
+            return
+        }
+        val buffered = ring.drain()
+        var offset = 0
+        while (offset < buffered.size) {
+            val end = minOf(offset + FRAME_SAMPLES, buffered.size)
+            socket.sendBinary(buffered.copyOfRange(offset, end).toPcm16Le())
+            offset = end
+        }
+    }
+
+    private fun setMicMode(mode: MicMode) {
+        val previous = micMode
+        micMode = mode
+        when (mode) {
+            MicMode.WAKE_ONLY, MicMode.WAKE_DURING_PLAYBACK -> wake?.reset()
+            MicMode.SPEECH -> {
+                speech?.reset()
+                // Audio captured while paused or during playback is the reply, not the owner
+                if (previous == MicMode.PAUSED || previous == MicMode.WAKE_DURING_PLAYBACK) ring.clear()
+            }
+            MicMode.PAUSED -> {}
+        }
+    }
+
+    private fun showMicLevel(on: Boolean) {
+        if (on == micLevelShown) return
+        micLevelShown = on
+        levelSum = 0.0
+        levelSamples = 0
+        if (on) {
+            worker.postDelayed(postMicLevel, MIC_LEVEL_MS)
+        } else {
+            worker.removeCallbacks(postMicLevel)
+            deliverLive(BridgeEnvelope.mic(null))
+        }
+    }
+
+    private fun bringStageToFront() {
+        val intent = Intent(this, StageActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        try {
+            // Allowed from the background because the app holds "Display over other apps"
+            startActivity(intent)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "cannot bring the stage to the front: ${e.message}")
+        }
+        wakeScreen()
+    }
+
+    /** Turns the screen on for a few seconds, until the stage activity keeps it on itself. */
+    private fun wakeScreen() {
+        val power = getSystemService(PowerManager::class.java)
+        // SCREEN_BRIGHT_WAKE_LOCK is deprecated for apps that can use FLAG_KEEP_SCREEN_ON, but a
+        // service has no window; ACQUIRE_CAUSES_WAKEUP turns the screen on when the lock is taken
+        @Suppress("DEPRECATION")
+        val lock = power.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "companion:wake",
+        )
+        lock.acquire(WAKE_SCREEN_MS)
+    }
+
+    private fun updateNotification() {
+        val text = notificationText(activePhrases?.size, phrasesRejected, micDown)
+        if (text == notificationText) return
+        notificationText = text
+        Notifications.updateListening(this, text)
+    }
+
+    private fun now(): Long = SystemClock.elapsedRealtime()
+
+    private companion object {
+        const val TAG = "CompanionService"
+        const val WAKE_TAG = "CompanionWake"
+        const val DEFAULT_DEVICE = "Stage"
+        const val TICK_MS = 100L
+        const val MIC_LEVEL_MS = 33L
+        const val WAKE_SCREEN_MS = 5_000L
+        const val PAGE_QUEUE_MAX = 1_000
+        val MIC_RETRY_MS = listOf(1_000L, 2_000L, 5_000L, 10_000L, 30_000L)
+        const val AUDIO_START = """{"type":"audio_start","sample_rate":16000}"""
+        const val AUDIO_END = """{"type":"audio_end"}"""
+        const val CANCEL = """{"type":"cancel"}"""
+    }
+}
