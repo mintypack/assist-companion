@@ -54,11 +54,18 @@ class SherpaWakeWordEngine(assets: AssetManager) : WakeWordEngine {
                     joiner = "$KWS_DIR/joiner-$KWS_MODEL",
                 ),
                 tokens = "$KWS_DIR/tokens.txt",
-                modelType = "zipformer2",
+                // Empty lets sherpa-onnx read the model type from the model file, as the Python API does
+                modelType = "",
                 numThreads = 1,
             ),
+            maxActivePaths = 4,
             // sherpa-onnx requires a default keywords file; it is empty so only the phrases given to setPhrases are active
             keywordsFile = "wake/keywords.txt",
+            // The Python API's defaults, with which the model was checked on recorded audio; the Kotlin
+            // defaults differ (score 1.5, two trailing blanks). Each keyword line sets its own threshold.
+            keywordsScore = 1.0f,
+            keywordsThreshold = 0.25f,
+            numTrailingBlanks = 1,
         ),
     )
     private var stream: OnlineStream? = null
@@ -91,11 +98,14 @@ class SherpaWakeWordEngine(assets: AssetManager) : WakeWordEngine {
         active.acceptWaveform(frame.toFloatSamples(), SAMPLE_RATE)
         while (spotter.isReady(active)) {
             spotter.decode(active)
+            // A detection is reported by the decode that found it; a later decode in the same loop would hide it
+            if (spotter.getResult(active).keyword.isNotEmpty()) {
+                // Clears the decoder state so the same utterance is not reported again
+                spotter.reset(active)
+                return true
+            }
         }
-        if (spotter.getResult(active).keyword.isEmpty()) return false
-        // Clears the decoder state so the same utterance is not reported again
-        spotter.reset(active)
-        return true
+        return false
     }
 
     @Synchronized
