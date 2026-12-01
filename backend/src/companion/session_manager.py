@@ -14,6 +14,8 @@ from companion.mcp_manager import McpTool, ServerStatus
 from companion.memory import MemorySnapshot, MemoryStore
 from companion.prompt import build_prompt_sections, build_system_prompt
 from companion.registry import ToolHandler, ToolRegistry, ToolSpec, deferred_index
+from companion.reminder_tools import reminder_tools
+from companion.reminders import ReminderStore
 from companion.sessions import SessionStore, Summary
 from companion.tool_usage import ToolUsage
 
@@ -155,6 +157,7 @@ class SessionManager:
         clock: Callable[[], datetime] = utc_now,
         summary_timeout: float = 30,
         cards: CardBoard | None = None,
+        reminders: ReminderStore | None = None,
     ) -> None:
         self.config = config
         self.llm = llm
@@ -164,6 +167,7 @@ class SessionManager:
         self.usage = usage
         self.memory = memory
         self.cards = cards if cards is not None else CardBoard()
+        self.reminders = reminders
         self._clock = clock
         self._summary_timeout = summary_timeout
         self._current: Session | None = None
@@ -261,6 +265,10 @@ class SessionManager:
             registry.register(spec, loaded=True)
         registry.register(datetime_tool(ZoneInfo(self.config.timezone), self._clock), loaded=True)
         registry.register(show_card_tool(self.cards), loaded=True)
+        if self.reminders is not None:
+            tz = ZoneInfo(self.config.timezone)
+            for spec in reminder_tools(self.reminders, tz, self._clock):
+                registry.register(spec, loaded=True)
         return registry
 
     def _classify(self, tools: list[McpTool]) -> dict[str, ToolState]:

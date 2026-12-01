@@ -21,6 +21,25 @@ def _voice_block(emotions: tuple[str, ...]) -> str:
     return "\n".join(lines)
 
 
+def _reminder_block() -> str:
+    return "\n".join(
+        [
+            "## Reminders and timers",
+            "Use the reminder tools for anything the owner wants to hear about later. When they "
+            'ask vaguely ("a few times a day"), suggest concrete times and confirm before '
+            "creating. Timers are for durations "
+            '("5 minutes for the stove"); use kind "timer" with in_minutes.',
+            'A user message starting with "[Reminder due" or "[Reminders due" comes from the '
+            "reminder system, not the owner: tell the owner about it now, briefly and in your "
+            "own words; several at once go in one short reply. Do not mark it done yourself; "
+            "wait for the owner's answer. If the owner wants a delivered one-off reminder again "
+            "later, create a new one.",
+            "If the reminder looks like a task and you have to-do list tools, ask whether to "
+            "add it there too.",
+        ]
+    )
+
+
 def _join(sections: list[str]) -> str:
     return "\n\n".join(section for section in sections if section)
 
@@ -50,7 +69,9 @@ def build_prompt_sections(
     if session_note.strip():
         note = f"## Earlier in this session\n{session_note.strip()}"
     return {
-        "system": _join([character.persona.strip(), _voice_block(character.emotions)]),
+        "system": _join(
+            [character.persona.strip(), _voice_block(character.emotions), _reminder_block()]
+        ),
         "memory": _join(memory),
         "summaries": recent,
         "tool_index": tool_index,

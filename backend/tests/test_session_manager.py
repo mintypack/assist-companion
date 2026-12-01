@@ -3,6 +3,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from fakes import FakeLLM
@@ -11,6 +12,7 @@ from companion.character import Character
 from companion.config import Config, LLMConfig, McpServerConfig
 from companion.mcp_manager import McpTool, ServerStatus, ToolInfo
 from companion.memory import MemoryStore
+from companion.reminders import ReminderStore
 from companion.session_manager import SUMMARY_FAILED, SessionManager, transcript_text
 from companion.sessions import SessionStore
 from companion.tool_usage import ToolUsage
@@ -74,6 +76,7 @@ def manager(
     servers: dict[str, McpServerConfig] | None = None,
     clock: Clock | None = None,
     summary_timeout: float = 30,
+    reminders: ReminderStore | None = None,
 ) -> SessionManager:
     data = tmp_path / "data"
     config = Config(
@@ -90,6 +93,7 @@ def manager(
         memory=MemoryStore(data / "memory", user_max_chars=1500, memory_max_chars=2500),
         clock=clock or Clock(NOW),
         summary_timeout=summary_timeout,
+        reminders=reminders,
     )
 
 
@@ -184,6 +188,18 @@ def test_loaded_set_always_all_promoted(tmp_path):
         ("cal__list", "cal", "all", 0),
         ("web__search", "web", "promoted", 3),
     ]
+
+
+def test_reminder_tools_are_always_loaded_when_store_given(tmp_path):
+    store = ReminderStore(tmp_path / "reminders.json", ZoneInfo("UTC"))
+    m = manager(tmp_path, FakeLLM([]), reminders=store)
+    states = {e["name"]: e["state"] for e in m.tool_states()}
+    names = ("create", "list", "done", "cancel", "snooze")
+    assert all(states[f"reminder_{n}"] == "always" for n in names)
+    registered = {spec.name for spec in m.current().registry.loaded_specs()}
+    assert "reminder_create" in registered
+    plain = {e["name"] for e in manager(tmp_path, FakeLLM([])).tool_states()}
+    assert "reminder_create" not in plain
 
 
 def test_tool_states_include_builtins_and_disabled(tmp_path):
