@@ -42,7 +42,7 @@ class BackendSocket(
     }
 
     // Guarded by lock
-    private var webSocketUrl = ""
+    private var request: Request? = null
     private var token = ""
     private var device = ""
     private var socket: WebSocket? = null
@@ -51,14 +51,24 @@ class BackendSocket(
     private var pendingRetry: ScheduledFuture<*>? = null
     private var generation = 0
 
-    fun connect(backendUrl: String, token: String, device: String) {
+    /**
+     * Connects to [backendUrl], closing any earlier socket. Returns false, and stays closed, when
+     * OkHttp cannot parse the address.
+     */
+    fun connect(backendUrl: String, token: String, device: String): Boolean {
         synchronized(lock) {
             stopCurrent()
-            this.webSocketUrl = toWebSocketUrl(backendUrl)
             this.token = token
             this.device = device
             failedAttempts = 0
+            request = try {
+                Request.Builder().url(toWebSocketUrl(backendUrl)).build()
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+            if (request == null) return false
             openSocket()
+            return true
         }
     }
 
@@ -99,8 +109,8 @@ class BackendSocket(
     }
 
     private fun openSocket() {
-        val request = Request.Builder().url(webSocketUrl).build()
-        socket = client.newWebSocket(request, SocketListener())
+        val current = request ?: return
+        socket = client.newWebSocket(current, SocketListener())
     }
 
     private fun helloJson(): String {

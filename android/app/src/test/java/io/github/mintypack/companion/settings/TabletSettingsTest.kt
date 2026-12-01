@@ -140,4 +140,13 @@ class TabletSettingsTest {
         assertNull(TabletSettings.normalizeBackendUrl("ftp://x"))
         assertNull(TabletSettings.normalizeBackendUrl(""))
     }
+
+    @Test
+    fun normalizeRejectsOutOfRangePorts() {
+        assertNull(TabletSettings.normalizeBackendUrl("10.0.0.5:99999"))
+        assertNull(TabletSettings.normalizeBackendUrl("http://nas.lan:0"))
+        assertNull(TabletSettings.normalizeBackendUrl("http://nas.lan:65536"))
+        assertEquals("http://nas.lan:65535", TabletSettings.normalizeBackendUrl("nas.lan:65535"))
+        assertEquals("http://nas.lan:1", TabletSettings.normalizeBackendUrl("nas.lan:1"))
+    }
 }

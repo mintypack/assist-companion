@@ -170,9 +170,15 @@ class SetupActivity : Activity() {
             status.setText(R.string.setup_invalid)
             return
         }
+        val request = try {
+            Request.Builder().url("$url/api/stage/character").build()
+        } catch (e: IllegalArgumentException) {
+            // OkHttp rejects an address that normalizing let through
+            status.setText(R.string.setup_invalid)
+            return
+        }
         status.setText(R.string.setup_checking)
         checkButton.isEnabled = false
-        val request = Request.Builder().url("$url/api/stage/character").build()
         check = http.newCall(request).also {
             it.enqueue(object : Callback {
                 // OkHttp calls these on its own thread

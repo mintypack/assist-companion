@@ -51,18 +51,27 @@ class WakeConfigPoller(
     }
 
     // Guarded by lock
-    private var characterUrl: String? = null
+    private var characterRequest: Request? = null
     private var lastList: List<WakePhrase>? = null
     private var polling: ScheduledFuture<*>? = null
     private var generation = 0
 
-    /** Starts polling the backend; the first fetch happens immediately. */
-    fun start(backendUrl: String) {
+    /**
+     * Starts polling the backend; the first fetch happens immediately. Returns false, and does not
+     * poll, when OkHttp cannot parse the address.
+     */
+    fun start(backendUrl: String): Boolean {
         synchronized(lock) {
             stopPolling()
-            characterUrl = backendUrl.trimEnd('/') + "/api/stage/character"
+            characterRequest = try {
+                Request.Builder().url(backendUrl.trimEnd('/') + "/api/stage/character").build()
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+            if (characterRequest == null) return false
             lastList = null
             polling = timer.scheduleWithFixedDelay({ fetch() }, 0, periodMs, TimeUnit.MILLISECONDS)
+            return true
         }
     }
 
@@ -79,17 +88,17 @@ class WakeConfigPoller(
         generation++
         polling?.cancel(false)
         polling = null
-        characterUrl = null
+        characterRequest = null
     }
 
     private fun fetch() {
-        val url: String
+        val request: Request
         val fetchGeneration: Int
         synchronized(lock) {
-            url = characterUrl ?: return
+            request = characterRequest ?: return
             fetchGeneration = generation
         }
-        client.newCall(Request.Builder().url(url).build()).enqueue(object : Callback {
+        client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 // The next poll or reconnect tries again
             }

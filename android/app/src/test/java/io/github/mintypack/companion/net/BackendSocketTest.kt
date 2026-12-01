@@ -144,4 +144,23 @@ class BackendSocketTest {
         assertFalse(newSocket().send("{}"))
         assertFalse(socket!!.sendBinary(byteArrayOf(1)))
     }
+
+    @Test
+    fun badStoredAddressIsRefusedWithoutThrowing() {
+        val bad = newSocket()
+        assertFalse(bad.connect("http://nas.lan:99999", "", "Desk"))
+        assertFalse(bad.connect("http://nas.lan:0", "", "Desk"))
+        assertFalse(bad.send("{}"))
+        assertNull(statuses.poll(200, TimeUnit.MILLISECONDS))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun goodAddressAfterABadOneConnects() {
+        upgrade(serverListener())
+        val backend = newSocket()
+        assertFalse(backend.connect("http://nas.lan:99999", "", "Desk"))
+        assertTrue(backend.connect(server.url("/").toString(), "", "Desk"))
+        assertEquals("open", status())
+    }
 }

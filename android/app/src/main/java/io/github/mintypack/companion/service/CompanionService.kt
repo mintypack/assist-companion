@@ -282,8 +282,10 @@ class CompanionService : Service() {
             poller.stop()
             return
         }
-        socket.connect(settings.backendUrl, settings.token, deviceName)
-        poller.start(settings.backendUrl)
+        val socketOk = socket.connect(settings.backendUrl, settings.token, deviceName)
+        val pollerOk = poller.start(settings.backendUrl)
+        // A stored address OkHttp cannot parse leaves the app offline until setup or the page saves a new one
+        if (!socketOk || !pollerOk) Log.w(TAG, "backend address is not usable: ${settings.backendUrl}")
     }
 
     private fun onSocketStatus(status: String) {

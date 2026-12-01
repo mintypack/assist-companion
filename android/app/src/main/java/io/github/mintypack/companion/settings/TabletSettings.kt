@@ -3,6 +3,7 @@ package io.github.mintypack.companion.settings
 import android.content.SharedPreferences
 import java.net.URI
 import java.net.URISyntaxException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -78,7 +79,9 @@ data class TabletSettings(
             )
         }
 
-        // Returns scheme://host[:port], or null if the input is not an http(s) host
+        private val PORT_RANGE = 1..65535
+
+        // Returns scheme://host[:port], or null if the input is not an http(s) host that OkHttp accepts
         fun normalizeBackendUrl(input: String): String? {
             val trimmed = input.trim()
             if (trimmed.isEmpty()) return null
@@ -92,8 +95,11 @@ data class TabletSettings(
             if (scheme != "http" && scheme != "https") return null
             val host = uri.host
             if (host.isNullOrEmpty()) return null
+            if (uri.port != -1 && uri.port !in PORT_RANGE) return null
             val port = if (uri.port == -1) "" else ":${uri.port}"
-            return "$scheme://$host$port"
+            val normalized = "$scheme://$host$port"
+            // OkHttp throws on an address it cannot parse, so only those it parses are kept
+            return if (normalized.toHttpUrlOrNull() != null) normalized else null
         }
     }
 }

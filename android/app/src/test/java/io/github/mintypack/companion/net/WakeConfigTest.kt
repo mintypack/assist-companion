@@ -7,6 +7,7 @@ import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -83,5 +84,16 @@ class WakeConfigTest {
         assertNull(gate.onLoopState(LoopState.SPEAKING))
         assertEquals(list, gate.onLoopState(LoopState.IDLE))
         assertNull(gate.onLoopState(LoopState.IDLE))
+    }
+
+    @Test
+    fun badAddressIsRefusedAndAGoodOneStillPolls() {
+        server.enqueue(MockResponse.Builder().body(novaBody).build())
+        poller = WakeConfigPoller(client, { changes.add(it) }, periodMs = 3_600_000)
+        assertFalse(poller!!.start("http://nas.lan:99999"))
+        poller!!.refreshNow()
+        assertNull(changes.poll(200, TimeUnit.MILLISECONDS))
+        poller!!.start(server.url("/").toString())
+        assertEquals("hey nova", changes.poll(5, TimeUnit.SECONDS)!![0].text)
     }
 }
