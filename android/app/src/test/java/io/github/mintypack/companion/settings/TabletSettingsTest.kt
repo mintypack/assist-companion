@@ -1,0 +1,117 @@
+package io.github.mintypack.companion.settings
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class TabletSettingsTest {
+    @Test
+    fun defaultsMatchTheSpec() {
+        val settings = TabletSettings()
+        assertEquals("", settings.backendUrl)
+        assertEquals("", settings.token)
+        assertEquals(6, settings.followUpSeconds)
+        assertEquals(false, settings.listenWhileTalking)
+        assertEquals(Sensitivity.NORMAL, settings.sensitivity)
+        assertNull(settings.screenOffMinutes)
+        assertEquals(false, settings.kiosk)
+    }
+
+    @Test
+    fun jsonRoundTrips() {
+        val settings = TabletSettings(
+            backendUrl = "http://nas.lan:8765",
+            token = "secret",
+            followUpSeconds = 10,
+            listenWhileTalking = true,
+            sensitivity = Sensitivity.HIGH,
+            screenOffMinutes = 30,
+            kiosk = true,
+        )
+        assertEquals(settings, TabletSettings.fromJson(settings.toJson()))
+    }
+
+    @Test
+    fun nullScreenOffRoundTrips() {
+        val settings = TabletSettings(screenOffMinutes = null)
+        assertEquals(settings, TabletSettings.fromJson(settings.toJson()))
+    }
+
+    @Test
+    fun sensitivityIsLowercaseOnTheWire() {
+        val json = JSONObject(TabletSettings(sensitivity = Sensitivity.LOW).toJson())
+        assertEquals("low", json.getString("sensitivity"))
+    }
+
+    @Test
+    fun outOfRangeFollowUpFallsBack() {
+        val parsed = TabletSettings.fromJson("""{"followUpSeconds":99}""")
+        assertEquals(6, parsed.followUpSeconds)
+    }
+
+    @Test
+    fun outOfRangeFollowUpUsesGivenFallback() {
+        val parsed = TabletSettings.fromJson(
+            """{"followUpSeconds":-1}""",
+            fallback = TabletSettings(followUpSeconds = 12),
+        )
+        assertEquals(12, parsed.followUpSeconds)
+    }
+
+    @Test
+    fun unknownSensitivityFallsBack() {
+        val parsed = TabletSettings.fromJson("""{"sensitivity":"loud"}""")
+        assertEquals(Sensitivity.NORMAL, parsed.sensitivity)
+    }
+
+    @Test
+    fun outOfRangeScreenOffFallsBack() {
+        val parsed = TabletSettings.fromJson("""{"screenOffMinutes":500}""")
+        assertNull(parsed.screenOffMinutes)
+    }
+
+    @Test
+    fun validFieldsSurviveInvalidOnes() {
+        val parsed = TabletSettings.fromJson("""{"token":"abc","followUpSeconds":99,"kiosk":true}""")
+        assertEquals("abc", parsed.token)
+        assertEquals(6, parsed.followUpSeconds)
+        assertEquals(true, parsed.kiosk)
+    }
+
+    @Test
+    fun malformedJsonReturnsFallback() {
+        val fallback = TabletSettings(token = "keep")
+        assertEquals(fallback, TabletSettings.fromJson("not json", fallback))
+    }
+
+    @Test
+    fun wrongTypesFallBack() {
+        val parsed = TabletSettings.fromJson("""{"token":5,"kiosk":"yes","followUpSeconds":"3"}""")
+        assertEquals(TabletSettings(), parsed)
+    }
+
+    @Test
+    fun normalizeAddsSchemeAndKeepsPort() {
+        assertEquals("http://10.0.0.5:8765", TabletSettings.normalizeBackendUrl("10.0.0.5:8765"))
+    }
+
+    @Test
+    fun normalizeStripsPathAndTrailingSlash() {
+        assertEquals(
+            "http://nas.lan:8765",
+            TabletSettings.normalizeBackendUrl("http://nas.lan:8765/stage/"),
+        )
+    }
+
+    @Test
+    fun normalizeKeepsHttps() {
+        assertEquals("https://nas.lan", TabletSettings.normalizeBackendUrl(" https://nas.lan/ "))
+    }
+
+    @Test
+    fun normalizeRejectsOtherSchemesAndEmpty() {
+        assertNull(TabletSettings.normalizeBackendUrl("ftp://x"))
+        assertNull(TabletSettings.normalizeBackendUrl(""))
+    }
+}

@@ -1,0 +1,105 @@
+package io.github.mintypack.companion.settings
+
+import android.content.SharedPreferences
+import java.net.URI
+import java.net.URISyntaxException
+import org.json.JSONException
+import org.json.JSONObject
+
+enum class Sensitivity(val wireName: String) {
+    LOW("low"),
+    NORMAL("normal"),
+    HIGH("high"),
+}
+
+data class TabletSettings(
+    val backendUrl: String = "",
+    val token: String = "",
+    val followUpSeconds: Int = 6,
+    val listenWhileTalking: Boolean = false,
+    val sensitivity: Sensitivity = Sensitivity.NORMAL,
+    val screenOffMinutes: Int? = null,
+    val kiosk: Boolean = false,
+) {
+    fun toJson(): String = toJsonObject().toString()
+
+    fun toJsonObject(): JSONObject = JSONObject()
+        .put("backendUrl", backendUrl)
+        .put("token", token)
+        .put("followUpSeconds", followUpSeconds)
+        .put("listenWhileTalking", listenWhileTalking)
+        .put("sensitivity", sensitivity.wireName)
+        .put("screenOffMinutes", screenOffMinutes ?: JSONObject.NULL)
+        .put("kiosk", kiosk)
+
+    companion object {
+        private val FOLLOW_UP_RANGE = 0..30
+        private val SCREEN_OFF_RANGE = 1..240
+
+        // Keeps each valid field and takes the fallback's value for missing or invalid ones
+        fun fromJson(json: String, fallback: TabletSettings = TabletSettings()): TabletSettings {
+            val obj = try {
+                JSONObject(json)
+            } catch (e: JSONException) {
+                return fallback
+            }
+            return fromJsonObject(obj, fallback)
+        }
+
+        fun fromJsonObject(obj: JSONObject, fallback: TabletSettings = TabletSettings()): TabletSettings {
+            val followUp = obj.opt("followUpSeconds")
+            val screenOff = obj.opt("screenOffMinutes")
+            val sensitivity = Sensitivity.entries.firstOrNull { it.wireName == obj.opt("sensitivity") }
+            return TabletSettings(
+                backendUrl = obj.opt("backendUrl") as? String ?: fallback.backendUrl,
+                token = obj.opt("token") as? String ?: fallback.token,
+                followUpSeconds = if (followUp is Int && followUp in FOLLOW_UP_RANGE) {
+                    followUp
+                } else {
+                    fallback.followUpSeconds
+                },
+                listenWhileTalking = obj.opt("listenWhileTalking") as? Boolean ?: fallback.listenWhileTalking,
+                sensitivity = sensitivity ?: fallback.sensitivity,
+                screenOffMinutes = when {
+                    obj.has("screenOffMinutes") && obj.isNull("screenOffMinutes") -> null
+                    screenOff is Int && screenOff in SCREEN_OFF_RANGE -> screenOff
+                    else -> fallback.screenOffMinutes
+                },
+                kiosk = obj.opt("kiosk") as? Boolean ?: fallback.kiosk,
+            )
+        }
+
+        // Returns scheme://host[:port], or null if the input is not an http(s) host
+        fun normalizeBackendUrl(input: String): String? {
+            val trimmed = input.trim()
+            if (trimmed.isEmpty()) return null
+            val withScheme = if (trimmed.contains("://")) trimmed else "http://$trimmed"
+            val uri = try {
+                URI(withScheme)
+            } catch (e: URISyntaxException) {
+                return null
+            }
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host
+            if (host.isNullOrEmpty()) return null
+            val port = if (uri.port == -1) "" else ":${uri.port}"
+            return "$scheme://$host$port"
+        }
+    }
+}
+
+class TabletSettingsStore(private val prefs: SharedPreferences) {
+    fun load(): TabletSettings {
+        val json = prefs.getString(KEY, null) ?: return TabletSettings()
+        return TabletSettings.fromJson(json)
+    }
+
+    fun save(settings: TabletSettings) {
+        prefs.edit().putString(KEY, settings.toJson()).apply()
+    }
+
+    private companion object {
+        const val KEY = "settings"
+    }
+}
