@@ -58,7 +58,10 @@ def write_paths(
     paths.data.mkdir(exist_ok=True)
     if secrets is not None:
         (paths.data / "secrets.yaml").write_text(yaml.safe_dump(secrets))
-    shutil.copytree(EXAMPLES / "characters", paths.characters, dirs_exist_ok=True)
+    # Copy only the committed default pack so local, git-excluded packs do not change results
+    shutil.copytree(
+        EXAMPLES / "characters" / "default", paths.characters / "default", dirs_exist_ok=True
+    )
     return paths
 
 
