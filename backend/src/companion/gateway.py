@@ -211,6 +211,12 @@ class Connection:
         elif runtime.error is not None:
             self._send_soon(not_configured(runtime.error))
 
+    def reattach(self, runtime: Runtime) -> None:
+        """Attach to a reloaded runtime and tell the client which character it runs."""
+        if runtime.sessions is not None and not self.broken.is_set():
+            self._send_soon({"type": "character", "id": runtime.sessions.character.id})
+        self.attach(runtime)
+
     def detach(self) -> None:
         if self._unsubscribe is not None:
             self._unsubscribe()
@@ -409,7 +415,7 @@ def create_app(holder: RuntimeHolder) -> FastAPI:
         if hello is not None:
             connection.apply_hello(hello)
         await connection.send(IDLE)
-        remove_hook = holder.add_reload_hook(connection.attach)
+        remove_hook = holder.add_reload_hook(connection.reattach)
         connection.attach(holder.current)
         reader = asyncio.create_task(read_messages(websocket, connection), name="ws-reader")
         broken = asyncio.create_task(connection.broken.wait(), name="ws-broken")

@@ -164,6 +164,11 @@ export interface NotifyMessage {
   texts: string[];
 }
 
+export interface CharacterMessage {
+  type: "character";
+  id: string;
+}
+
 export type ServerMessage =
   | StateMessage
   | ReplyText
@@ -178,7 +183,8 @@ export type ServerMessage =
   | Transcript
   | RemindersMessage
   | AlarmMessage
-  | NotifyMessage;
+  | NotifyMessage
+  | CharacterMessage;
 
 export interface Framing {
   landscape: FramingName;

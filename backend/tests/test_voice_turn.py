@@ -410,6 +410,9 @@ def test_cancel_mid_synthesis(tmp_path):
     assert state.inputs == [reply]
 
 
+CHARACTER = {"type": "character", "id": "default"}
+
+
 def test_reload_during_voice_turn(tmp_path):
     gate = asyncio.Event()
     state = SpeechState(transcript="what time is it")
@@ -424,12 +427,13 @@ def test_reload_during_voice_turn(tmp_path):
         save_same_config(client, paths)
         assert a.receive_json() == STOP
         assert a.receive_json() == IDLE
+        assert a.receive_json() == CHARACTER
         a.send_json(AUDIO_START)
         assert a.receive_json() == LISTENING
         a.send_bytes(FRAMES[0])
         save_same_config(client, paths)
         a.send_json(AUDIO_END)
-        assert drain(a) == [IDLE]
+        assert drain(a) == [CHARACTER, IDLE]
     assert len(state.uploads) == 1
     assert len(llm.stream_calls) == 1
     assert not gate.is_set()

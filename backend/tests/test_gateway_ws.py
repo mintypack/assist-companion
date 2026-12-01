@@ -145,9 +145,22 @@ def test_reload_resubscribes_open_sockets(tmp_path):
 
         paths.config.write_text(VALID)
         client.portal.call(holder.reload)
+        assert ws.receive_json() == {"type": "character", "id": "default"}
         ws.send_json({"type": "text", "text": "c"})
         got = [ws.receive_json() for _ in range(3)]
         assert got == [THINKING, {"type": "reply_text", "delta": "two"}, IDLE]
+
+
+def test_reload_tells_open_sockets_the_active_character(tmp_path):
+    client, _ = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client, client.websocket_connect(WS_URL) as ws:
+        holder = client.app.state.holder  # type: ignore[attr-defined]
+        assert client.portal is not None
+        assert ws.receive_json() == IDLE
+        client.portal.call(holder.reload)
+        assert ws.receive_json() == {"type": "character", "id": "default"}
+        ws.send_json({"type": "probe"})
+        assert ws.receive_json() == {"type": "error", "message": "bad message"}
 
 
 class StalledSocket:
@@ -595,6 +608,7 @@ def test_reminders_list_sent_again_after_reload(tmp_path):
         assert ws.receive_json() == IDLE
         assert ws.receive_json()["type"] == "reminders"
         client.portal.call(holder.reload)
+        assert ws.receive_json() == {"type": "character", "id": "default"}
         assert ws.receive_json()["type"] == "reminders"
 
 

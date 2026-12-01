@@ -101,6 +101,11 @@ async function boot(): Promise<void> {
 
   const handlers = {
     onMessage: (m: ServerMessage) => {
+      // The settings page switched characters: load the page again to show the new one.
+      if (m.type === "character" && m.id !== info.id) {
+        location.reload();
+        return;
+      }
       panel?.logIn(m);
       stage.handle(m);
       panel?.handle(m);
