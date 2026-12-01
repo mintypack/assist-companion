@@ -15,6 +15,9 @@ export interface ToneOut {
 
 const MEDIA_LIST_URL = "/api/stage/alarm-media";
 const VIDEO_FILE = /\.(mp4|webm)$/i;
+// A 1x1 transparent GIF; without a poster Android WebView draws a play icon until the first frame.
+const BLANK_POSTER =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 const BEEP_FREQUENCY = 880;
 const BEEP_SECONDS = 0.15;
 const BEEP_GAP_SECONDS = 0.1;
@@ -83,7 +86,7 @@ export class Ring implements RingControl {
 
   private startMedia(file: string): void {
     const media = VIDEO_FILE.test(file)
-      ? Object.assign(document.createElement("video"), { playsInline: true })
+      ? Object.assign(document.createElement("video"), { playsInline: true, poster: BLANK_POSTER })
       : document.createElement("audio");
     media.loop = true;
     media.src = file;

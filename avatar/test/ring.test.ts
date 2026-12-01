@@ -65,6 +65,8 @@ describe("Ring", () => {
     await vi.advanceTimersByTimeAsync(0);
     const [video] = played;
     expect(video).toBeInstanceOf(HTMLVideoElement);
+    // A transparent poster hides the Android WebView default play icon before the first frame.
+    expect((video as HTMLVideoElement).poster).toMatch(/^data:image\/gif;base64,/);
     expect(ring.videoElement()).toBeNull();
     video?.dispatchEvent(new Event("playing"));
     expect(ring.videoElement()).toBe(video);
