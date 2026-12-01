@@ -139,14 +139,18 @@ def parse_message(raw: str) -> dict[str, Any] | None:
         fields = (message.get("device"), message.get("token"))
         if not all(f is None or isinstance(f, str) for f in fields):
             return None
-        stage = message.get("stage")
-        return message if stage is None or isinstance(stage, bool) else None
+        flags = (message.get("stage"), message.get("app"))
+        return message if all(f is None or isinstance(f, bool) for f in flags) else None
     if kind == "text":
         text = message.get("text")
         return message if isinstance(text, str) and text.strip() else None
     if kind == "audio_start":
         rate = message.get("sample_rate")
         return message if isinstance(rate, int) and rate == INPUT_SAMPLE_RATE else None
+    if kind == "reminder_action":
+        reminder_id = message.get("id")
+        valid_id = isinstance(reminder_id, str) and reminder_id.strip()
+        return message if valid_id and message.get("action") in ("done", "snooze") else None
     if kind in ("cancel", "audio_end"):
         return message
     return None
@@ -192,6 +196,7 @@ class Connection:
 
     def apply_hello(self, message: dict[str, Any]) -> None:
         self.stage = message.get("stage") is True
+        self.app = message.get("app") is True
         self.device = message.get("device")
 
     def attach(self, runtime: Runtime) -> None:
@@ -201,6 +206,8 @@ class Connection:
         self._runtime = runtime
         if runtime.turns is not None:
             self._unsubscribe = runtime.turns.subscribe(self)
+            if runtime.scheduler is not None:
+                self._send_soon(runtime.scheduler.list_message())
         elif runtime.error is not None:
             self._send_soon(not_configured(runtime.error))
 
@@ -221,6 +228,11 @@ class Connection:
             return
         if message["type"] == "hello":
             self.apply_hello(message)
+            return
+        if message["type"] == "reminder_action":
+            scheduler = self._runtime.scheduler if self._runtime is not None else None
+            if scheduler is not None:
+                await scheduler.action(message["id"], message["action"])
             return
         if message["type"] == "audio_start":
             await self._start_utterance()

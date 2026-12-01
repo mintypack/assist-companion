@@ -8,6 +8,7 @@ export interface Hello {
   type: "hello";
   device?: string;
   stage?: boolean;
+  app?: boolean;
   token?: string;
 }
 
@@ -29,7 +30,13 @@ export interface AudioEnd {
   type: "audio_end";
 }
 
-export type ClientMessage = Hello | TextMessage | Cancel | AudioStart | AudioEnd;
+export interface ReminderAction {
+  type: "reminder_action";
+  id: string;
+  action: "done" | "snooze";
+}
+
+export type ClientMessage = Hello | TextMessage | Cancel | AudioStart | AudioEnd | ReminderAction;
 
 export interface StateMessage {
   type: "state";
@@ -124,6 +131,39 @@ export interface Transcript {
   text: string;
 }
 
+export interface RepeatInfo {
+  times: string[];
+  days: string[];
+}
+
+export interface ReminderItem {
+  id: string;
+  kind: "reminder" | "timer";
+  text: string;
+  due: string;
+  repeat: RepeatInfo | null;
+  important: boolean;
+  status: "pending" | "snoozed" | "ringing";
+}
+
+export interface RemindersMessage {
+  type: "reminders";
+  now: string;
+  items: ReminderItem[];
+}
+
+export interface AlarmMessage {
+  type: "alarm";
+  id: string;
+}
+
+export interface NotifyMessage {
+  type: "notify";
+  kind: "reminder" | "timer";
+  ids: string[];
+  texts: string[];
+}
+
 export type ServerMessage =
   | StateMessage
   | ReplyText
@@ -135,7 +175,10 @@ export type ServerMessage =
   | Stop
   | StandDown
   | Timing
-  | Transcript;
+  | Transcript
+  | RemindersMessage
+  | AlarmMessage
+  | NotifyMessage;
 
 export interface Framing {
   landscape: FramingName;

@@ -569,3 +569,109 @@ def test_hello_stage_must_be_bool(tmp_path):
 )
 def test_parse_audio_messages(message, accepted):
     assert (parse_message(json.dumps(message)) is not None) is accepted
+
+
+def reminder_items(message: dict[str, Any]) -> list[str]:
+    assert message["type"] == "reminders"
+    return [item["text"] for item in message["items"]]
+
+
+@pytest.mark.reminder_frames
+def test_reminders_list_sent_on_connect(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json() == IDLE
+        message = ws.receive_json()
+        assert message["type"] == "reminders"
+        assert message["items"] == []
+        assert isinstance(message["now"], str)
+
+
+@pytest.mark.reminder_frames
+def test_reminders_list_sent_again_after_reload(tmp_path):
+    client = app_client(tmp_path, FakeLLM([]))
+    with client, client.websocket_connect(WS_URL) as ws:
+        holder = client.app.state.holder  # type: ignore[attr-defined]
+        assert client.portal is not None
+        assert ws.receive_json() == IDLE
+        assert ws.receive_json()["type"] == "reminders"
+        client.portal.call(holder.reload)
+        assert ws.receive_json()["type"] == "reminders"
+
+
+def test_hello_app_flag_is_stored_and_bad_type_rejected(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        ws.receive_json()
+        ws.send_json({"type": "hello", "stage": True, "app": True})
+        ws.send_json({"type": "hello", "app": "yes"})
+        assert ws.receive_json() == BAD
+    assert gateway.parse_message('{"type":"hello","app":true}') is not None
+    assert gateway.parse_message('{"type":"hello"}') is not None
+    assert gateway.parse_message('{"type":"hello","app":1}') is None
+
+
+@pytest.mark.anyio
+async def test_apply_hello_sets_app_from_hello():
+    connection = gateway.Connection(cast(WebSocket, None))
+    assert connection.app is False
+    connection.apply_hello({"type": "hello", "app": True})
+    assert connection.app is True
+    connection.apply_hello({"type": "hello"})
+    assert connection.app is False
+
+
+@pytest.mark.reminder_frames
+def test_reminder_action_done_removes_and_broadcasts(tmp_path):
+    with (
+        app_client(tmp_path, FakeLLM([])) as client,
+        client.websocket_connect(WS_URL) as a,
+        client.websocket_connect(WS_URL) as b,
+    ):
+        holder = client.app.state.holder  # type: ignore[attr-defined]
+        store = holder.current.reminders
+        assert client.portal is not None
+        for ws in (a, b):
+            assert ws.receive_json() == IDLE
+            assert reminder_items(ws.receive_json()) == []
+        item = client.portal.call(lambda: store.create("call mom", in_minutes=60))
+        for ws in (a, b):
+            assert reminder_items(ws.receive_json()) == ["call mom"]
+        a.send_json({"type": "reminder_action", "id": item.id, "action": "done"})
+        for ws in (a, b):
+            assert reminder_items(ws.receive_json()) == []
+        assert store.all() == []
+
+
+@pytest.mark.reminder_frames
+def test_reminder_action_unknown_id_is_ignored(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json() == IDLE
+        assert ws.receive_json()["type"] == "reminders"
+        ws.send_json({"type": "reminder_action", "id": "r99", "action": "done"})
+        ws.send_text("probe")
+        assert ws.receive_json() == BAD
+
+
+def test_reminder_action_bad_fields_get_bad_message(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        ws.receive_json()
+        for message in (
+            {"type": "reminder_action", "action": "done"},
+            {"type": "reminder_action", "id": "  ", "action": "done"},
+            {"type": "reminder_action", "id": 3, "action": "done"},
+            {"type": "reminder_action", "id": "r1", "action": "stop"},
+            {"type": "reminder_action", "id": "r1"},
+        ):
+            ws.send_json(message)
+            assert ws.receive_json() == BAD
+
+
+def test_reminder_action_without_scheduler_is_ignored(tmp_path):
+    with (
+        app_client(tmp_path, FakeLLM([]), config_text="llm: {}\n") as client,
+        client.websocket_connect(WS_URL) as ws,
+    ):
+        ws.receive_json()
+        assert ws.receive_json()["type"] == "error"
+        ws.send_json({"type": "reminder_action", "id": "r1", "action": "done"})
+        ws.send_text("probe")
+        assert ws.receive_json() == BAD

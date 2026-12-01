@@ -17,7 +17,8 @@ from fastapi.testclient import TestClient
 from fixtures import http_server, models_server, oauth_server, speech_server
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
-from starlette.types import ASGIApp
+from starlette.testclient import WebSocketTestSession
+from starlette.types import ASGIApp, Message
 
 from companion.gateway import create_app
 from companion.llm import LLMClient
@@ -31,6 +32,23 @@ from companion.speech import Synthesizer
 def clear_access_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
     monkeypatch.delenv("WS_TOKEN", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def skip_reminder_frames(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide the reminders list a socket gets on connect, unless the test is marked to see it."""
+    if request.node.get_closest_marker("reminder_frames") is not None:
+        return
+    receive = WebSocketTestSession.receive
+
+    def receive_other_frames(self: WebSocketTestSession) -> Message:
+        while True:
+            frame = receive(self)
+            text = frame.get("text")
+            if text is None or json.loads(text).get("type") != "reminders":
+                return frame
+
+    monkeypatch.setattr(WebSocketTestSession, "receive", receive_other_frames)
 
 
 EXAMPLES = Path(__file__).parents[2] / "examples"
