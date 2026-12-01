@@ -118,7 +118,13 @@ class SetupActivity : Activity() {
 
                 override fun onResponse(call: Call, response: Response) {
                     val code = response.code
-                    val body = response.use { if (it.isSuccessful) it.body.string() else null }
+                    val body = try {
+                        response.use { if (it.isSuccessful) it.body.string() else null }
+                    } catch (e: IOException) {
+                        // The connection broke while the body was read
+                        onFailure(call, e)
+                        return
+                    }
                     runOnUiThread {
                         when {
                             body == null -> checkFailed(getString(R.string.setup_http_error, code))

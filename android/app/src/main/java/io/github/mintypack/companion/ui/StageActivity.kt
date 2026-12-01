@@ -51,8 +51,14 @@ class StageActivity : Activity() {
     @Volatile
     private var binder: CompanionService.LocalBinder? = null
 
+    // URL of the page in the WebView, set on the main thread, read by the WebView's bridge thread
+    @Volatile
+    private var pageUrl = ""
+
     private var bound = false
     private var opened = false
+    // Also read by the WebView's bridge thread
+    @Volatile
     private var backendUrl = ""
     private lateinit var root: FrameLayout
     private lateinit var errorView: TextView
@@ -162,7 +168,10 @@ class StageActivity : Activity() {
             bound = false
         }
         binder = null
-        webView?.destroy()
+        webView?.let {
+            root.removeView(it)
+            it.destroy()
+        }
         webView = null
         super.onDestroy()
     }
@@ -180,8 +189,14 @@ class StageActivity : Activity() {
         view.settings.domStorageEnabled = true
         // Replies play without a tap first
         view.settings.mediaPlaybackRequiresUserGesture = false
-        // The page finds this object as window.CompanionApp
-        view.addJavascriptInterface(PageBridge { json -> binder?.fromPage(json) }, "CompanionApp")
+        // The page finds this object as window.CompanionApp. JavaScript interfaces are visible to every
+        // frame, so messages count only while the WebView shows the backend's own page; the stage
+        // page itself has no frames
+        val bridge = PageBridge(
+            isAllowed = { isBackendOrigin(pageUrl, backendUrl) },
+            onMessage = { json -> binder?.fromPage(json) },
+        )
+        view.addJavascriptInterface(bridge, "CompanionApp")
         view.webViewClient = StageClient()
         root.addView(view, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         webView = view
@@ -247,7 +262,13 @@ class StageActivity : Activity() {
             !isBackendOrigin(request.url.toString(), backendUrl)
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            if (view === webView) pageUrl = url
             loadFailed = false
+        }
+
+        // Also covers in-page URL changes, which do not start a new page load
+        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+            if (view === webView) pageUrl = url
         }
 
         override fun onPageFinished(view: WebView, url: String) {

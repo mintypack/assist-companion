@@ -105,7 +105,7 @@ class MicCapture {
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        // About 0.5 s of audio, since wake word and VAD work runs on the capture thread
+        // About 0.5 s of audio, so a busy capture thread does not overrun the recorder
         val bufferBytes = maxOf(minBytes, SAMPLE_RATE / 2 * BYTES_PER_SAMPLE)
         val recorder = try {
             AudioRecord(

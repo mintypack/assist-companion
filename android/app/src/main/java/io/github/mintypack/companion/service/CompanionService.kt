@@ -14,7 +14,6 @@ import android.provider.Settings
 import android.util.Log
 import io.github.mintypack.companion.audio.FRAME_SAMPLES
 import io.github.mintypack.companion.audio.MicCapture
-import io.github.mintypack.companion.audio.RingBuffer
 import io.github.mintypack.companion.audio.SherpaWakeWordEngine
 import io.github.mintypack.companion.audio.SileroSpeechDetector
 import io.github.mintypack.companion.audio.SpeechEvent
@@ -91,12 +90,12 @@ class CompanionService : Service() {
     private lateinit var socket: BackendSocket
     private lateinit var poller: WakeConfigPoller
     private val gate = WakeListGate()
-    private val ring = RingBuffer()
     private val mic = MicCapture()
 
     // The native engines load when work starts, since loading takes a moment
     private var wake: SherpaWakeWordEngine? = null
     private var speech: SileroSpeechDetector? = null
+    private var router: FrameRouter? = null
 
     private var started = false
     private var destroyed = false
@@ -104,11 +103,10 @@ class CompanionService : Service() {
     private val pendingEvents = ArrayDeque<LoopEvent>()
     private var dispatching = false
 
-    private var micMode = MicMode.WAKE_ONLY
-    private var streaming = false
     private var micDown = false
     private var micRetries = 0
-    private var communicationMode = false
+    // The audio mode before the call mode was taken for a reply; null while not holding it
+    private var savedAudioMode: Int? = null
 
     private var activePhrases: List<WakePhrase>? = null
     private var phrasesRejected = false
@@ -222,9 +220,12 @@ class CompanionService : Service() {
         // Setup or the page may have changed the settings since onCreate; the loop is idle, so this applies at once
         settings = store.load()
         loop.configure(settings.followUpSeconds * 1_000L, settings.listenWhileTalking)
-        wake = SherpaWakeWordEngine(assets)
-        speech = SileroSpeechDetector(assets)
-        applyListenWhileTalking(settings.listenWhileTalking)
+        val wakeEngine = SherpaWakeWordEngine(assets)
+        val speechDetector = SileroSpeechDetector(assets)
+        wake = wakeEngine
+        speech = speechDetector
+        router = FrameRouter(wakeEngine, speechDetector)
+        applyEchoCancel(settings.listenWhileTalking)
         startMic()
         connectBackend()
         lastActiveMs = now()
@@ -240,9 +241,7 @@ class CompanionService : Service() {
         poller.stop()
         wake?.release()
         speech?.release()
-        if (communicationMode) {
-            getSystemService(AudioManager::class.java).mode = AudioManager.MODE_NORMAL
-        }
+        setCommunicationMode(false)
     }
 
     // Backend connection
@@ -371,7 +370,7 @@ class CompanionService : Service() {
             loop.configure(new.followUpSeconds * 1_000L, new.listenWhileTalking)
         }
         if (new.listenWhileTalking != previous.listenWhileTalking) {
-            applyListenWhileTalking(new.listenWhileTalking)
+            applyEchoCancel(new.listenWhileTalking)
         }
         if (new.sensitivity != previous.sensitivity) {
             activePhrases?.let { applyPhrases(it) }
@@ -379,16 +378,8 @@ class CompanionService : Service() {
         host?.settingsChanged(previous, new)
     }
 
-    /** Listen while talking records through the echo canceller, which needs the call audio mode for its reference. */
-    private fun applyListenWhileTalking(on: Boolean) {
-        val audio = getSystemService(AudioManager::class.java)
-        if (on) {
-            audio.mode = AudioManager.MODE_IN_COMMUNICATION
-            communicationMode = true
-        } else if (communicationMode) {
-            audio.mode = AudioManager.MODE_NORMAL
-            communicationMode = false
-        }
+    /** Listen while talking records through the echo canceller (the voice-communication input). */
+    private fun applyEchoCancel(on: Boolean) {
         try {
             mic.setEchoCancel(on)
         } catch (e: RuntimeException) {
@@ -402,6 +393,22 @@ class CompanionService : Service() {
     private fun onWakeList(list: List<WakePhrase>) {
         gate.offer(list)
         gate.onLoopState(loop.state)?.let { applyPhrases(it) }
+    }
+
+    /**
+     * Holds the call audio mode while a reply plays with listen while talking on, so the echo
+     * canceller has its reference; restores the earlier mode afterwards.
+     */
+    private fun setCommunicationMode(on: Boolean) {
+        val audio = getSystemService(AudioManager::class.java)
+        val saved = savedAudioMode
+        if (on && saved == null) {
+            savedAudioMode = audio.mode
+            audio.mode = AudioManager.MODE_IN_COMMUNICATION
+        } else if (!on && saved != null) {
+            audio.mode = saved
+            savedAudioMode = null
+        }
     }
 
     private fun applyPhrases(list: List<WakePhrase>) {
@@ -432,7 +439,9 @@ class CompanionService : Service() {
         }
     }
 
-    // Runs on the capture thread, which does not catch exceptions, so nothing may escape
+    // Runs on the capture thread, which does not catch exceptions, so nothing may escape.
+    // The worker's queue is unbounded: a frame is 640 bytes, so even a stalled worker grows it
+    // by only about 2 MB a minute, and dropping frames would cut words out of an utterance.
     private fun postFrame(frame: ShortArray) {
         try {
             worker.post { onFrame(frame) }
@@ -468,29 +477,14 @@ class CompanionService : Service() {
             micRetries = 0
             updateNotification()
         }
-        when (micMode) {
-            MicMode.WAKE_ONLY, MicMode.WAKE_DURING_PLAYBACK -> {
-                ring.write(frame)
-                if (wake?.accept(frame) == true) onWakeDetected()
-            }
-            MicMode.SPEECH -> onSpeechFrame(frame)
-            // Nothing listens, but the ring buffer keeps the latest audio
-            MicMode.PAUSED -> ring.write(frame)
-        }
-    }
-
-    private fun onSpeechFrame(frame: ShortArray) {
-        if (streaming) {
-            socket.sendBinary(frame.toPcm16Le())
-        } else {
-            // Kept so the speech that starts the follow-up utterance is sent too
-            ring.write(frame)
-        }
+        val result = router?.accept(frame) ?: return
+        result.stream?.let { socket.sendBinary(it.toPcm16Le()) }
         if (micLevelShown) {
             levelSum += sumOfSquares(frame)
             levelSamples += frame.size
         }
-        when (speech?.accept(frame)) {
+        if (result.wakeHeard) onWakeDetected()
+        when (result.speech) {
             SpeechEvent.STARTED -> dispatch(LoopEvent.SpeechStarted)
             SpeechEvent.ENDED -> dispatch(LoopEvent.SpeechEnded)
             null -> {}
@@ -499,8 +493,6 @@ class CompanionService : Service() {
 
     private fun onWakeDetected() {
         Log.i(WAKE_TAG, "wake phrase heard while ${loop.state}")
-        // The buffered audio is the wake phrase itself; only what follows it is sent
-        ring.clear()
         // Without the overlay permission the stage cannot come to the front, so no turn starts
         val event = if (Settings.canDrawOverlays(this)) LoopEvent.WakeWord else LoopEvent.StageUnavailable
         dispatch(event)
@@ -529,11 +521,11 @@ class CompanionService : Service() {
         when (effect) {
             LoopEffect.BringStageToFront -> bringStageToFront()
             LoopEffect.SendAudioStart -> sendAudioStart()
-            LoopEffect.StartStreaming -> streaming = true
-            LoopEffect.StopStreaming -> streaming = false
+            LoopEffect.StartStreaming -> router?.startStreaming()
+            LoopEffect.StopStreaming -> router?.stopStreaming()
             LoopEffect.SendAudioEnd -> socket.send(AUDIO_END)
             LoopEffect.SendCancel -> socket.send(CANCEL)
-            is LoopEffect.SetMicMode -> setMicMode(effect.mode)
+            is LoopEffect.SetMicMode -> router?.setMode(effect.mode)
             is LoopEffect.ShowMicLevel -> showMicLevel(effect.on)
             LoopEffect.NotifyStageUnavailable -> Notifications.postStageUnavailable(this)
         }
@@ -543,7 +535,11 @@ class CompanionService : Service() {
         val nowMs = now()
         lastActiveMs = nowMs
         gate.onLoopState(state)?.let { applyPhrases(it) }
-        if (state == LoopState.IDLE || state == LoopState.LISTENING) replyAudioSeen = false
+        // A new utterance or wait starts a new reply, even if audio of a cancelled one still trickles in
+        if (state == LoopState.IDLE || state == LoopState.LISTENING || state == LoopState.WAITING) {
+            replyAudioSeen = false
+        }
+        setCommunicationMode(state == LoopState.SPEAKING && router?.mode == MicMode.WAKE_DURING_PLAYBACK)
         if (state == LoopState.SPEAKING) lastPlaybackEventMs = nowMs
         // A turn that ended before the stage was ready has nothing left to show
         if (state == LoopState.IDLE && !pageReady) pageQueue.clear()
@@ -568,30 +564,16 @@ class CompanionService : Service() {
     private fun sendAudioStart() {
         if (!socket.send(AUDIO_START)) {
             Log.w(TAG, "wake phrase heard but the backend is not connected")
-            ring.clear()
+            router?.clearBuffer()
             dispatch(LoopEvent.Disconnected)
             return
         }
-        val buffered = ring.drain()
+        val buffered = router?.audioStart() ?: return
         var offset = 0
         while (offset < buffered.size) {
             val end = minOf(offset + FRAME_SAMPLES, buffered.size)
             socket.sendBinary(buffered.copyOfRange(offset, end).toPcm16Le())
             offset = end
-        }
-    }
-
-    private fun setMicMode(mode: MicMode) {
-        val previous = micMode
-        micMode = mode
-        when (mode) {
-            MicMode.WAKE_ONLY, MicMode.WAKE_DURING_PLAYBACK -> wake?.reset()
-            MicMode.SPEECH -> {
-                speech?.reset()
-                // Audio captured while paused or during playback is the reply, not the owner
-                if (previous == MicMode.PAUSED || previous == MicMode.WAKE_DURING_PLAYBACK) ring.clear()
-            }
-            MicMode.PAUSED -> {}
         }
     }
 
