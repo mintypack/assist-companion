@@ -349,6 +349,7 @@ describe("Stage reminders", () => {
           repeat: null,
           important: true,
           status: "pending",
+          created: now,
         },
         {
           id: "t2",
@@ -358,6 +359,7 @@ describe("Stage reminders", () => {
           repeat: null,
           important: true,
           status: "ringing",
+          created: now,
         },
       ],
     });

@@ -111,6 +111,20 @@ def reminder_tools(
             return failure(exc, True)
         return f"Snoozed. {line(snoozed)}"
 
+    async def add_time(arguments: dict[str, Any]) -> str:
+        values = read_arguments(arguments, ["id"])
+        if isinstance(values, str):
+            return values
+        minutes = arguments.get("minutes", 0)
+        whole = round(minutes) if _is_number(minutes) and math.isfinite(minutes) else 0
+        if not 1 <= whole <= MAX_MINUTES:
+            return f"Error: minutes must be a number from 1 to {MAX_MINUTES}"
+        try:
+            longer = store.add_time(values["id"], whole)
+        except ReminderError as exc:
+            return failure(exc, True)
+        return f"Added {whole} min. {line(longer)}"
+
     def spec(name: str, description: str, properties: dict[str, Any], required: list[str], handler):
         return ToolSpec(
             name=name,
@@ -194,5 +208,15 @@ def reminder_tools(
             },
             ["id"],
             snooze,
+        ),
+        spec(
+            "reminder_add_time",
+            "Add minutes to a running timer or a reminder, moving its due time later.",
+            {
+                "id": ID_PROPERTY,
+                "minutes": {"type": "number", "description": "Minutes to add."},
+            },
+            ["id", "minutes"],
+            add_time,
         ),
     ]

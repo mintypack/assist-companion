@@ -28,6 +28,8 @@ from companion.stage_api import stage_router
 logger = logging.getLogger(__name__)
 
 SEND_TIMEOUT_SECONDS = 5
+# The stage offers +1 and +5 minutes; anything larger is a voice request for the agent.
+MAX_ADD_MINUTES = 60
 BAD_MESSAGE: dict[str, Any] = {"type": "error", "message": "bad message"}
 NOT_STAGE: dict[str, Any] = {"type": "error", "message": "audio_start needs hello with stage: true"}
 TOO_LONG: dict[str, Any] = {"type": "error", "message": "utterance too long"}
@@ -149,8 +151,14 @@ def parse_message(raw: str) -> dict[str, Any] | None:
         return message if isinstance(rate, int) and rate == INPUT_SAMPLE_RATE else None
     if kind == "reminder_action":
         reminder_id = message.get("id")
-        valid_id = isinstance(reminder_id, str) and reminder_id.strip()
-        return message if valid_id and message.get("action") in ("done", "snooze") else None
+        if not (isinstance(reminder_id, str) and reminder_id.strip()):
+            return None
+        action = message.get("action")
+        if action == "add_time":
+            minutes = message.get("minutes")
+            valid = type(minutes) is int and 1 <= minutes <= MAX_ADD_MINUTES
+            return message if valid else None
+        return message if action in ("done", "snooze", "cancel") else None
     if kind in ("cancel", "audio_end"):
         return message
     return None
@@ -252,7 +260,7 @@ class Connection:
         if message["type"] == "reminder_action":
             scheduler = self._runtime.scheduler if self._runtime is not None else None
             if scheduler is not None:
-                await scheduler.action(message["id"], message["action"])
+                await scheduler.action(message["id"], message["action"], message.get("minutes", 0))
             return
         if message["type"] == "audio_start":
             await self._start_utterance()

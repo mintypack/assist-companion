@@ -232,8 +232,24 @@ def test_snooze_and_ring_set_status(store, clock):
     assert store.get(one.id) == snoozed
 
 
+def test_add_time_moves_due_later_and_keeps_status(store):
+    timer = store.create("tea", in_minutes=5, kind="timer")
+    longer = store.add_time(timer.id, 3)
+    assert longer.due == timer.due + timedelta(minutes=3)
+    assert longer.status == "pending"
+    assert longer.created == timer.created
+    assert store.get(timer.id) == longer
+
+
 def test_unknown_id_raises(store):
-    calls = [store.advance, store.done, store.cancel, store.ring, lambda i: store.snooze(i, 10)]
+    calls = [
+        store.advance,
+        store.done,
+        store.cancel,
+        store.ring,
+        lambda i: store.snooze(i, 10),
+        lambda i: store.add_time(i, 1),
+    ]
     for call in calls:
         with pytest.raises(ReminderError, match=r"No reminder r9\."):
             call("r9")
@@ -327,6 +343,7 @@ def test_reminder_json(store):
         "repeat": {"times": ["08:00", "14:00"], "days": []},
         "important": True,
         "status": "pending",
+        "created": rep.created.isoformat(),
     }
     one = store.create("once", in_minutes=5)
     assert reminder_json(one)["repeat"] is None

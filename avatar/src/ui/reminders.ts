@@ -1,6 +1,7 @@
 import { el } from "../dom";
 import type { ReminderAction, ReminderItem, RemindersMessage, RepeatInfo } from "../protocol";
 import type { RingControl } from "../ring";
+import { clockText, localClock, TimerPanel } from "./timers";
 
 export interface ReminderBoardOptions {
   send(message: ReminderAction): void;
@@ -11,12 +12,6 @@ export interface ReminderBoardOptions {
   onAlarmChange?: (shown: boolean) => void;
 }
 
-interface Chip {
-  item: ReminderItem;
-  time: HTMLElement;
-  fill: HTMLElement;
-}
-
 interface Alarm {
   key: string;
   item: ReminderItem;
@@ -25,32 +20,26 @@ interface Alarm {
   detail: HTMLElement;
 }
 
+type AlarmAction = "done" | "snooze";
+
 // A stage cut off from the backend stops ringing on its own after this long, like the backend does.
 const RING_TIMEOUT_MS = 10 * 60 * 1000;
 
-// Remaining time of a timer when this page first saw it with this due time.
-interface Sighting {
-  due: number;
-  remaining: number;
-}
-
-// Countdown chips for running timers and the alarm card for ringing items, drawn from the
-// reminders list. The ring runs while any item rings.
+// Timer chips (see TimerPanel) and the alarm card for ringing items, drawn from the reminders
+// list. The ring runs while any item rings.
 export class ReminderBoard {
   readonly element = el("div", { class: "reminders" });
-  private readonly chipList = el("div", { class: "timer-chips" });
+  private readonly timers: TimerPanel;
   private readonly alarmArea = el("div", { class: "alarm-area" });
   private readonly now: () => number;
   // Server clock minus local clock, from the latest list.
   private offset = 0;
-  private chips: Chip[] = [];
   private alarm: Alarm | null = null;
-  private sightings = new Map<string, Sighting>();
   private items: ReminderItem[] = [];
   // Ringing items this stage stopped locally, until a list confirms or overrules it.
   private silenced = new Set<string>();
   // Pressed actions not sent yet, held while disconnected until the next list; the latest per id.
-  private queue = new Map<string, ReminderAction["action"]>();
+  private queue = new Map<string, AlarmAction>();
   // A list arrived since the last disconnect, so actions can be sent.
   private connected = false;
   // Local time of the latest list.
@@ -61,7 +50,12 @@ export class ReminderBoard {
     private readonly opts: ReminderBoardOptions,
   ) {
     this.now = opts.now ?? Date.now;
-    this.element.append(this.chipList, this.alarmArea);
+    this.timers = new TimerPanel({
+      send: opts.send,
+      serverNow: () => this.serverNow(),
+      now: this.now,
+    });
+    this.element.append(this.timers.element, this.alarmArea);
     host.append(this.element);
   }
 
@@ -86,7 +80,7 @@ export class ReminderBoard {
     for (const id of this.queue.keys()) {
       if (byId.get(id)?.status !== "ringing") this.queue.delete(id);
     }
-    this.renderChips(message.items.filter(isRunningTimer));
+    this.timers.update(message.items.filter(isRunningTimer));
     this.renderAlarm();
     this.flush();
     this.tick();
@@ -95,16 +89,13 @@ export class ReminderBoard {
   // The connection dropped; actions wait for the next list.
   disconnected(): void {
     this.connected = false;
+    this.timers.disconnected();
   }
 
   // Refresh the countdowns, the ringing time, and the ring video; called each second.
   tick(): void {
     const now = this.serverNow();
-    for (const chip of this.chips) {
-      const remaining = Date.parse(chip.item.due) - now;
-      chip.time.textContent = clockText(Math.ceil(remaining / 1000));
-      chip.fill.style.width = `${this.elapsedShare(chip.item, remaining)}%`;
-    }
+    this.timers.tick();
     if (this.alarm === null) return;
     if (this.now() - this.listAt >= RING_TIMEOUT_MS) {
       for (const item of this.ringingItems()) this.silenced.add(item.id);
@@ -132,48 +123,6 @@ export class ReminderBoard {
     return this.now() + this.offset;
   }
 
-  private renderChips(timers: ReminderItem[]): void {
-    const now = this.serverNow();
-    const seen = new Map<string, Sighting>();
-    for (const item of timers) {
-      const due = Date.parse(item.due);
-      const earlier = this.sightings.get(item.id);
-      seen.set(
-        item.id,
-        earlier !== undefined && earlier.due === due ? earlier : { due, remaining: due - now },
-      );
-    }
-    this.sightings = seen;
-    this.chips = timers.map((item) => {
-      const time = el("span", { class: "timer-time" });
-      const fill = el("div", { class: "timer-fill" });
-      return { item, time, fill };
-    });
-    this.chipList.replaceChildren(
-      ...this.chips.map((chip) =>
-        el(
-          "div",
-          { class: "timer-chip" },
-          el(
-            "div",
-            { class: "timer-row" },
-            el("span", { class: "timer-label", text: chip.item.text }),
-            chip.time,
-          ),
-          el("div", { class: "timer-bar" }, chip.fill),
-        ),
-      ),
-    );
-  }
-
-  // Percent of the time left at first sight that has passed since.
-  private elapsedShare(item: ReminderItem, remaining: number): number {
-    const sighting = this.sightings.get(item.id);
-    if (sighting === undefined || sighting.remaining <= 0) return 100;
-    const share = 1 - Math.max(0, remaining) / sighting.remaining;
-    return Math.round(Math.min(1, Math.max(0, share)) * 1000) / 10;
-  }
-
   // Ringing items not stopped locally, oldest first.
   private ringingItems(): ReminderItem[] {
     return this.items
@@ -199,6 +148,7 @@ export class ReminderBoard {
     this.alarm = this.buildAlarm(first, ringing.length - 1, key, !wasShown);
     this.alarmArea.replaceChildren(this.alarm.card);
     if (!wasShown) {
+      this.timers.close();
       this.opts.ring.start();
       this.opts.onAlarmChange?.(true);
     }
@@ -240,7 +190,7 @@ export class ReminderBoard {
     text: string,
     className: string,
     id: string,
-    action: ReminderAction["action"],
+    action: AlarmAction,
   ): HTMLButtonElement {
     return el("button", {
       type: "button",
@@ -251,7 +201,7 @@ export class ReminderBoard {
   }
 
   // Stop the item here at once, whatever the connection, and send the action when possible.
-  private act(id: string, action: ReminderAction["action"]): void {
+  private act(id: string, action: AlarmAction): void {
     this.silenced.add(id);
     this.queue.set(id, action);
     this.flush();
@@ -273,20 +223,6 @@ function stopEvent(event: Event): void {
 
 function isRunningTimer(item: ReminderItem): boolean {
   return item.kind === "timer" && (item.status === "pending" || item.status === "snoozed");
-}
-
-// m:ss, or h:mm:ss from an hour; negative counts as zero.
-function clockText(totalSeconds: number): string {
-  const seconds = Math.max(0, totalSeconds);
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = String(seconds % 60).padStart(2, "0");
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
-}
-
-// HH:MM in the server's local time, read from the ISO text.
-function localClock(iso: string): string {
-  return iso.slice(11, 16);
 }
 
 function timerDetail(item: ReminderItem, now: number): string {

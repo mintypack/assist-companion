@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReminderAction, ReminderItem, RemindersMessage } from "../src/protocol";
 import type { RingControl } from "../src/ring";
 import { ReminderBoard } from "../src/ui/reminders";
@@ -43,6 +43,7 @@ function item(id: string, fields: Partial<ReminderItem>): ReminderItem {
     repeat: null,
     important: true,
     status: "pending",
+    created: iso(LOCAL),
     ...fields,
   };
 }
@@ -105,16 +106,14 @@ describe("ReminderBoard timer chips", () => {
     expect(chips()[0]?.time).toBe("0:00");
   });
 
-  it("fills the bar with the share elapsed since the timer was first seen", () => {
-    board.update(message([item("tea", { due: iso(LOCAL + 100_000) })]));
+  it("fills the bar with the share elapsed since the timer was created", () => {
+    const tea = item("tea", { created: iso(LOCAL - 25_000), due: iso(LOCAL + 75_000) });
+    board.update(message([tea]));
     const fill = () => (host.querySelector(".timer-fill") as HTMLElement).style.width;
-    expect(fill()).toBe("0%");
+    expect(fill()).toBe("25%");
     clock += 25_000;
     board.tick();
-    expect(fill()).toBe("25%");
-    // A later list keeps the first sighting.
-    board.update(message([item("tea", { due: iso(LOCAL + 100_000) })]));
-    expect(fill()).toBe("25%");
+    expect(fill()).toBe("50%");
   });
 
   it("snoozed timer shows chip again", () => {
@@ -124,9 +123,174 @@ describe("ReminderBoard timer chips", () => {
     board.update(
       message([item("tea", { text: "Tea", status: "snoozed", due: iso(LOCAL + 600_000) })]),
     );
-    expect(chips()).toEqual([{ label: "Tea", time: "10:00" }]);
+    expect(chips()).toEqual([{ label: "", time: "10:00" }]);
     expect(alarm()).toBeNull();
-    expect((host.querySelector(".timer-fill") as HTMLElement).style.width).toBe("0%");
+  });
+});
+
+describe("ReminderBoard timer widget", () => {
+  const minutes = (n: number) => n * 60_000;
+  const sheet = () => host.querySelector(".timer-sheet");
+  const press = (element: Element | null | undefined) => (element as HTMLElement).click();
+  const buttonNamed = (text: string) =>
+    [...(sheet()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === text);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows one timer as a countdown only, several with labels, soonest first", () => {
+    board.update(message([item("tea", { text: "Tea", due: iso(LOCAL + minutes(12)) })]));
+    expect(chips()).toEqual([{ label: "", time: "12:00" }]);
+    board.update(
+      message([
+        item("tea", { text: "Tea", due: iso(LOCAL + minutes(12)) }),
+        item("stove", { text: "Stove", due: iso(LOCAL + minutes(4)) }),
+      ]),
+    );
+    expect(chips()).toEqual([
+      { label: "Stove", time: "4:00" },
+      { label: "Tea", time: "12:00" },
+    ]);
+  });
+
+  it("marks a timer under a minute as soon", () => {
+    board.update(message([item("tea", { due: iso(LOCAL + 61_000) })]));
+    const chip = () => host.querySelector(".timer-chip");
+    expect(chip()?.classList.contains("soon")).toBe(false);
+    clock += 2_000;
+    board.tick();
+    expect(chip()?.classList.contains("soon")).toBe(true);
+  });
+
+  it("scrolls a label that does not fit its chip", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(200);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(118);
+    document.body.append(host);
+    board.update(message([item("a", { text: "Move the laundry" }), item("b", {})]));
+    const box = host.querySelector(".timer-label-box") as HTMLElement;
+    expect(box.classList.contains("scrolling")).toBe(true);
+    expect((box.firstElementChild as HTMLElement).style.getPropertyValue("--scroll")).toBe("-82px");
+    host.remove();
+  });
+
+  it("shows three chips and +N more, which opens the list of all timers", () => {
+    const timers = [1, 2, 3, 4, 5].map((n) =>
+      item(`t${n}`, { text: `T${n}`, due: iso(LOCAL + minutes(n)) }),
+    );
+    board.update(message(timers));
+    expect(chips().map((chip) => chip.label)).toEqual(["T1", "T2", "T3"]);
+    const more = host.querySelector(".timer-more");
+    expect(more?.textContent).toBe("+2 more");
+    press(more);
+    expect(sheet()?.querySelector("h2")?.textContent).toBe("5 timers");
+    const rows = sheet()?.querySelectorAll(".timer-list-row") ?? [];
+    expect(rows).toHaveLength(5);
+    press(rows[4]);
+    expect(sheet()?.querySelector("h2")?.textContent).toBe("T5");
+  });
+
+  it("tapping a chip opens its details with live countdown", () => {
+    const stove = item("stove", {
+      text: "Stove",
+      created: iso(LOCAL - minutes(1)),
+      due: "2026-12-01T14:04:00+00:00",
+    });
+    board.update(message([stove]));
+    press(host.querySelector(".timer-chip"));
+    expect(sheet()?.querySelector("h2")?.textContent).toBe("Stove");
+    expect(sheet()?.querySelector(".timer-sheet-detail")?.textContent).toBe(
+      "5 minute timer, ends at 14:04",
+    );
+    const big = () => sheet()?.querySelector(".timer-big")?.textContent;
+    expect(big()).toBe("4:00");
+    clock += 1_000;
+    board.tick();
+    expect(big()).toBe("3:59");
+  });
+
+  it("add time and cancel send reminder actions; cancel needs a second tap", () => {
+    board.update(message([item("tea", { due: iso(LOCAL + minutes(5)) })]));
+    press(host.querySelector(".timer-chip"));
+    press(buttonNamed("+1 min"));
+    press(buttonNamed("+5 min"));
+    press(buttonNamed("Cancel timer"));
+    expect(sent).toEqual([
+      { type: "reminder_action", id: "tea", action: "add_time", minutes: 1 },
+      { type: "reminder_action", id: "tea", action: "add_time", minutes: 5 },
+    ]);
+    press(buttonNamed("Tap again to cancel"));
+    expect(sent.at(-1)).toEqual({ type: "reminder_action", id: "tea", action: "cancel" });
+    expect(sheet()).toBeNull();
+  });
+
+  it("an unconfirmed cancel turns back after three seconds", () => {
+    board.update(message([item("tea", { due: iso(LOCAL + minutes(5)) })]));
+    press(host.querySelector(".timer-chip"));
+    press(buttonNamed("Cancel timer"));
+    clock += 3_000;
+    board.tick();
+    expect(buttonNamed("Cancel timer")).toBeDefined();
+    expect(sent).toEqual([]);
+  });
+
+  it("disables add time and cancel while disconnected", () => {
+    board.update(message([item("tea", { due: iso(LOCAL + minutes(5)) })]));
+    press(host.querySelector(".timer-chip"));
+    board.disconnected();
+    expect(buttonNamed("+1 min")?.disabled).toBe(true);
+    expect(buttonNamed("Cancel timer")?.disabled).toBe(true);
+    board.update(message([item("tea", { due: iso(LOCAL + minutes(5)) })]));
+    expect(buttonNamed("+1 min")?.disabled).toBe(false);
+  });
+
+  it("closes on Close, on the dimmed area, and after 15 s untouched", () => {
+    board.update(message([item("tea", { due: iso(LOCAL + minutes(30)) })]));
+    const chip = () => host.querySelector(".timer-chip");
+    press(chip());
+    press(buttonNamed("Close"));
+    expect(sheet()).toBeNull();
+    press(chip());
+    press(host.querySelector(".timer-scrim"));
+    expect(sheet()).toBeNull();
+    press(chip());
+    clock += 10_000;
+    board.tick();
+    sheet()
+      ?.querySelector("h2")
+      ?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clock += 10_000;
+    board.tick();
+    expect(sheet()).not.toBeNull();
+    clock += 5_000;
+    board.tick();
+    expect(sheet()).toBeNull();
+  });
+
+  it("closes when its timer is gone or rings", () => {
+    board.update(message([item("tea", { due: iso(LOCAL + minutes(5)) })]));
+    press(host.querySelector(".timer-chip"));
+    board.update(message([item("tea", { status: "ringing" })]));
+    expect(sheet()).toBeNull();
+    expect(alarm()).not.toBeNull();
+  });
+
+  it("taps on chips and the pop-up do not bubble to the stage", () => {
+    const parent = document.createElement("div");
+    parent.append(host);
+    const bubbled: string[] = [];
+    for (const type of ["pointerdown", "pointerup", "click"]) {
+      parent.addEventListener(type, () => bubbled.push(type));
+    }
+    board.update(message([item("tea", { due: iso(LOCAL + minutes(5)) })]));
+    for (const target of [host.querySelector(".timer-chip"), () => sheet()?.querySelector("h2")]) {
+      const node = typeof target === "function" ? target() : target;
+      node?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      node?.dispatchEvent(new Event("pointerup", { bubbles: true }));
+      (node as HTMLElement).click();
+    }
+    expect(sheet()).not.toBeNull();
+    expect(bubbled).toEqual([]);
   });
 });
 

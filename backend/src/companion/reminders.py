@@ -164,6 +164,7 @@ def reminder_json(reminder: Reminder) -> dict[str, Any]:
         "repeat": _repeat_json(reminder.repeat),
         "important": reminder.important,
         "status": reminder.status,
+        "created": reminder.created.isoformat(),
     }
 
 
@@ -369,6 +370,13 @@ class ReminderStore:
         next_id, items, item = self._find(id)
         due = self._now().astimezone(self._tz) + timedelta(minutes=minutes)
         return self._replace(next_id, items, replace(item, due=due, status="snoozed", rang_at=None))
+
+    def add_time(self, id: str, minutes: int) -> Reminder:
+        """Move the due time later, keeping the status."""
+        next_id, items, item = self._find(id)
+        return self._replace(
+            next_id, items, replace(item, due=item.due + timedelta(minutes=minutes))
+        )
 
     def ring(self, id: str) -> Reminder:
         next_id, items, item = self._find(id)

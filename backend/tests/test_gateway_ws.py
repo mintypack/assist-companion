@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import timedelta
 from typing import Any, cast
 
 import pytest
@@ -678,6 +679,25 @@ def test_reminder_action_done_removes_and_broadcasts(tmp_path):
 
 
 @pytest.mark.reminder_frames
+def test_reminder_action_add_time_and_cancel_a_running_timer(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        store = client.app.state.holder.current.reminders  # type: ignore[attr-defined]
+        assert client.portal is not None
+        assert ws.receive_json() == IDLE
+        assert ws.receive_json()["type"] == "reminders"
+        timer = client.portal.call(lambda: store.create("tea", in_minutes=5, kind="timer"))
+        [created] = ws.receive_json()["items"]
+        ws.send_json(
+            {"type": "reminder_action", "id": timer.id, "action": "add_time", "minutes": 5}
+        )
+        [longer] = ws.receive_json()["items"]
+        assert longer["due"] == (timer.due + timedelta(minutes=5)).isoformat()
+        assert longer["created"] == created["created"]
+        ws.send_json({"type": "reminder_action", "id": timer.id, "action": "cancel"})
+        assert ws.receive_json()["items"] == []
+
+
+@pytest.mark.reminder_frames
 def test_reminder_action_unknown_id_is_ignored(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
         assert ws.receive_json() == IDLE
@@ -696,6 +716,12 @@ def test_reminder_action_bad_fields_get_bad_message(tmp_path):
             {"type": "reminder_action", "id": 3, "action": "done"},
             {"type": "reminder_action", "id": "r1", "action": "stop"},
             {"type": "reminder_action", "id": "r1"},
+            {"type": "reminder_action", "id": "r1", "action": "add_time"},
+            {"type": "reminder_action", "id": "r1", "action": "add_time", "minutes": 0},
+            {"type": "reminder_action", "id": "r1", "action": "add_time", "minutes": 61},
+            {"type": "reminder_action", "id": "r1", "action": "add_time", "minutes": "5"},
+            {"type": "reminder_action", "id": "r1", "action": "add_time", "minutes": True},
+            {"type": "reminder_action", "id": "r1", "action": "add_time", "minutes": 1.5},
         ):
             ws.send_json(message)
             assert ws.receive_json() == BAD

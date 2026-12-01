@@ -30,11 +30,10 @@ export interface AudioEnd {
   type: "audio_end";
 }
 
-export interface ReminderAction {
-  type: "reminder_action";
-  id: string;
-  action: "done" | "snooze";
-}
+// Done and snooze answer a ringing item; cancel and add_time change a running one.
+export type ReminderAction =
+  | { type: "reminder_action"; id: string; action: "done" | "snooze" | "cancel" }
+  | { type: "reminder_action"; id: string; action: "add_time"; minutes: number };
 
 export type ClientMessage = Hello | TextMessage | Cancel | AudioStart | AudioEnd | ReminderAction;
 
@@ -150,6 +149,8 @@ export interface ReminderItem {
   repeat: RepeatInfo | null;
   important: boolean;
   status: "pending" | "snoozed" | "ringing";
+  // When the item was made; a timer's progress runs from here to due.
+  created: string;
 }
 
 export interface RemindersMessage {

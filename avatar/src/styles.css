@@ -461,75 +461,320 @@ body {
   flex-direction: column;
   align-items: flex-end;
   gap: 12px;
+  pointer-events: auto;
 }
 
 .timer-chip {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 8px;
-  width: 260px;
-  padding: 14px 18px 12px;
+  width: 150px;
+  padding: 12px 16px 10px;
   box-sizing: border-box;
   border-radius: 16px;
   background: var(--surface);
   border: 1px solid var(--border);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
 }
 
-.timer-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.timer-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 18px;
+.timer-chip.soon {
+  border: 2px solid var(--accent);
+  color: var(--accent);
 }
 
 .timer-time {
   font-size: 34px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 .timer-bar {
-  height: 6px;
+  display: block;
+  height: 5px;
   border-radius: 3px;
   background: var(--border);
   overflow: hidden;
 }
 
+.timer-bar.big {
+  height: 8px;
+  border-radius: 4px;
+}
+
 .timer-fill {
+  display: block;
   height: 100%;
-  border-radius: 3px;
+  border-radius: inherit;
   background: var(--accent);
   transition: width 1s linear;
+}
+
+.timer-label-box {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 15px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.timer-chip.soon .timer-label-box {
+  color: var(--accent);
+}
+
+.timer-label {
+  display: inline-block;
+}
+
+.timer-label-box.scrolling {
+  text-align: left;
+}
+
+/* A label too long for its chip slides to its end and back, pausing at each end. */
+@keyframes label-scroll {
+  0%,
+  20% {
+    transform: translateX(0);
+  }
+  80%,
+  100% {
+    transform: translateX(var(--scroll));
+  }
+}
+
+.timer-label-box.scrolling .timer-label {
+  animation: label-scroll 7s ease-in-out infinite alternate;
+}
+
+.timer-more {
+  width: 150px;
+  height: 48px;
+  border-radius: 14px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font: inherit;
+  font-size: 18px;
+  cursor: pointer;
 }
 
 .portrait .timer-chips {
   top: 28px;
   right: 28px;
-}
-
-.portrait .timer-chip {
-  width: 220px;
-  padding: 12px 16px 10px;
-}
-
-.portrait .timer-row {
   gap: 10px;
 }
 
-.portrait .timer-label {
-  font-size: 17px;
+.portrait .timer-chip,
+.portrait .timer-more {
+  width: 136px;
 }
 
 .portrait .timer-time {
   font-size: 30px;
+}
+
+.timer-sheet {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+}
+
+.timer-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 11, 15, 0.62);
+  animation: media-in 200ms ease-out;
+}
+
+.timer-sheet-panel {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  max-height: 100%;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+}
+
+.landscape .timer-sheet-panel {
+  left: 50%;
+  top: 50%;
+  width: min(600px, calc(100% - 64px));
+  max-height: calc(100% - 64px);
+  padding: 32px 40px 36px;
+  border-radius: 22px;
+  transform: translate(-50%, -50%);
+}
+
+.portrait .timer-sheet-panel {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 28px 40px 44px;
+  border-radius: 28px 28px 0 0;
+  animation: card-in-up 250ms ease-out both;
+}
+
+.timer-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.timer-sheet-label {
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.timer-title {
+  margin: 0;
+  font-size: 44px;
+  line-height: 1.1;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.timer-list-title {
+  margin: 0;
+  font-weight: 700;
+  font-size: 28px;
+}
+
+.timer-big {
+  margin-top: 8px;
+  font-size: 96px;
+  line-height: 1;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.soon > .timer-big {
+  color: var(--accent);
+}
+
+.timer-sheet-detail {
+  margin: 4px 0 18px;
+  font-size: 20px;
+  color: var(--muted);
+}
+
+.timer-sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.timer-close,
+.timer-add,
+.timer-cancel {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.timer-close {
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-size: 18px;
+}
+
+.timer-add,
+.timer-cancel {
+  flex: 1 1 0;
+  height: 64px;
+  border-radius: 14px;
+  font-size: 22px;
+}
+
+.timer-cancel {
+  flex-grow: 1.4;
+  border-color: color-mix(in srgb, var(--error) 45%, var(--border));
+  color: var(--error);
+}
+
+.portrait .timer-title {
+  font-size: 48px;
+}
+
+.portrait .timer-big {
+  font-size: 120px;
+}
+
+.portrait .timer-add,
+.portrait .timer-cancel {
+  height: 76px;
+  font-size: 24px;
+}
+
+.portrait .timer-cancel {
+  flex-basis: 100%;
+}
+
+.timer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.timer-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 76px;
+  padding: 0 20px;
+  box-sizing: border-box;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.timer-list-row.soon {
+  border: 2px solid var(--accent);
+}
+
+.timer-list-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.timer-list-label {
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+
+.timer-list-detail {
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.timer-list-time {
+  font-size: 36px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.timer-list-row.soon .timer-list-time {
+  color: var(--accent);
 }
 
 .alarm-area {

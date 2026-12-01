@@ -1,6 +1,6 @@
 import json
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -37,6 +37,7 @@ def test_tools_are_builtin(tools):
         "reminder_done",
         "reminder_cancel",
         "reminder_snooze",
+        "reminder_add_time",
     }
     assert {spec.source for spec in tools.values()} == {"builtin"}
 
@@ -116,6 +117,20 @@ async def test_done_cancel_snooze_round_trip(tools, store):
     repeating = await call(tools, "reminder_done", id="r3")
     assert "r3:" in repeating
     assert store.get("r3") is not None
+
+
+@pytest.mark.anyio
+async def test_add_time_moves_a_timer_later(tools, store):
+    await call(tools, "reminder_create", text="tea", in_minutes=5, kind="timer")
+    before = store.get("r1").due
+    result = await call(tools, "reminder_add_time", id="r1", minutes=5)
+    assert result.startswith("Added 5 min.")
+    assert store.get("r1").due == before + timedelta(minutes=5)
+    assert (await call(tools, "reminder_add_time", id="r1", minutes=0)).startswith("Error:")
+    assert (await call(tools, "reminder_add_time", id="r1")).startswith("Error:")
+    unknown = await call(tools, "reminder_add_time", id="r9", minutes=5)
+    assert unknown.startswith("Error: No reminder r9.")
+    assert "create a new reminder" in unknown
 
 
 @pytest.mark.anyio

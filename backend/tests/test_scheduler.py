@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -351,6 +352,31 @@ async def test_action_on_item_not_ringing_is_ignored(s: Setup) -> None:
     snoozed = s.store.snooze(once.id, 10)
     await s.scheduler.action(once.id, "done")
     assert s.store.get(once.id) == snoozed
+
+
+@pytest.mark.anyio
+async def test_action_add_time_and_cancel_on_running_items(s: Setup) -> None:
+    timer = s.store.create("tea", in_minutes=5, kind="timer")
+    await s.scheduler.action(timer.id, "add_time", 5)
+    longer = s.store.get(timer.id)
+    assert longer is not None
+    assert longer.due == timer.due + timedelta(minutes=5)
+    snoozed = s.store.snooze(timer.id, 10)
+    await s.scheduler.action(timer.id, "add_time", 1)
+    assert s.store.get(timer.id) == replace(snoozed, due=snoozed.due + timedelta(minutes=1))
+    await s.scheduler.action(timer.id, "cancel")
+    assert s.store.get(timer.id) is None
+    await s.scheduler.action("r99", "cancel")
+    await s.scheduler.action("r99", "add_time", 1)
+
+
+@pytest.mark.anyio
+async def test_action_add_time_and_cancel_on_ringing_item_are_ignored(s: Setup) -> None:
+    timer = s.store.create("tea", in_minutes=5, kind="timer")
+    rung = s.store.ring(timer.id)
+    await s.scheduler.action(timer.id, "add_time", 5)
+    await s.scheduler.action(timer.id, "cancel")
+    assert s.store.get(timer.id) == rung
 
 
 @pytest.mark.anyio
