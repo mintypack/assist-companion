@@ -1,0 +1,299 @@
+"""Decides when reminders and timers fire, and has them spoken on a stage."""
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+from companion.builtin_tools import utc_now
+from companion.reminders import Reminder, ReminderError, ReminderStore, reminder_json
+
+if TYPE_CHECKING:
+    from companion.runtime import ProactiveOutcome
+
+logger = logging.getLogger(__name__)
+
+SNOOZE_MINUTES = 10
+RING_TIMEOUT = timedelta(minutes=10)
+# Unheard proactive turns per due time before the fixed line is spoken instead
+MAX_TRIES = 3
+
+WAITING = ("pending", "snoozed")
+
+
+class ProactiveTurns(Protocol):
+    async def run_proactive(
+        self, text: str, notify: dict[str, Any], grace_s: float
+    ) -> "ProactiveOutcome | None": ...
+
+    async def announce(self, line: str, note: str) -> bool: ...
+
+    async def broadcast(self, message: dict[str, Any]) -> None: ...
+
+
+def _is_due(item: Reminder, now: datetime) -> bool:
+    return item.status in WAITING and item.due <= now
+
+
+def _note(batch: list[Reminder]) -> str:
+    """The user message a reminder turn answers."""
+    if len(batch) == 1:
+        return f"[Reminder due, id {batch[0].id}] {batch[0].text}"
+    return "\n".join(["[Reminders due]", *(f"- {item.id}: {item.text}" for item in batch)])
+
+
+def _fallback_line(batch: list[Reminder]) -> str:
+    if len(batch) == 1:
+        return f"Reminder: {batch[0].text}"
+    return "Reminders: " + "; ".join(item.text for item in batch)
+
+
+def _timer_line(text: str) -> str:
+    return f"{text[:1].upper()}{text[1:]} timer is done."
+
+
+class ReminderScheduler:
+    """Fires due timers and reminders from the store, one wake-up at a time.
+
+    Timers ring and get a fixed line. Due reminders go to one proactive turn
+    together; an important one rings afterwards. A ringing item stops by itself
+    after RING_TIMEOUT.
+    """
+
+    def __init__(
+        self,
+        store: ReminderStore,
+        turns: ProactiveTurns,
+        now: Callable[[], datetime] = utc_now,
+        *,
+        retry_s: float = 5,
+        grace_s: float = 20,
+        max_sleep_s: float = 60,
+    ) -> None:
+        self._store = store
+        self._turns = turns
+        self._now = now
+        self._retry_s = retry_s
+        self._grace_s = grace_s
+        self._max_sleep_s = max_sleep_s
+        self._wake = asyncio.Event()
+        # Whether the clients need the list again since the last wake-up
+        self._dirty = False
+        # Whether the unreadable file was already logged since the last change
+        self._warned = False
+        self._delivery: asyncio.Task[None] | None = None
+        self._announcers: dict[str, asyncio.Task[None]] = {}
+        # Unheard proactive turns per (id, due time); a restart starts them over
+        self._tries: dict[tuple[str, datetime], int] = {}
+
+    def changed(self) -> None:
+        self._dirty = True
+        self._warned = False
+        self._wake.set()
+
+    async def run(self) -> None:
+        try:
+            while True:
+                self._wake.clear()
+                try:
+                    delay = await self._tick()
+                except Exception:
+                    logger.exception("Reminder scheduler failed")
+                    delay = self._retry_s
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), delay)
+        finally:
+            tasks = [*self._announcers.values()]
+            if self._delivery is not None:
+                tasks.append(self._delivery)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.wait(tasks)
+
+    async def action(self, reminder_id: str, action: Literal["done", "snooze"]) -> None:
+        """A card button: mark the reminder done or snooze it."""
+        try:
+            if action == "done":
+                self._store.done(reminder_id)
+            else:
+                self._store.snooze(reminder_id, SNOOZE_MINUTES)
+        except ReminderError as exc:
+            logger.info("Reminder action %s on %s ignored: %s", action, reminder_id, exc)
+
+    def list_message(self) -> dict[str, Any]:
+        items = self._read()
+        return {
+            "type": "reminders",
+            "now": self._now().isoformat(),
+            "items": [reminder_json(item) for item in items or []],
+        }
+
+    def _read(self) -> list[Reminder] | None:
+        """All reminders, or None when the file cannot be read."""
+        try:
+            items = self._store.all()
+        except ReminderError as exc:
+            if not self._warned:
+                self._warned = True
+                logger.warning("Reminders not available: %s", exc)
+            return None
+        if self._warned:
+            # The file was fixed by hand, which the store does not report
+            self._warned = False
+            self._dirty = True
+            self._wake.set()
+        return items
+
+    async def _tick(self) -> float:
+        """Handle what is due now; return how long to sleep."""
+        if self._dirty:
+            self._dirty = False
+            await self._turns.broadcast(self.list_message())
+        items = self._read()
+        if items is None:
+            return self._max_sleep_s
+        now = self._now()
+        live = {(item.id, item.due) for item in items}
+        self._tries = {key: count for key, count in self._tries.items() if key in live}
+        delays = [self._max_sleep_s]
+        for item in items:
+            if item.kind == "timer" and _is_due(item, now):
+                await self._ring_timer(item)
+            elif item.status == "ringing" and item.rang_at is not None:
+                ends = item.rang_at + RING_TIMEOUT
+                if ends <= now:
+                    self._advance(item.id)
+                else:
+                    delays.append((ends - now).total_seconds())
+            elif item.status in WAITING and item.due > now:
+                delays.append((item.due - now).total_seconds())
+        if any(item.kind == "reminder" and _is_due(item, now) for item in items):
+            if self._delivery is None or self._delivery.done():
+                self._delivery = asyncio.create_task(self._deliver(), name="reminder-delivery")
+                self._delivery.add_done_callback(lambda _: self._wake.set())
+            delays.append(self._retry_s)
+        return max(min(delays), 0)
+
+    async def _ring_timer(self, item: Reminder) -> None:
+        try:
+            self._store.ring(item.id)
+        except ReminderError:
+            return
+        await self._turns.broadcast(
+            {"type": "notify", "kind": "timer", "ids": [item.id], "texts": [item.text]}
+        )
+        await self._turns.broadcast({"type": "alarm", "id": item.id})
+        previous = self._announcers.get(item.id)
+        if previous is not None:
+            previous.cancel()
+        task = asyncio.create_task(self._announce_timer(item), name="timer-line")
+        self._announcers[item.id] = task
+        task.add_done_callback(lambda done: self._forget_announcer(item.id, done))
+
+    def _forget_announcer(self, id: str, task: asyncio.Task[None]) -> None:
+        if self._announcers.get(id) is task:
+            del self._announcers[id]
+
+    async def _announce_timer(self, timer: Reminder) -> None:
+        """Speak the timer line once, retrying while the timer is still ringing."""
+        line = _timer_line(timer.text)
+        note = f"[Timer done, id {timer.id}] {timer.text}"
+        while True:
+            try:
+                current = self._store.get(timer.id)
+            except ReminderError:
+                current = timer
+            if current is None or current.status != "ringing":
+                return
+            try:
+                if await self._turns.announce(line, note):
+                    return
+            except Exception:
+                logger.exception("Timer line failed")
+            await asyncio.sleep(self._retry_s)
+
+    def _advance(self, id: str) -> None:
+        try:
+            self._store.advance(id)
+        except ReminderError as exc:
+            logger.warning("Cannot advance reminder %s: %s", id, exc)
+
+    def _due_reminders(self) -> list[Reminder]:
+        items = self._read() or []
+        now = self._now()
+        return [item for item in items if item.kind == "reminder" and _is_due(item, now)]
+
+    async def _deliver(self) -> None:
+        """Tell every due reminder in one proactive turn, retrying until it is heard."""
+        try:
+            while True:
+                batch = self._due_reminders()
+                if not batch:
+                    return
+                outcome = await self._turns.run_proactive(
+                    _note(batch), self._notify(batch), self._grace_s
+                )
+                if outcome is None:
+                    await asyncio.sleep(self._retry_s)
+                    continue
+                if not outcome.heard:
+                    tries = [self._count_try(item) for item in batch]
+                    if not outcome.failed and max(tries) < MAX_TRIES:
+                        await asyncio.sleep(self._retry_s)
+                        continue
+                    await self._fallback(batch)
+                await self._finish(batch)
+                return
+        except Exception:
+            logger.exception("Reminder delivery failed")
+            # The loop starts a new delivery when this one ends, so wait before that
+            await asyncio.sleep(self._retry_s)
+
+    def _notify(self, batch: list[Reminder]) -> dict[str, Any]:
+        return {
+            "type": "notify",
+            "kind": "reminder",
+            "ids": [item.id for item in batch],
+            "texts": [item.text for item in batch],
+        }
+
+    def _count_try(self, item: Reminder) -> int:
+        key = (item.id, item.due)
+        self._tries[key] = self._tries.get(key, 0) + 1
+        return self._tries[key]
+
+    def _unchanged(self, batch: list[Reminder]) -> list[Reminder]:
+        """The batch items still in the store with the same due time and status."""
+        items = {item.id: item for item in self._read() or []}
+        kept = []
+        for item in batch:
+            current = items.get(item.id)
+            if current is not None and (current.due, current.status) == (item.due, item.status):
+                kept.append(item)
+        return kept
+
+    async def _fallback(self, batch: list[Reminder]) -> None:
+        """Speak the fixed reminder line, retrying while any of the batch is unchanged."""
+        line = _fallback_line(batch)
+        note = _note(batch)
+        while self._unchanged(batch):
+            if await self._turns.announce(line, note):
+                return
+            await asyncio.sleep(self._retry_s)
+
+    async def _finish(self, batch: list[Reminder]) -> None:
+        """Ring the important reminders and move the others on, unless they changed meanwhile."""
+        for item in self._unchanged(batch):
+            self._tries.pop((item.id, item.due), None)
+            if not item.important:
+                self._advance(item.id)
+                continue
+            try:
+                self._store.ring(item.id)
+            except ReminderError as exc:
+                logger.warning("Cannot ring reminder %s: %s", item.id, exc)
+                continue
+            await self._turns.broadcast({"type": "alarm", "id": item.id})

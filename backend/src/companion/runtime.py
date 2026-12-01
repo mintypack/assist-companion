@@ -6,6 +6,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from companion.agent import (
     Agent,
@@ -25,6 +26,8 @@ from companion.mcp_manager import McpManager
 from companion.memory import MemoryStore
 from companion.oauth import OAuthLogins
 from companion.paths import Paths
+from companion.reminders import ReminderStore
+from companion.scheduler import ReminderScheduler
 from companion.secret_store import MissingSecretError, SecretStore
 from companion.session_manager import SessionManager
 from companion.sessions import SessionStore
@@ -581,6 +584,8 @@ class Runtime:
         turns: TurnRunner | None = None,
         logins: OAuthLogins | None = None,
         config_loaded_at: datetime | None = None,
+        reminders: ReminderStore | None = None,
+        scheduler: ReminderScheduler | None = None,
     ) -> None:
         self.error = error
         self.config = config
@@ -590,7 +595,10 @@ class Runtime:
         self.sessions = sessions
         self.turns = turns
         self.logins = logins
+        self.reminders = reminders
+        self.scheduler = scheduler
         self._idle_task: asyncio.Task[None] | None = None
+        self._reminder_task: asyncio.Task[None] | None = None
         self._stopped = False
 
     @classmethod
@@ -625,8 +633,9 @@ class Runtime:
             mcp = McpManager(config.mcp_servers, secrets, paths.data / "oauth")
             await mcp.start()
             cards = CardBoard()
+            reminders = ReminderStore(paths.data / "reminders.json", ZoneInfo(config.timezone))
             sessions = SessionManager(
-                config, llm, character, mcp, store, usage, memory, cards=cards
+                config, llm, character, mcp, store, usage, memory, cards=cards, reminders=reminders
             )
             await sessions.recover()
             agent = Agent(llm, budget_tokens=config.session.context_budget_tokens)
@@ -644,24 +653,30 @@ class Runtime:
                 await mcp.aclose()
             # The parsed config stays available so its allowed_hosts still apply
             return cls(secrets, error=_describe(exc), config=config, config_loaded_at=loaded_at)
+        turns = TurnRunner(
+            agent,
+            sessions,
+            debug,
+            cards=cards,
+            emotions=character.emotions,
+            synthesizer=synthesizer,
+            transcriber=transcriber,
+        )
+        scheduler = ReminderScheduler(reminders, turns)
+        reminders.add_listener(scheduler.changed)
         runtime = cls(
             secrets,
             config=config,
             mcp=mcp,
             sessions=sessions,
-            turns=TurnRunner(
-                agent,
-                sessions,
-                debug,
-                cards=cards,
-                emotions=character.emotions,
-                synthesizer=synthesizer,
-                transcriber=transcriber,
-            ),
+            turns=turns,
             logins=OAuthLogins(paths.data / "oauth", secrets, mcp.wake),
             config_loaded_at=loaded_at,
+            reminders=reminders,
+            scheduler=scheduler,
         )
         runtime._idle_task = asyncio.create_task(sessions.run_idle_watch(), name="idle-watch")
+        runtime._reminder_task = asyncio.create_task(scheduler.run(), name="reminders")
         return runtime
 
     async def stop(self) -> None:
@@ -670,6 +685,10 @@ class Runtime:
         self._stopped = True
         if self.logins is not None:
             self.logins.cancel_all()
+        # The scheduler stops first so it starts no new turn while turns are cancelled
+        if self._reminder_task is not None:
+            self._reminder_task.cancel()
+            await asyncio.wait([self._reminder_task])
         if self.turns is not None:
             self.turns.close()
             await self.turns.cancel()

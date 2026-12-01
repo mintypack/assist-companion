@@ -716,6 +716,18 @@ async def test_runtime_with_invalid_config_has_error(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_runtime_starts_and_stops_scheduler(tmp_path):
+    paths = write_paths(tmp_path, config_text=VALID)
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.scheduler is not None and rt.reminders is not None
+    assert rt.sessions is not None and rt.sessions.reminders is rt.reminders
+    task = rt._reminder_task
+    assert task is not None and not task.done()
+    await rt.stop()
+    assert task.done()
+
+
+@pytest.mark.anyio
 async def test_stop_summarizes_open_session(tmp_path):
     paths = write_paths(tmp_path, config_text=VALID)
     llm = FakeLLM([[TextDelta("hi"), Completion("hi", [])]], summary="Said hi.")
