@@ -25,6 +25,7 @@ dependencies {
     implementation(files("libs/sherpa-onnx.aar"))
     implementation(libs.okhttp)
     testImplementation(libs.junit)
+    testImplementation(libs.mockwebserver)
     // The Android SDK org.json is a stub in JVM unit tests
     testImplementation(libs.org.json)
 }
