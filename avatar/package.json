@@ -8,14 +8,16 @@
     "check": "tsc --noEmit",
     "lint": "biome check .",
     "test": "vitest run",
-    "nova": "node scripts/nova.ts"
+    "nova": "node scripts/nova.ts",
+    "sprite-preview": "vite --open /stage/preview.html"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
     "jsdom": "29.1.1",
     "typescript": "7.0.2",
     "vite": "8.4.0",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "yaml": "2.9.1"
   },
   "dependencies": {
     "pixi-live2d-display": "0.4.0",
