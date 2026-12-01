@@ -74,7 +74,7 @@ export class Stage {
     return false;
   }
 
-  // Reports "started" when playback begins from an empty queue and "drained" when it empties.
+  // Reports "started" when each segment starts playing and "drained" each time the queue empties.
   onPlayback(listener: (event: "started" | "drained") => void): void {
     this.playbackListener = listener;
   }
@@ -208,10 +208,8 @@ export class Stage {
   }
 
   private onSegmentStart(seg: Segment): void {
-    if (!this.playbackActive) {
-      this.playbackActive = true;
-      this.playbackListener?.("started");
-    }
+    this.playbackActive = true;
+    this.playbackListener?.("started");
     this.setEmotion(seg.emotion);
     this.captions.show(seg.text);
     this.cards.reveal(seg.cards);

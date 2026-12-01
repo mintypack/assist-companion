@@ -122,7 +122,8 @@ fun keepScreenOn(screenOffMinutes: Int?, lastActiveMs: Long, nowMs: Long): Boole
     return nowMs - lastActiveMs < screenOffMinutes * 60_000L
 }
 
-// How long SPEAKING may go without a playback event from the page before the turn is dropped
+// How long SPEAKING may go without a playback event from the page before the turn is dropped.
+// The page reports each segment start and each drain, so this bounds one segment, not the whole reply
 const val SPEAKING_STALL_MS = 60_000L
 
 /** True when the page has reported no playback for too long while the loop is SPEAKING. */

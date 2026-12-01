@@ -204,7 +204,7 @@ describe("Stage playback events", () => {
     };
   }
 
-  it("reports started once and drained once for a gapless two-segment turn", async () => {
+  it("reports started for each segment and drained once for a gapless two-segment turn", async () => {
     const events: string[] = [];
     stage.onPlayback((e) => events.push(e));
     stage.handle({ type: "state", state: "thinking" });
@@ -213,7 +213,7 @@ describe("Stage playback events", () => {
     stage.handle({ type: "segment_end", id: 1 });
     stage.handle({ type: "segment_end", id: 2 });
     await vi.advanceTimersByTimeAsync(5000);
-    expect(events).toEqual(["started", "drained"]);
+    expect(events).toEqual(["started", "started", "drained"]);
   });
 
   it("reports started again when a segment arrives after the player drained", async () => {
