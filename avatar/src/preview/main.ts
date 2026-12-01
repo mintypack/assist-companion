@@ -18,6 +18,7 @@ const cardArea = el(
   el("div", { class: "preview-card", text: "Card" }),
 );
 screen.append(characterHost, cardArea);
+const mouthLabel = el("span", { text: "Mouth 0.00" });
 
 let packs: CharacterInfo[] = [];
 let current: PreviewState;
@@ -93,8 +94,13 @@ function update(changes: Partial<PreviewState>): void {
   current = parseState(toSearch({ ...current, ...changes }), packs);
   history.replaceState(null, "", `${location.pathname}${toSearch(current)}`);
   document.documentElement.dataset.theme = current.theme;
-  renderPanel();
-  if (packChanged) void loadPack();
+  // Rebuild the panel only for a new pack, whose moods differ; rebuilding replaces the
+  // control being used, which would cut off a slider drag.
+  if (packChanged) {
+    renderPanel();
+    void loadPack();
+  }
+  mouthLabel.textContent = `Mouth ${current.mouth.toFixed(2)}`;
   applyCharacter();
   layout();
 }
@@ -120,6 +126,7 @@ function checkbox(label: string, checked: boolean, onPick: (v: boolean) => void)
 function renderPanel(): void {
   if (!panel) return;
   const pack = currentPack();
+  mouthLabel.textContent = `Mouth ${current.mouth.toFixed(2)}`;
   const mouth = el("input", {
     type: "range",
     min: 0,
@@ -139,7 +146,7 @@ function renderPanel(): void {
     select("Mood", current.mood, ["neutral", ...(pack?.emotions ?? [])], (v) =>
       update({ mood: v }),
     ),
-    el("label", {}, `Mouth ${current.mouth.toFixed(2)}`, mouth),
+    el("label", {}, mouthLabel, mouth),
     el("div", { class: "preview-note", text: "Mouth drives a speaking animation with 3 frames." }),
     select("Theme", current.theme, ["light", "dark"], (v) =>
       update({ theme: v as PreviewState["theme"] }),
