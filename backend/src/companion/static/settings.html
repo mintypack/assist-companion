@@ -582,6 +582,8 @@ const state = {
   // picked holds the tools ticked for a bulk action on one server's tool list.
   mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, cancelling: new Set(), tests: {}, oauthOpen: {}, picked: { server: "", names: new Set(), anchor: "" } },
   tools: { q: "", server: "all", state: "all" },
+  // busy: "" | upload | remove. The chime itself comes from state.data.chime.
+  chime: { busy: "", error: "" },
   // stream: off | connecting | open | error. frozen holds the lines shown while paused.
   debug: { turns: null, turnsError: "", open: {}, expanded: {}, logs: [], frozen: null, lastSeq: 0, boot: null, level: "debug", q: "", paused: false, autoScroll: true, stream: "off" },
 };
@@ -1316,8 +1318,86 @@ function renderGeneral() {
       cardHead(group.title, group.hint || ""),
       group.paths.map(renderField),
       note ? el("div", { class: "card-note", text: note }) : null));
+    if (group.paths.includes("wake_phrases")) nodes.push(chimeCard());
   }
   return nodes;
+}
+
+/* ---------- wake chime ---------- */
+
+const CHIME_MAX_BYTES = 1000000;
+
+// The chime tablets play on hearing the wake phrase. Uploads apply at once, outside the staged draft.
+function chimeCard() {
+  const chime = state.data && state.data.chime;
+  const busy = state.chime.busy;
+  const picker = el("input", { type: "file", id: "chime-file", hidden: true, accept: ".wav,.mp3,.ogg,audio/wav,audio/mpeg,audio/ogg",
+    onchange: (e) => { const file = e.target.files[0]; if (file) uploadChime(file); } });
+  const current = chime
+    ? el("p", null, el("span", { class: "mono", text: chime.name }), " (" + chime.seconds.toFixed(1) + " s)")
+    : el("p", { class: "muted", text: "Built-in two-tone chime" });
+  return el("section", { class: "card", id: "chime-card" },
+    cardHead("Wake chime", "Applies right away, not staged"),
+    el("div", { class: "card-body" },
+      current,
+      el("div", { class: "actions" },
+        picker,
+        button(busy === "upload" ? "Uploading..." : chime ? "Replace sound" : "Upload a sound", () => picker.click(),
+          { id: "chime-upload", class: "btn sm", disabled: busy !== "" }),
+        chime ? button("Play", () => playChime(chime), { id: "chime-play", class: "btn sm", disabled: busy !== "" }) : null,
+        chime ? button(busy === "remove" ? "Removing..." : "Use built-in", removeChime, { id: "chime-remove", class: "btn sm danger", disabled: busy !== "" }) : null),
+      state.chime.error ? errMsg(state.chime.error) : null),
+    el("div", { class: "card-note", text: "WAV, MP3 or OGG, up to 2 seconds and 1 MB. One sound for every tablet; they pick it up within a minute. A tablet's Chime when listening switch still turns it off." }));
+}
+
+async function uploadChime(file) {
+  focusAfterRender = "chime-upload";
+  if (file.size > CHIME_MAX_BYTES) {
+    state.chime = { busy: "", error: "The file is over 1 MB." };
+    render();
+    return;
+  }
+  state.chime = { busy: "upload", error: "" };
+  render();
+  try {
+    // The raw file is the body; the name goes in a header, URL-encoded so any characters survive
+    const response = await fetch("/api/settings/chime", {
+      method: "PUT",
+      headers: { Accept: "application/json", "X-Chime-Name": encodeURIComponent(file.name) },
+      body: file,
+    });
+    let body = null;
+    try { body = await response.json(); } catch (e) { body = null; }
+    if (!response.ok) state.chime.error = apiError({ status: response.status, body });
+    else if (state.data) state.data.chime = body;
+  } catch (exc) {
+    state.chime.error = "Upload failed: " + exc.message;
+  }
+  state.chime.busy = "";
+  render();
+}
+
+async function removeChime() {
+  state.chime = { busy: "remove", error: "" };
+  focusAfterRender = "chime-upload";
+  render();
+  try {
+    const result = await api("DELETE", "/api/settings/chime");
+    if (!result.ok) state.chime.error = apiError(result);
+    else if (state.data) state.data.chime = null;
+  } catch (exc) {
+    state.chime.error = "Could not remove the chime: " + exc.message;
+  }
+  state.chime.busy = "";
+  render();
+}
+
+function playChime(chime) {
+  // The version in the URL keeps the browser from replaying an older cached file
+  new Audio("/chime?v=" + encodeURIComponent(chime.version)).play().catch(() => {
+    state.chime.error = "This browser cannot play the file.";
+    render();
+  });
 }
 
 // A group backed by a section that may be absent from the config: an Add button when it is,
