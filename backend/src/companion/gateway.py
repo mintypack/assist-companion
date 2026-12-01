@@ -227,6 +227,8 @@ class Connection:
         if message["type"] == "audio_end":
             await self._end_utterance()
             return
+        if message["type"] == "cancel" and self._utterance is not None:
+            await self._cancel_utterance()
         runtime = self._runtime
         if runtime is None:
             return
@@ -238,6 +240,14 @@ class Connection:
                 await turns.submit(message["text"], self if self.stage else None)
         elif turns is not None:
             await turns.cancel()
+
+    async def _cancel_utterance(self) -> None:
+        """End the streamed utterance without a turn; its later frames and audio_end are ignored."""
+        self._utterance = None
+        self._discarding = True
+        turns = self._runtime.turns if self._runtime is not None else None
+        if turns is not None:
+            await turns.drop_utterance(self)
 
     async def handle_audio(self, data: bytes) -> None:
         if self._discarding:

@@ -224,6 +224,74 @@ def test_text_while_listening(tmp_path):
     assert len(llm.stream_calls) == 1
 
 
+def test_cancel_while_listening_ends_utterance(tmp_path):
+    state = SpeechState(transcript="what time is it")
+    llm = FakeLLM([[TextDelta("It is noon."), Completion("It is noon.", [])]])
+    with (
+        voice_app(tmp_path, llm, state) as (client, _),
+        client.websocket_connect(WS_URL) as a,
+        client.websocket_connect(WS_URL) as c,
+    ):
+        stage_hello(a, "Desk")
+        assert c.receive_json() == IDLE
+        a.send_json(AUDIO_START)
+        assert a.receive_json() == LISTENING
+        a.send_bytes(FRAMES[0])
+        a.send_json({"type": "cancel"})
+        assert a.receive_json() == IDLE
+        a.send_bytes(FRAMES[1])
+        a.send_json(AUDIO_END)
+        assert drain(a) == []
+        assert drain(c) == []
+        assert state.uploads == []
+        assert llm.stream_calls == []
+        speak(a)
+        got = without_reply_text(receive_until_idle(a))
+        assert got[:3] == [
+            LISTENING,
+            THINKING,
+            {"type": "transcript", "text": "what time is it"},
+        ]
+    [upload] = state.uploads
+    with wave.open(io.BytesIO(upload)) as wav:
+        assert wav.readframes(wav.getnframes()) == b"".join(FRAMES)
+
+
+def test_cancel_while_listening_frees_the_other_device(tmp_path, monkeypatch):
+    # A zero window keeps the second device's start from standing down
+    monkeypatch.setattr(runtime, "DOUBLE_WAKE_SECONDS", 0)
+    state = SpeechState(transcript="what time is it")
+    llm = FakeLLM([[TextDelta("It is noon."), Completion("It is noon.", [])]])
+    with (
+        voice_app(tmp_path, llm, state) as (client, _),
+        client.websocket_connect(WS_URL) as a,
+        client.websocket_connect(WS_URL) as b,
+    ):
+        stage_hello(a, "Desk")
+        stage_hello(b, "Kitchen")
+        a.send_json(AUDIO_START)
+        assert a.receive_json() == LISTENING
+        a.send_json({"type": "cancel"})
+        assert a.receive_json() == IDLE
+        speak(b)
+        assert receive_until_idle(b)[:2] == [LISTENING, THINKING]
+        assert drain(a) == [{"type": "reply_text", "delta": "It is noon."}]
+    assert len(llm.stream_calls) == 1
+
+
+def test_cancel_without_utterance_sends_nothing(tmp_path):
+    state = SpeechState()
+    with (
+        voice_app(tmp_path, FakeLLM([]), state) as (client, _),
+        client.websocket_connect(WS_URL) as a,
+    ):
+        stage_hello(a, "Desk")
+        a.send_json({"type": "cancel"})
+        assert drain(a) == []
+        a.send_json(AUDIO_END)
+        assert a.receive_json() == BAD
+
+
 def test_utterance_cap(tmp_path, monkeypatch):
     monkeypatch.setattr(gateway, "MAX_UTTERANCE_BYTES", 640)
     state = SpeechState(transcript="what time is it")
