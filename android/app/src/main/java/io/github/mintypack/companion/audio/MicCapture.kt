@@ -7,7 +7,6 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
-import android.util.Log
 
 /** Samples in one 20 ms frame at 16 kHz. */
 const val FRAME_SAMPLES = SAMPLE_RATE * 20 / 1_000
@@ -16,66 +15,82 @@ const val FRAME_SAMPLES = SAMPLE_RATE * 20 / 1_000
  * Captures 16 kHz mono PCM16 from the microphone and hands out 20 ms frames.
  *
  * start creates the recorder on the calling thread, so setup errors are thrown there, and then
- * reads on its own "mic-capture" thread; onFrame runs on that thread. start, stop and
- * setEchoCancel are synchronized and must not be called from inside onFrame.
- * The app must hold the RECORD_AUDIO permission before start is called.
+ * reads on its own "mic-capture" thread. onFrame and onError run on that thread.
+ * start, stop and setEchoCancel are synchronized; stop and setEchoCancel must not be called
+ * from inside onFrame. The app must hold the RECORD_AUDIO permission before start is called.
  */
-class MicCapture() {
+class MicCapture {
     private var echoCancel = false
-    private var onFrame: ((ShortArray) -> Unit)? = null
-    private var record: AudioRecord? = null
-    private val effects = mutableListOf<AudioEffect>()
-    private var thread: Thread? = null
+    private var session: Session? = null
 
-    @Volatile
-    private var running = false
+    /** One recorder run: the recorder, its effects, the reading thread and the callbacks. */
+    private class Session(
+        val record: AudioRecord,
+        val effects: List<AudioEffect>,
+        val onFrame: (ShortArray) -> Unit,
+        val onError: (Throwable) -> Unit,
+    ) {
+        @Volatile
+        var running = true
+        lateinit var thread: Thread
 
+        fun release() {
+            effects.forEach { it.release() }
+            record.release()
+        }
+    }
+
+    /**
+     * Starts capturing. If a read fails later (for example after the audio server restarts),
+     * the recorder is released, capture stops, and onError is called once on the capture thread.
+     * MicCapture does not retry; start may be called again, also from inside onError.
+     */
     @Synchronized
-    fun start(onFrame: (ShortArray) -> Unit) {
-        check(thread == null) { "MicCapture is already capturing" }
+    fun start(onFrame: (ShortArray) -> Unit, onError: (Throwable) -> Unit) {
+        check(session == null) { "MicCapture is already capturing" }
         val recorder = createRecord()
+        val effects = mutableListOf<AudioEffect>()
         try {
-            attachEffects(recorder.audioSessionId)
+            attachEffects(recorder.audioSessionId, effects)
             recorder.startRecording()
             // startRecording does not throw when another app holds the mic; the state tells
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord did not start" }
         } catch (e: RuntimeException) {
-            releaseEffects()
+            effects.forEach { it.release() }
             recorder.release()
             throw e
         }
-        record = recorder
-        this.onFrame = onFrame
-        running = true
-        thread = Thread({ readLoop(recorder, onFrame) }, "mic-capture").apply { start() }
+        val started = Session(recorder, effects, onFrame, onError)
+        started.thread = Thread({ readLoop(started) }, "mic-capture")
+        session = started
+        started.thread.start()
     }
 
     @Synchronized
     fun stop() {
-        val current = thread ?: return
-        check(Thread.currentThread() !== current) { "MicCapture.stop must not be called from onFrame" }
-        running = false
-        // The blocking read returns within one frame, so the join is short
-        current.join()
-        thread = null
-        releaseEffects()
-        record?.stop()
-        record?.release()
-        record = null
-        onFrame = null
+        val current = session ?: return
+        check(Thread.currentThread() !== current.thread) { "MicCapture.stop must not be called from onFrame" }
+        session = null
+        current.running = false
+        // Stopping the recorder makes a pending read return right away
+        current.record.stop()
+        current.thread.join(JOIN_TIMEOUT_MS)
+        current.release()
     }
 
     /**
      * Switches between the plain voice-recognition input and the echo-cancelled
-     * voice-communication input. While capturing, the recorder restarts with the new input.
+     * voice-communication input. While capturing, the recorder restarts with the new input
+     * and the same callbacks. If that restart fails, this throws and capture stays stopped;
+     * the caller must call start again.
      */
     @Synchronized
     fun setEchoCancel(on: Boolean) {
         if (on == echoCancel) return
         echoCancel = on
-        val callback = onFrame ?: return
+        val current = session ?: return
         stop()
-        start(callback)
+        start(current.onFrame, current.onError)
     }
 
     private fun createRecord(): AudioRecord {
@@ -90,8 +105,8 @@ class MicCapture() {
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        // Room for several frames so a slow onFrame does not drop audio
-        val bufferBytes = maxOf(minBytes, FRAME_SAMPLES * 2 * 8)
+        // About 0.5 s of audio, since wake word and VAD work runs on the capture thread
+        val bufferBytes = maxOf(minBytes, SAMPLE_RATE / 2 * BYTES_PER_SAMPLE)
         val recorder = try {
             AudioRecord(
                 source,
@@ -110,7 +125,7 @@ class MicCapture() {
         return recorder
     }
 
-    private fun attachEffects(sessionId: Int) {
+    private fun attachEffects(sessionId: Int, effects: MutableList<AudioEffect>) {
         // Audio effects attach to the recorder's session; create returns null when the device has none
         if (NoiseSuppressor.isAvailable()) {
             NoiseSuppressor.create(sessionId)?.let { effects.add(it) }
@@ -121,28 +136,38 @@ class MicCapture() {
         effects.forEach { it.enabled = true }
     }
 
-    private fun releaseEffects() {
-        effects.forEach { it.release() }
-        effects.clear()
-    }
-
-    private fun readLoop(recorder: AudioRecord, onFrame: (ShortArray) -> Unit) {
+    private fun readLoop(current: Session) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-        while (running) {
+        while (current.running) {
             // A new array per frame, so callers may keep the frames they receive
             val frame = ShortArray(FRAME_SAMPLES)
-            val read = recorder.read(frame, 0, FRAME_SAMPLES)
+            val read = current.record.read(frame, 0, FRAME_SAMPLES)
+            // stop() ended this session; whatever read returned is not an error
+            if (!current.running) return
             if (read < 0) {
-                Log.w(TAG, "AudioRecord.read failed with $read, capture stopped")
+                failed(current, read)
                 return
             }
             if (read > 0) {
-                onFrame(if (read == FRAME_SAMPLES) frame else frame.copyOf(read))
+                current.onFrame(if (read == FRAME_SAMPLES) frame else frame.copyOf(read))
             }
         }
     }
 
+    // Runs on the capture thread after a read error
+    private fun failed(current: Session, code: Int) {
+        synchronized(this) {
+            // stop() may have ended this session meanwhile; then it already released everything
+            if (session !== current) return
+            session = null
+            current.running = false
+            current.release()
+        }
+        current.onError(IllegalStateException("AudioRecord.read failed with $code"))
+    }
+
     private companion object {
-        const val TAG = "MicCapture"
+        const val BYTES_PER_SAMPLE = 2
+        const val JOIN_TIMEOUT_MS = 1_000L
     }
 }

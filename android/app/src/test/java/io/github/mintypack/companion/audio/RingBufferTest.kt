@@ -2,6 +2,7 @@ package io.github.mintypack.companion.audio
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class RingBufferTest {
@@ -61,5 +62,10 @@ class RingBufferTest {
         val buffer = RingBuffer()
         buffer.write(ShortArray(SAMPLE_RATE + 10))
         assertEquals(SAMPLE_RATE, buffer.drain().size)
+    }
+
+    @Test
+    fun rejectsANonPositiveCapacity() {
+        assertThrows(IllegalArgumentException::class.java) { RingBuffer(0) }
     }
 }

@@ -42,9 +42,12 @@ class SileroSpeechDetector(assets: AssetManager, silenceMs: Int = 1_000) : Speec
         ),
     )
     private var speaking = false
+    private var released = false
 
     @Synchronized
     override fun accept(frame: ShortArray): SpeechEvent? {
+        // The native model is gone after release
+        if (released) return null
         vad.acceptWaveform(frame.toFloatSamples())
         // The VAD queues finished speech segments; the audio is streamed elsewhere, so they are dropped
         vad.clear()
@@ -56,13 +59,16 @@ class SileroSpeechDetector(assets: AssetManager, silenceMs: Int = 1_000) : Speec
 
     @Synchronized
     override fun reset() {
+        if (released) return
         vad.reset()
         speaking = false
     }
 
-    /** Frees the native model; the detector must not be used afterwards. */
+    /** Frees the native model; afterwards accept returns null and reset does nothing. */
     @Synchronized
     fun release() {
+        if (released) return
+        released = true
         vad.release()
     }
 }

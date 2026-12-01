@@ -62,21 +62,27 @@ class SherpaWakeWordEngine(assets: AssetManager) : WakeWordEngine {
         ),
     )
     private var stream: OnlineStream? = null
+    private var released = false
 
     /**
      * Replaces the active phrases. An empty list disables detection.
-     * Throws IllegalArgumentException when sherpa-onnx rejects the keywords, for example a token not in the model.
+     * Throws IllegalArgumentException when sherpa-onnx rejects the keywords, for example a token
+     * not in the model; the previous phrases then stay active.
      */
     @Synchronized
     override fun setPhrases(phrases: List<WakePhrase>, sensitivity: Sensitivity) {
+        check(!released) { "SherpaWakeWordEngine was released" }
+        val replacement = if (phrases.isEmpty()) {
+            null
+        } else {
+            val keywords = phrases.joinToString(KEYWORD_SEPARATOR) { keywordLine(it, sensitivity) }
+            val created = spotter.createStream(keywords)
+            // sherpa-onnx returns a null native stream when it cannot encode the keywords
+            require(created.ptr != 0L) { "sherpa-onnx rejected the wake phrases: $keywords" }
+            created
+        }
         stream?.release()
-        stream = null
-        if (phrases.isEmpty()) return
-        val keywords = phrases.joinToString(KEYWORD_SEPARATOR) { keywordLine(it, sensitivity) }
-        val created = spotter.createStream(keywords)
-        // sherpa-onnx returns a null native stream when it cannot encode the keywords
-        require(created.ptr != 0L) { "sherpa-onnx rejected the wake phrases: $keywords" }
-        stream = created
+        stream = replacement
     }
 
     @Synchronized
@@ -97,9 +103,11 @@ class SherpaWakeWordEngine(assets: AssetManager) : WakeWordEngine {
         stream?.let { spotter.reset(it) }
     }
 
-    /** Frees the native model and stream; the engine must not be used afterwards. */
+    /** Frees the native model and stream; afterwards accept returns false and setPhrases throws. */
     @Synchronized
     fun release() {
+        if (released) return
+        released = true
         stream?.release()
         stream = null
         spotter.release()

@@ -40,11 +40,11 @@ fetch "$RELEASES/v$SHERPA_ONNX_VERSION/sherpa-onnx-$SHERPA_ONNX_VERSION.aar" \
 kws_archive=".native-cache/$KWS_MODEL_RELEASE.tar.bz2"
 fetch "$RELEASES/kws-models/$KWS_MODEL_RELEASE.tar.bz2" "$KWS_MODEL_SHA256" "$kws_archive"
 
-# Extract the model files, tokens, and BPE model, leaving out the test audio
+# Extract the int8 model files, tokens, and BPE model, leaving out the fp32 models and test audio
 rm -rf app/src/main/assets/kws
 mkdir -p app/src/main/assets/kws
 tar -xjf "$kws_archive" -C app/src/main/assets/kws --strip-components=1 --wildcards \
-    "$KWS_MODEL_RELEASE/*.onnx" "$KWS_MODEL_RELEASE/tokens.txt" "$KWS_MODEL_RELEASE/bpe.model"
+    "$KWS_MODEL_RELEASE/*.int8.onnx" "$KWS_MODEL_RELEASE/tokens.txt" "$KWS_MODEL_RELEASE/bpe.model"
 
 fetch "$RELEASES/asr-models/silero_vad.onnx" "$SILERO_VAD_SHA256" app/src/main/assets/vad/silero_vad.onnx
 

@@ -6,6 +6,10 @@ package io.github.mintypack.companion.audio
  * Safe to write from the capture thread and drain from another.
  */
 class RingBuffer(capacitySamples: Int = SAMPLE_RATE) {
+    init {
+        require(capacitySamples > 0) { "capacitySamples must be positive, was $capacitySamples" }
+    }
+
     private val data = ShortArray(capacitySamples)
     private var start = 0
     private var size = 0
