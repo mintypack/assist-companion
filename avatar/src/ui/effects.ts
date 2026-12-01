@@ -19,6 +19,8 @@ export class Effects {
     el("span", { class: "dot" }),
   );
   private readonly chip = el("div", { class: "chip", text: "Working" });
+  private listening = false;
+  private micLive = false;
 
   constructor() {
     for (let i = 0; i < BAR_COUNT; i++) {
@@ -29,7 +31,8 @@ export class Effects {
   }
 
   setState(state: VisualState): void {
-    this.bars.classList.toggle("on", state === "listening");
+    this.listening = state === "listening";
+    this.updateBars();
     this.bubble.classList.toggle("on", state === "thinking");
     this.chip.classList.toggle("on", state === "working");
   }
@@ -39,7 +42,10 @@ export class Effects {
   }
 
   // A mic level from 0 to 1 drives the bar heights; null falls back to the CSS animation.
+  // A live mic level also shows the bars, as in the app's follow-up window where the server is idle.
   setMicLevel(level: number | null): void {
+    this.micLive = level !== null;
+    this.updateBars();
     this.bars.classList.toggle("animated", level === null);
     const bars = this.bars.children;
     for (let i = 0; i < bars.length; i++) {
@@ -47,5 +53,9 @@ export class Effects {
       const shape = BAR_SHAPE[i] ?? 1;
       bar.style.transform = level === null ? "" : `scaleY(${0.15 + 0.85 * level * shape})`;
     }
+  }
+
+  private updateBars(): void {
+    this.bars.classList.toggle("on", this.listening || this.micLive);
   }
 }

@@ -40,8 +40,9 @@ class WakeChime {
     private val track = AudioTrack.Builder()
         .setAudioAttributes(
             AudioAttributes.Builder()
-                // Sonification: a short interface sound, mixed over whatever else plays
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                // Media, like the stage's voice in the WebView: it follows the media volume, and Do Not
+                // Disturb silences it only if it silences her voice too (it muted the sonification usage)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build(),
         )

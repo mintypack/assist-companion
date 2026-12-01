@@ -167,6 +167,15 @@ class ListeningLoopTest {
     }
 
     @Test
+    fun tapInFollowUpGoesIdleWithoutCancel() {
+        val loop = newLoop()
+        loop.toFollowUp()
+        val effects = loop.handle(LoopEvent.PageCancel)
+        assertEquals(backToIdle + LoopEffect.ShowMicLevel(false), effects)
+        assertEquals(LoopState.IDLE, loop.state)
+    }
+
+    @Test
     fun followUpOffGoesStraightToIdle() {
         val loop = newLoop(followUpMs = 0)
         loop.toSpeaking()

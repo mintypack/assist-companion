@@ -26,6 +26,8 @@ export class Stage {
   private emotion = "neutral";
   private lipSyncFrame = 0;
   private playbackActive = false;
+  // The native app sends a mic level while it listens, also in the follow-up window after a reply.
+  private micLevelShown = false;
   private playbackListener: ((event: "started" | "drained") => void) | null = null;
 
   constructor(
@@ -57,11 +59,18 @@ export class Stage {
   }
 
   // Stop local playback as a server stop does when the turn is busy or audio is playing.
+  // In the follow-up window (idle, mic level shown) the bars go at once; the app closes the window.
   // Returns whether there was anything to interrupt.
   interrupt(): boolean {
-    if (this.server === "idle" && !this.playbackActive) return false;
-    this.handle({ type: "stop" });
-    return true;
+    if (this.server !== "idle" || this.playbackActive) {
+      this.handle({ type: "stop" });
+      return true;
+    }
+    if (this.micLevelShown) {
+      this.setMicLevel(null);
+      return true;
+    }
+    return false;
   }
 
   // Reports "started" when playback begins from an empty queue and "drained" when it empties.
@@ -71,6 +80,7 @@ export class Stage {
 
   // Mic level for the listening bars, or null when no mic is running.
   setMicLevel(level: number | null): void {
+    this.micLevelShown = level !== null;
     this.effects.setMicLevel(level);
   }
 

@@ -269,6 +269,19 @@ describe("Stage interrupt", () => {
     expect(events).toEqual([]);
   });
 
+  it("closes the follow-up window: idle with a mic level shown", () => {
+    const events: string[] = [];
+    stage.onPlayback((e) => events.push(e));
+    stage.setMicLevel(0.4);
+    const bars = host.querySelector(".bars");
+    expect(bars?.classList.contains("on")).toBe(true);
+    expect(stage.interrupt()).toBe(true);
+    expect(bars?.classList.contains("on")).toBe(false);
+    expect(events).toEqual([]);
+    // A second tap has nothing left to close
+    expect(stage.interrupt()).toBe(false);
+  });
+
   it("interrupts while the server is thinking", () => {
     stage.handle({ type: "state", state: "thinking" });
     expect(stage.interrupt()).toBe(true);
