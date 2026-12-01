@@ -18,6 +18,7 @@ from conftest import (
 )
 from fakes import FakeLLM
 from fastapi.testclient import TestClient
+from fixtures.http_server import TOKEN
 from fixtures.speech_server import SpeechState
 
 from companion.gateway import create_app
@@ -337,6 +338,31 @@ def test_mcp_test_rejects_invalid_server(tmp_path):
         r = client.post("/api/settings/mcp/test", json={"id": "a__b", "server": server})
         assert r.status_code == 400
         assert [e["path"] for e in r.json()["errors"]] == ["mcpServers"]
+
+
+def test_home_assistant_test_probes_the_address(tmp_path, ha_mcp):
+    with app_client(tmp_path, FakeLLM([]), secrets={"HA_TOKEN": TOKEN}) as client:
+        r = client.post(
+            "/api/settings/home-assistant/test", json={"url": f"{ha_mcp.base_url}/api/mcp/"}
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["state"] == "ok" and body["error"] is None
+        assert "echo" in [t["name"] for t in body["tools"]]
+
+
+def test_home_assistant_test_rejects_a_bad_address(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        r = client.post("/api/settings/home-assistant/test", json={"url": "ha.local"})
+        assert r.status_code == 400
+        assert [e["path"] for e in r.json()["errors"]] == ["home_assistant.url"]
+
+
+def test_home_assistant_test_without_token_reports_the_error(tmp_path, ha_mcp):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        r = client.post("/api/settings/home-assistant/test", json={"url": ha_mcp.base_url})
+        assert r.status_code == 200
+        assert r.json()["state"] == "error"
 
 
 def test_reconnect(tmp_path, http_mcp_url):

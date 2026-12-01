@@ -47,6 +47,7 @@ from companion.config import (
     Config,
     ConfigError,
     FieldError,
+    HomeAssistantConfig,
     McpServerConfig,
     SttConfig,
     TtsConfig,
@@ -93,6 +94,10 @@ class ValidateBody(BaseModel):
 class ServerTestBody(BaseModel):
     id: str
     server: Any
+
+
+class HomeAssistantTestBody(BaseModel):
+    url: str
 
 
 class ModelsBody(BaseModel):
@@ -479,6 +484,21 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
             return JSONResponse({"errors": field_errors(errors)}, status_code=400)
         result = await probe_server(
             body.id, server, holder.current.secrets, holder.paths.data / "oauth"
+        )
+        return dataclasses.asdict(result)
+
+    @router.post("/api/settings/home-assistant/test", response_model=None)
+    async def test_home_assistant(body: HomeAssistantTestBody) -> dict[str, Any] | JSONResponse:
+        config, errors = validate_section_data(
+            HomeAssistantConfig, HOME_ASSISTANT_ID, {"url": body.url}
+        )
+        if config is None:
+            return JSONResponse({"errors": field_errors(errors)}, status_code=400)
+        result = await probe_server(
+            HOME_ASSISTANT_ID,
+            config.mcp_server(),
+            holder.current.secrets,
+            holder.paths.data / "oauth",
         )
         return dataclasses.asdict(result)
 
