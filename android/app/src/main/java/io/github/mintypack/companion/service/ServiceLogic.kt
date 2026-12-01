@@ -24,6 +24,8 @@ fun serverLoopEvent(json: String): LoopEvent? {
         "state" -> (obj.opt("state") as? String)?.let { LoopEvent.ServerState(it) }
         "stand_down" -> LoopEvent.StandDown
         "stop" -> LoopEvent.ServerStop
+        // Raised for every segment, also one without audio, so a caption-only reply is spoken like any other
+        "segment" -> LoopEvent.ReplyArrived
         else -> null
     }
 }

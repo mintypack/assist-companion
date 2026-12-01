@@ -33,8 +33,21 @@ class ServiceLogicTest {
     }
 
     @Test
+    fun everySegmentMapsToReplyArrived() {
+        assertEquals(
+            LoopEvent.ReplyArrived,
+            serverLoopEvent("""{"type":"segment","id":1,"text":"Hi.","audio":true}"""),
+        )
+        assertEquals(
+            LoopEvent.ReplyArrived,
+            serverLoopEvent("""{"type":"segment","id":2,"text":"Hi.","audio":false}"""),
+        )
+    }
+
+    @Test
     fun otherServerMessagesMapToNothing() {
-        assertNull(serverLoopEvent("""{"type":"segment","id":1}"""))
+        assertNull(serverLoopEvent("""{"type":"segment_end","id":1}"""))
+        assertNull(serverLoopEvent("""{"type":"transcript","text":"hi"}"""))
         assertNull(serverLoopEvent("""{"type":"state"}"""))
         assertNull(serverLoopEvent("not json"))
     }

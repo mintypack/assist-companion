@@ -34,6 +34,7 @@ class ListeningLoopTest {
 
     private fun ListeningLoop.toListening() {
         handle(LoopEvent.WakeWord)
+        handle(LoopEvent.ServerState("listening"))
     }
 
     private fun ListeningLoop.toWaiting() {
@@ -385,7 +386,7 @@ class ListeningLoopTest {
     fun idleBeforePlaybackStartedStillOpensFollowUp() {
         val loop = newLoop()
         loop.toWaiting()
-        loop.handle(LoopEvent.ReplyAudioArrived)
+        loop.handle(LoopEvent.ReplyArrived)
         assertEquals(LoopState.SPEAKING, loop.state)
         assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.ServerState("idle")))
         assertEquals(LoopState.SPEAKING, loop.state)
@@ -407,12 +408,12 @@ class ListeningLoopTest {
     }
 
     @Test
-    fun replyAudioWithListenWhileTalkingSetsPlaybackMicMode() {
+    fun replyWithListenWhileTalkingSetsPlaybackMicMode() {
         val loop = newLoop(listenWhileTalking = true)
         loop.toWaiting()
         assertEquals(
             listOf(LoopEffect.SetMicMode(MicMode.WAKE_DURING_PLAYBACK)),
-            loop.handle(LoopEvent.ReplyAudioArrived),
+            loop.handle(LoopEvent.ReplyArrived),
         )
     }
 
@@ -436,5 +437,137 @@ class ListeningLoopTest {
         assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.PlaybackDrained))
         assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.ServerState("idle")))
         assertEquals(LoopState.IDLE, loop.state)
+    }
+
+    private val cancelFromListening = listOf(
+        LoopEffect.StopStreaming,
+        LoopEffect.SendCancel,
+        LoopEffect.SetMicMode(MicMode.WAKE_ONLY),
+        LoopEffect.ShowMicLevel(false),
+    )
+
+    @Test
+    fun noListeningFromServerWithinThreeSecondsCancels() {
+        val loop = newLoop()
+        loop.handle(LoopEvent.WakeWord)
+        loop.handle(LoopEvent.SpeechStarted)
+        assertEquals(emptyList<LoopEffect>(), loop.tickTo(2_999))
+        assertEquals(LoopState.LISTENING, loop.state)
+        assertEquals(cancelFromListening, loop.tickTo(3_000))
+        assertEquals(LoopState.IDLE, loop.state)
+    }
+
+    @Test
+    fun noListeningFromServerInFollowUpUtteranceCancels() {
+        val loop = newLoop()
+        loop.toFollowUp()
+        loop.tickTo(1_000)
+        loop.handle(LoopEvent.SpeechStarted)
+        assertEquals(LoopState.LISTENING, loop.state)
+        assertEquals(emptyList<LoopEffect>(), loop.tickTo(3_999))
+        assertEquals(cancelFromListening, loop.tickTo(4_000))
+        assertEquals(LoopState.IDLE, loop.state)
+    }
+
+    @Test
+    fun listeningFromServerKeepsTheUtterance() {
+        val loop = newLoop()
+        loop.handle(LoopEvent.WakeWord)
+        loop.tickTo(500)
+        loop.handle(LoopEvent.ServerState("listening"))
+        loop.handle(LoopEvent.SpeechStarted)
+        assertEquals(emptyList<LoopEffect>(), loop.tickTo(10_000))
+        assertEquals(LoopState.LISTENING, loop.state)
+    }
+
+    @Test
+    fun listeningAckTimeoutIsAConstructorParameter() {
+        val loop = ListeningLoop(6_000, false, nowMs = 0, listeningAckMs = 1_000)
+        loop.handle(LoopEvent.WakeWord)
+        assertEquals(emptyList<LoopEffect>(), loop.tickTo(999))
+        assertEquals(cancelFromListening, loop.tickTo(1_000))
+    }
+
+    @Test
+    fun noThinkingFromServerWithinTenSecondsCancels() {
+        val loop = newLoop()
+        loop.toWaiting()
+        assertEquals(emptyList<LoopEffect>(), loop.tickTo(9_999))
+        assertEquals(LoopState.WAITING, loop.state)
+        assertEquals(listOf(LoopEffect.SendCancel) + backToIdle, loop.tickTo(10_000))
+        assertEquals(LoopState.IDLE, loop.state)
+    }
+
+    @Test
+    fun thinkingAckIsTimedFromEnteringWaiting() {
+        val loop = ListeningLoop(6_000, false, nowMs = 0, thinkingAckMs = 2_000)
+        loop.toListening()
+        loop.handle(LoopEvent.SpeechStarted)
+        loop.tickTo(4_000)
+        loop.handle(LoopEvent.SpeechEnded)
+        assertEquals(emptyList<LoopEffect>(), loop.tickTo(5_999))
+        assertEquals(listOf(LoopEffect.SendCancel) + backToIdle, loop.tickTo(6_000))
+    }
+
+    @Test
+    fun thinkingOrWorkingKeepsWaiting() {
+        for (serverState in listOf("thinking", "working")) {
+            val loop = newLoop()
+            loop.toWaiting()
+            loop.handle(LoopEvent.ServerState(serverState))
+            assertEquals(serverState, emptyList<LoopEffect>(), loop.tickTo(60_000))
+            assertEquals(serverState, LoopState.WAITING, loop.state)
+            now = 0
+        }
+    }
+
+    @Test
+    fun normalTurnNeverTripsTheAckTimeouts() {
+        val loop = newLoop()
+        loop.handle(LoopEvent.WakeWord)
+        loop.tickTo(200)
+        loop.handle(LoopEvent.ServerState("listening"))
+        loop.handle(LoopEvent.SpeechStarted)
+        loop.tickTo(4_000)
+        loop.handle(LoopEvent.SpeechEnded)
+        loop.tickTo(4_300)
+        loop.handle(LoopEvent.ServerState("thinking"))
+        assertEquals(emptyList<LoopEffect>(), loop.tickTo(20_000))
+        assertEquals(LoopState.WAITING, loop.state)
+        loop.handle(LoopEvent.ReplyArrived)
+        loop.handle(LoopEvent.PlaybackStarted)
+        assertEquals(emptyList<LoopEffect>(), loop.tickTo(40_000))
+        loop.handle(LoopEvent.ServerState("idle"))
+        assertEquals(followUpOpened, loop.handle(LoopEvent.PlaybackDrained))
+        assertEquals(LoopState.FOLLOW_UP, loop.state)
+    }
+
+    @Test
+    fun captionOnlyReplyReachesSpeakingThenFollowUp() {
+        // A reply whose segments carry no audio: the segment message precedes the turn's idle
+        val loop = newLoop()
+        loop.toWaiting()
+        loop.handle(LoopEvent.ServerState("thinking"))
+        loop.handle(LoopEvent.ReplyArrived)
+        assertEquals(LoopState.SPEAKING, loop.state)
+        assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.ServerState("idle")))
+        assertEquals(LoopState.SPEAKING, loop.state)
+        // The page plays the caption on a timer and reports it like audio
+        loop.handle(LoopEvent.PlaybackStarted)
+        assertEquals(followUpOpened, loop.handle(LoopEvent.PlaybackDrained))
+        assertEquals(LoopState.FOLLOW_UP, loop.state)
+    }
+
+    @Test
+    fun segmentAfterADrainKeepsSpeakingUntilItPlays() {
+        val loop = newLoop()
+        loop.toSpeaking()
+        loop.handle(LoopEvent.PlaybackDrained)
+        // The next segment and the turn's idle reach the service before the page starts playing it
+        loop.handle(LoopEvent.ReplyArrived)
+        assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.ServerState("idle")))
+        assertEquals(LoopState.SPEAKING, loop.state)
+        loop.handle(LoopEvent.PlaybackStarted)
+        assertEquals(followUpOpened, loop.handle(LoopEvent.PlaybackDrained))
     }
 }

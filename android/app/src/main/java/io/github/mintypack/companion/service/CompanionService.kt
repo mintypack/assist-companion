@@ -129,7 +129,6 @@ class CompanionService : Service() {
 
     private var deviceName = DEFAULT_DEVICE
     private var socketStatus: String? = null
-    private var replyAudioSeen = false
     private var lastPlaybackEventMs = 0L
     private var lastActiveMs = 0L
 
@@ -308,10 +307,6 @@ class CompanionService : Service() {
 
     private fun onServerAudio(bytes: ByteArray) {
         toPage(BridgeEnvelope.audio(bytes))
-        if (!replyAudioSeen) {
-            replyAudioSeen = true
-            dispatch(LoopEvent.ReplyAudioArrived)
-        }
     }
 
     // Stage page
@@ -574,10 +569,6 @@ class CompanionService : Service() {
         val nowMs = now()
         lastActiveMs = nowMs
         gate.onLoopState(state)?.let { applyPhrases(it) }
-        // A new utterance or wait starts a new reply, even if audio of a cancelled one still trickles in
-        if (state == LoopState.IDLE || state == LoopState.LISTENING || state == LoopState.WAITING) {
-            replyAudioSeen = false
-        }
         val holdCallAudio = holdsCallAudio(state, router?.mode, savedAudioMode != null)
         setCommunicationMode(holdCallAudio)
         applyEchoCancel(holdCallAudio)

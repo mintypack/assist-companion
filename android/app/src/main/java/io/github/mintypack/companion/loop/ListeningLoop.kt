@@ -10,7 +10,7 @@ sealed interface LoopEvent {
     data class ServerState(val state: String) : LoopEvent // "idle", "listening", "thinking", "working"
     data object StandDown : LoopEvent
     data object ServerStop : LoopEvent
-    data object ReplyAudioArrived : LoopEvent // the service saw the first reply audio of this turn from the server
+    data object ReplyArrived : LoopEvent // the server sent a reply segment (it precedes its audio and the turn's idle)
     data object PlaybackStarted : LoopEvent
     data object PlaybackDrained : LoopEvent
     data object PageCancel : LoopEvent // the page sent cancel (tap)
@@ -44,6 +44,10 @@ class ListeningLoop(
     nowMs: Long,
     private val noSpeechMs: Long = 5_000,
     private val maxUtteranceMs: Long = 15_000,
+    // How long the server may take to answer audio_start with "listening"
+    private val listeningAckMs: Long = 3_000,
+    // How long the server may take to answer audio_end with "thinking" or "working"
+    private val thinkingAckMs: Long = 10_000,
 ) {
     private data class Settings(val followUpMs: Long, val listenWhileTalking: Boolean)
 
@@ -59,8 +63,11 @@ class ListeningLoop(
     private var speechStarted = false
     private var drained = false
     private var serverIdle = false
+    private var serverListening = false // the server answered audio_start
+    private var serverThinking = false // the server answered audio_end
 
     private var listenStartedMs = 0L
+    private var waitStartedMs = 0L
     private var speechStartedMs = 0L
     private var followUpStartedMs = 0L
 
@@ -87,7 +94,7 @@ class ListeningLoop(
             LoopEvent.SpeechEnded -> onSpeechEnded()
             is LoopEvent.Tick -> onTick(event.nowMs)
             is LoopEvent.ServerState -> onServerState(event.state)
-            LoopEvent.ReplyAudioArrived, LoopEvent.PlaybackStarted -> onReplyPlaying()
+            LoopEvent.ReplyArrived, LoopEvent.PlaybackStarted -> onReplyPlaying()
             LoopEvent.PlaybackDrained -> onPlaybackDrained()
             LoopEvent.ServerStop -> onServerStop()
             LoopEvent.PageCancel -> onPageCancel()
@@ -143,7 +150,10 @@ class ListeningLoop(
     private fun onTick(nowMs: Long): List<LoopEffect> {
         return when (state) {
             LoopState.LISTENING -> {
-                if (!speechStarted && nowMs - listenStartedMs >= noSpeechMs) {
+                if (!serverListening && nowMs - listenStartedMs >= listeningAckMs) {
+                    // The server never took the utterance (for example no stt config or not configured)
+                    returnToIdle(sendCancel = true)
+                } else if (!speechStarted && nowMs - listenStartedMs >= noSpeechMs) {
                     returnToIdle(sendCancel = true)
                 } else if (speechStarted && nowMs - speechStartedMs >= maxUtteranceMs) {
                     endUtterance()
@@ -151,6 +161,13 @@ class ListeningLoop(
                     emptyList()
                 }
             }
+            LoopState.WAITING ->
+                if (!serverThinking && nowMs - waitStartedMs >= thinkingAckMs) {
+                    // The server never started a turn for the utterance, for example after a reload
+                    returnToIdle(sendCancel = true)
+                } else {
+                    emptyList()
+                }
             LoopState.FOLLOW_UP ->
                 if (nowMs - followUpStartedMs >= settings.followUpMs) {
                     returnToIdle(sendCancel = false)
@@ -163,9 +180,19 @@ class ListeningLoop(
 
     private fun onServerState(serverState: String): List<LoopEffect> {
         return when (state) {
-            LoopState.WAITING ->
-                // Idle while no reply audio has arrived means no reply (empty transcript, error).
-                if (serverState == "idle") returnToIdle(sendCancel = false) else emptyList()
+            LoopState.LISTENING -> {
+                if (serverState == "listening") serverListening = true
+                emptyList()
+            }
+            LoopState.WAITING -> when (serverState) {
+                // Idle while no reply segment has arrived means no reply (empty transcript, error).
+                "idle" -> returnToIdle(sendCancel = false)
+                "thinking", "working" -> {
+                    serverThinking = true
+                    emptyList()
+                }
+                else -> emptyList()
+            }
             LoopState.SPEAKING -> {
                 serverIdle = serverState == "idle"
                 openFollowUpIfTurnFinished()
@@ -185,7 +212,7 @@ class ListeningLoop(
                 }
             }
             LoopState.SPEAKING -> {
-                // A new segment is playing, so an earlier drain no longer means the reply ended.
+                // A new segment is arriving or playing, so an earlier drain no longer means the reply ended.
                 drained = false
                 emptyList()
             }
@@ -252,6 +279,7 @@ class ListeningLoop(
 
     private fun endUtterance(): List<LoopEffect> {
         state = LoopState.WAITING
+        waitStartedMs = lastNowMs
         return listOf(
             LoopEffect.StopStreaming,
             LoopEffect.SendAudioEnd,
@@ -287,5 +315,7 @@ class ListeningLoop(
         speechStarted = false
         drained = false
         serverIdle = false
+        serverListening = false
+        serverThinking = false
     }
 }
