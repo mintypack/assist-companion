@@ -16,6 +16,7 @@ from companion.prompt import build_prompt_sections, build_system_prompt
 from companion.registry import ToolHandler, ToolRegistry, ToolSpec, deferred_index
 from companion.reminder_tools import reminder_tools
 from companion.reminders import ReminderStore
+from companion.scheduler import is_reminder_note
 from companion.sessions import SessionStore, Summary
 from companion.tool_usage import ToolUsage
 
@@ -26,6 +27,8 @@ SUMMARY_INSTRUCTION = (
 )
 SUMMARY_FAILED = "(summary failed)"
 EMPTY_TRANSCRIPT = "(empty transcript)"
+# The summary of a session whose only user messages are reminder or timer notes
+REMINDERS_ONLY = "(reminders only)"
 TRANSCRIPT_TOOL_CHARS = 200
 
 ToolState = Literal["always", "all", "promoted", "deferred", "disabled"]
@@ -75,6 +78,12 @@ def called_tools(messages: list[dict[str, Any]]) -> set[str]:
     return names
 
 
+def only_reminder_notes(messages: list[dict[str, Any]]) -> bool:
+    """Whether the messages have user messages and every one is a reminder or timer note."""
+    contents = [message.get("content") for message in messages if message.get("role") == "user"]
+    return bool(contents) and all(is_reminder_note(content) for content in contents)
+
+
 def mcp_handler(mcp: McpTools, exposed_name: str) -> ToolHandler:
     async def handler(arguments: dict[str, Any]) -> str:
         return await mcp.call(exposed_name, arguments)
@@ -106,7 +115,9 @@ class Session:
         self._deferred_index = deferred_index(registry.deferred_specs())
         self._store = store
         self._clock = clock
+        # Whether the owner said something; reminder and timer notes do not count
         self._user_turns = False
+        self._notes = False
 
     def system_prompt(self) -> str:
         return build_system_prompt(
@@ -134,7 +145,10 @@ class Session:
         self._store.append(self.id, message, now)
         self.last_active = now
         if message.get("role") == "user":
-            self._user_turns = True
+            if is_reminder_note(message.get("content")):
+                self._notes = True
+            else:
+                self._user_turns = True
 
     def replace_history(self, history: list[dict[str, Any]], note: str) -> None:
         self.history = list(history)
@@ -142,6 +156,9 @@ class Session:
 
     def has_user_turns(self) -> bool:
         return self._user_turns
+
+    def has_reminder_notes(self) -> bool:
+        return self._notes
 
 
 class SessionManager:
@@ -184,7 +201,7 @@ class SessionManager:
             return
         # Detach the session so a new one can start while the summary is pending
         self._current = None
-        if not session.has_user_turns():
+        if not session.has_user_turns() and not session.has_reminder_notes():
             return
         try:
             await self._finish(session)
@@ -311,7 +328,9 @@ class SessionManager:
             )
             registry.register(spec, loaded=states[t.exposed_name] != "deferred")
         window = timedelta(hours=self.config.session.summary_window_hours)
-        summaries = [s.text for s in self.store.summaries_since(now - window)]
+        summaries = [
+            s.text for s in self.store.summaries_since(now - window) if s.text != REMINDERS_ONLY
+        ]
         return Session(
             session_id=self.store.new_id(now),
             started=now,
@@ -342,7 +361,10 @@ class SessionManager:
         return " ".join(text.split()) or SUMMARY_FAILED
 
     async def _finish(self, session: Session) -> None:
-        text = await self._summarize(self.store.read(session.id)) or SUMMARY_FAILED
+        if session.has_user_turns():
+            text = await self._summarize(self.store.read(session.id)) or SUMMARY_FAILED
+        else:
+            text = REMINDERS_ONLY
         ended = self._clock()
         self.store.add_summary(Summary(session.id, session.started, ended, text))
         self.usage.record_session(session.id, ended, session.registry.used())
@@ -356,7 +378,10 @@ class SessionManager:
             self.store.add_summary(Summary(session_id, mtime, mtime, EMPTY_TRANSCRIPT))
             return True
         messages = self.store.read(session_id)
-        text = await self._summarize(messages)
+        if only_reminder_notes(messages):
+            text = REMINDERS_ONLY
+        else:
+            text = await self._summarize(messages)
         if text is None:
             # Without a stored summary the transcript stays unsummarized and the next start retries
             return False

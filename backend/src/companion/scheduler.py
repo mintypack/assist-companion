@@ -21,6 +21,8 @@ RING_TIMEOUT = timedelta(minutes=10)
 MAX_TRIES = 3
 
 WAITING = ("pending", "snoozed")
+# The user messages the reminder system adds to a session start with one of these
+NOTE_PREFIXES = ("[Reminder due", "[Reminders due", "[Timer done")
 
 
 class ProactiveTurns(Protocol):
@@ -31,6 +33,11 @@ class ProactiveTurns(Protocol):
     async def announce(self, line: str, note: str) -> bool: ...
 
     async def broadcast(self, message: dict[str, Any]) -> None: ...
+
+
+def is_reminder_note(content: object) -> bool:
+    """Whether a user message's content is a reminder or timer note, not the owner's words."""
+    return isinstance(content, str) and content.startswith(NOTE_PREFIXES)
 
 
 def _is_due(item: Reminder, now: datetime) -> bool:

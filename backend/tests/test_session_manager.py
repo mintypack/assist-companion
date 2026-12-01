@@ -13,6 +13,7 @@ from companion.config import Config, LLMConfig, McpServerConfig
 from companion.mcp_manager import McpTool, ServerStatus, ToolInfo
 from companion.memory import MemoryStore
 from companion.reminders import ReminderStore
+from companion.scheduler import is_reminder_note
 from companion.session_manager import SUMMARY_FAILED, SessionManager, transcript_text
 from companion.sessions import SessionStore
 from companion.tool_usage import ToolUsage
@@ -517,3 +518,78 @@ def test_show_card_always_loaded(tmp_path):
     assert "show_card" in {spec.name for spec in m.current().registry.loaded_specs()}
     states = {e["name"]: e["state"] for e in m.tool_states()}
     assert states["show_card"] == "always"
+
+
+REMINDER_NOTE = '[Reminder due, id r3] "drink water"'
+TIMER_NOTE = '[Timer done, id r4] "stove"'
+BATCH_NOTE = '[Reminders due]\n- r5: "a"\n- r6: "b"'
+
+
+def test_reminder_notes_are_not_user_turns(tmp_path):
+    m = manager(tmp_path, FakeLLM([]))
+    s = m.current()
+    for note in (REMINDER_NOTE, TIMER_NOTE, BATCH_NOTE):
+        s.add({"role": "user", "content": note})
+        s.add({"role": "assistant", "content": "Time for it."})
+    assert s.has_user_turns() is False
+    s.add({"role": "user", "content": "thanks"})
+    assert s.has_user_turns() is True
+
+
+@pytest.mark.anyio
+async def test_reminders_only_session_gets_fixed_summary_without_llm(tmp_path):
+    llm = FakeLLM([], summary="Should not be used.")
+    m = manager(tmp_path, llm)
+    s = m.current()
+    s.add({"role": "user", "content": REMINDER_NOTE})
+    await s.registry.call("ha__on", "{}")
+    s.add({"role": "assistant", "content": "Time to drink water."})
+    await m.end_current()
+    assert summaries(m) == ["(reminders only)"]
+    assert llm.complete_calls == []
+    assert m.usage.counts(10) == {"ha__on": 1}
+    assert m.store.unsummarized() == []
+    prompt = m.current().system_prompt()
+    assert "(reminders only)" not in prompt
+    assert "Recent conversations" not in prompt
+
+
+@pytest.mark.anyio
+async def test_mixed_session_is_summarized(tmp_path):
+    llm = FakeLLM([], summary="Talked after a reminder.")
+    m = manager(tmp_path, llm)
+    s = m.current()
+    s.add({"role": "user", "content": TIMER_NOTE})
+    s.add({"role": "user", "content": "ok, what next?"})
+    await m.end_current()
+    assert summaries(m) == ["Talked after a reminder."]
+    assert "Talked after a reminder." in m.current().system_prompt()
+
+
+@pytest.mark.anyio
+async def test_recover_gives_reminders_only_transcript_fixed_summary(tmp_path):
+    call = {"id": "c1", "type": "function", "function": {"name": "ha__on", "arguments": "{}"}}
+    orphan(
+        tmp_path,
+        [
+            {"role": "user", "content": BATCH_NOTE},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+            {"role": "assistant", "content": "Two things are due."},
+        ],
+    )
+    llm = FakeLLM([], summary="Should not be used.")
+    m = manager(tmp_path, llm)
+    await m.recover()
+    assert summaries(m) == ["(reminders only)"]
+    assert llm.complete_calls == []
+    assert m.usage.counts(10) == {"ha__on": 1}
+    assert m.store.unsummarized() == []
+    assert "Recent conversations" not in m.current().system_prompt()
+
+
+def test_is_reminder_note():
+    for note in (REMINDER_NOTE, TIMER_NOTE, BATCH_NOTE):
+        assert is_reminder_note(note)
+    for other in ("remind me", " [Reminder due", None, ["[Timer done"]):
+        assert not is_reminder_note(other)
