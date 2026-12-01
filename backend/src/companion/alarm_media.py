@@ -12,6 +12,7 @@ MEDIA_EXTENSIONS = {".mp3", ".ogg", ".wav", ".m4a", ".mp4", ".webm"}
 VIDEO_EXTENSIONS = {".mp4", ".webm"}
 MAX_BYTES = 50 * 1024 * 1024
 FOLDER = "alarm-media"
+NAME_LIMIT = 100
 TOO_BIG = "The file is over 50 MB."
 BAD_TYPE = "Use an MP3, OGG, WAV, M4A, MP4 or WEBM file."
 UNSAFE_CHARS = re.compile(r"[^A-Za-z0-9._-]")
@@ -70,10 +71,9 @@ def clean_name(name: str) -> str:
     suffix = Path(cleaned).suffix
     if suffix.lower() not in MEDIA_EXTENSIONS:
         raise MediaError(BAD_TYPE)
-    stem = cleaned[: -len(suffix)]
-    if not stem:
-        raise MediaError("The file needs a name.")
-    return stem + suffix.lower()
+    if len(cleaned) > NAME_LIMIT:
+        raise MediaError(f"The file name is over {NAME_LIMIT} characters.")
+    return cleaned[: -len(suffix)] + suffix.lower()
 
 
 def free_name(folder: Path, name: str) -> str:
@@ -87,7 +87,7 @@ def free_name(folder: Path, name: str) -> str:
     return candidate
 
 
-def save_media(data_dir: Path, data: bytes, name: str) -> MediaFile:
+def save_media(data_dir: Path, data: bytes | bytearray, name: str) -> MediaFile:
     """Store an uploaded ring file under a safe, unused name."""
     cleaned = clean_name(name)
     if not data:

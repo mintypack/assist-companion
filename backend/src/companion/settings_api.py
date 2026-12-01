@@ -23,6 +23,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
+from starlette.requests import ClientDisconnect
 
 from companion.alarm_media import MAX_BYTES as MEDIA_MAX_BYTES
 from companion.alarm_media import TOO_BIG as MEDIA_TOO_BIG
@@ -64,6 +65,7 @@ from companion.secret_store import MissingSecretError, SecretStore
 from companion.speech import OpenAISynthesizer, OpenAITranscriber, SpeechError
 from companion.validation import probe_server, validate
 
+MEDIA_LOCK = asyncio.Lock()
 STT_SAMPLE = "stt-sample.wav"
 TTS_SAMPLE_TEXT = "Hello, this is a voice test."
 AUTH_CHALLENGE = {"WWW-Authenticate": 'Basic realm="assist-companion settings"'}
@@ -591,13 +593,20 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
     async def put_alarm_media(request: Request) -> Response:
         # The body is the raw file, read in chunks and refused as soon as it passes the limit
         data = bytearray()
-        async for chunk in request.stream():
-            data.extend(chunk)
-            if len(data) > MEDIA_MAX_BYTES:
-                return error(MEDIA_TOO_BIG, 413)
+        try:
+            async for chunk in request.stream():
+                data.extend(chunk)
+                if len(data) > MEDIA_MAX_BYTES:
+                    return error(MEDIA_TOO_BIG, 413)
+        except ClientDisconnect:
+            # The uploader went away; nothing is stored and there is nobody to answer
+            return Response(status_code=400)
         name = unquote(request.headers.get("x-media-name", ""))
         try:
-            saved = save_media(holder.paths.data, bytes(data), name)
+            # The write runs in a thread so it does not stall the event loop; the lock keeps
+            # two uploads from picking the same free name
+            async with MEDIA_LOCK:
+                saved = await asyncio.to_thread(save_media, holder.paths.data, data, name)
         except MediaError as exc:
             return error(str(exc), 400)
         except OSError as exc:
@@ -607,7 +616,8 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
     @router.delete("/api/settings/alarm-media/{name}", response_model=None)
     async def delete_alarm_media(name: str) -> Response:
         try:
-            remove_media(holder.paths.data, name)
+            async with MEDIA_LOCK:
+                await asyncio.to_thread(remove_media, holder.paths.data, name)
         except MediaError as exc:
             return error(str(exc), 404)
         except OSError as exc:

@@ -53,7 +53,9 @@ def test_save_dedupes_names(tmp_path: Path) -> None:
     assert names == ["ring.mp3", "ring-2.mp3", "ring-3.mp3"]
 
 
-@pytest.mark.parametrize("name", ["ring.txt", "ring", ".mp3", "...mp3", "dir/.ogg"])
+@pytest.mark.parametrize(
+    "name", ["ring.txt", "ring", ".mp3", "...mp3", "dir/.ogg", "a" * 97 + ".mp3"]
+)
 def test_save_rejects_bad_names(tmp_path: Path, name: str) -> None:
     with pytest.raises(MediaError):
         save_media(tmp_path, b"a", name)
@@ -88,3 +90,9 @@ def test_remove_ignores_files_outside_the_folder(tmp_path: Path) -> None:
 
 def test_url_is_percent_encoded() -> None:
     assert media_url("a b#1.mp3") == "/alarm-media/a%20b%231.mp3"
+
+
+def test_save_accepts_bytearray_and_a_name_of_100_characters(tmp_path: Path) -> None:
+    saved = save_media(tmp_path, bytearray(b"abc"), "a" * 96 + ".mp3")
+    assert saved.size == 3
+    assert len(saved.name) == 100

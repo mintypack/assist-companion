@@ -1045,3 +1045,25 @@ def test_settings_page_has_ring_media_card(tmp_path):
         page = client.get("/settings").text
         assert 'id: "alarm-media-card"' in page
         assert "Ring sounds and videos" in page
+
+
+def test_alarm_media_concurrent_uploads_get_distinct_names(tmp_path):
+    import asyncio
+
+    import httpx
+
+    async def run(client_app):
+        transport = httpx.ASGITransport(app=client_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
+            headers = {**SAME_ORIGIN, "X-Media-Name": "x.mp3"}
+            return await asyncio.gather(
+                *(
+                    http.put("/api/settings/alarm-media", content=b"a" * 10, headers=headers)
+                    for _ in range(2)
+                )
+            )
+
+    with app_client(tmp_path, FakeLLM([])) as client:
+        responses = asyncio.run(run(client.app))
+        names = sorted(r.json()["name"] for r in responses)
+        assert names == ["x-2.mp3", "x.mp3"]

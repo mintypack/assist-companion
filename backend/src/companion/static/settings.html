@@ -995,6 +995,7 @@ async function loadMedia() {
     if (state.media.busy !== "") return;
     if (result.ok) {
       state.media.files = result.body.files;
+      state.media.error = "";
     } else {
       state.media.error = apiError(result);
     }
