@@ -87,6 +87,9 @@ class ReminderScheduler:
         self._announcers: dict[str, asyncio.Task[None]] = {}
         # Unheard proactive turns per (id, due time); a restart starts them over
         self._tries: dict[tuple[str, datetime], int] = {}
+        # Reminders told to the owner whose store update failed, by (id, due); they are
+        # never told again, only written again until the store accepts it
+        self._delivered: set[tuple[str, datetime]] = set()
 
     def changed(self) -> None:
         self._dirty = True
@@ -158,9 +161,13 @@ class ReminderScheduler:
         now = self._now()
         live = {(item.id, item.due) for item in items}
         self._tries = {key: count for key, count in self._tries.items() if key in live}
+        self._delivered &= live
         delays = [self._max_sleep_s]
         for item in items:
-            if item.kind == "timer" and _is_due(item, now):
+            if (item.id, item.due) in self._delivered:
+                await self._settle_again(item)
+                delays.append(self._retry_s)
+            elif item.kind == "timer" and _is_due(item, now):
                 await self._ring_timer(item)
             elif item.status == "ringing" and item.rang_at is not None:
                 ends = item.rang_at + RING_TIMEOUT
@@ -170,28 +177,37 @@ class ReminderScheduler:
                     delays.append((ends - now).total_seconds())
             elif item.status in WAITING and item.due > now:
                 delays.append((item.due - now).total_seconds())
-        if any(item.kind == "reminder" and _is_due(item, now) for item in items):
+        if any(self._waiting_reminder(item, now) for item in items):
             if self._delivery is None or self._delivery.done():
                 self._delivery = asyncio.create_task(self._deliver(), name="reminder-delivery")
+                self._delivery.add_done_callback(_log_failure)
                 self._delivery.add_done_callback(lambda _: self._wake.set())
             delays.append(self._retry_s)
         return max(min(delays), 0)
 
+    def _waiting_reminder(self, item: Reminder, now: datetime) -> bool:
+        """A due reminder that still has to be told."""
+        told = (item.id, item.due) in self._delivered
+        return item.kind == "reminder" and _is_due(item, now) and not told
+
     async def _ring_timer(self, item: Reminder) -> None:
         try:
             self._store.ring(item.id)
-        except ReminderError:
+        except ReminderError as exc:
+            logger.warning("Cannot ring timer %s: %s", item.id, exc)
             return
-        await self._turns.broadcast(
-            {"type": "notify", "kind": "timer", "ids": [item.id], "texts": [item.text]}
-        )
-        await self._turns.broadcast({"type": "alarm", "id": item.id})
+        # The line starts before the broadcasts, so a failing broadcast cannot silence it
         previous = self._announcers.get(item.id)
         if previous is not None:
             previous.cancel()
         task = asyncio.create_task(self._announce_timer(item), name="timer-line")
         self._announcers[item.id] = task
+        task.add_done_callback(_log_failure)
         task.add_done_callback(lambda done: self._forget_announcer(item.id, done))
+        await self._turns.broadcast(
+            {"type": "notify", "kind": "timer", "ids": [item.id], "texts": [item.text]}
+        )
+        await self._turns.broadcast({"type": "alarm", "id": item.id})
 
     def _forget_announcer(self, id: str, task: asyncio.Task[None]) -> None:
         if self._announcers.get(id) is task:
@@ -224,7 +240,7 @@ class ReminderScheduler:
     def _due_reminders(self) -> list[Reminder]:
         items = self._read() or []
         now = self._now()
-        return [item for item in items if item.kind == "reminder" and _is_due(item, now)]
+        return [item for item in items if self._waiting_reminder(item, now)]
 
     async def _deliver(self) -> None:
         """Tell every due reminder in one proactive turn, retrying until it is heard."""
@@ -280,20 +296,45 @@ class ReminderScheduler:
         line = _fallback_line(batch)
         note = _note(batch)
         while self._unchanged(batch):
-            if await self._turns.announce(line, note):
-                return
+            try:
+                if await self._turns.announce(line, note):
+                    return
+            except Exception:
+                logger.exception("Reminder line failed")
             await asyncio.sleep(self._retry_s)
 
     async def _finish(self, batch: list[Reminder]) -> None:
         """Ring the important reminders and move the others on, unless they changed meanwhile."""
         for item in self._unchanged(batch):
             self._tries.pop((item.id, item.due), None)
-            if not item.important:
-                self._advance(item.id)
-                continue
             try:
-                self._store.ring(item.id)
+                await self._settle(item)
             except ReminderError as exc:
-                logger.warning("Cannot ring reminder %s: %s", item.id, exc)
-                continue
-            await self._turns.broadcast({"type": "alarm", "id": item.id})
+                logger.warning("Cannot update told reminder %s, retrying: %s", item.id, exc)
+                self._delivered.add((item.id, item.due))
+
+    async def _settle(self, item: Reminder) -> None:
+        """A told reminder: ring an important one, move the others on; raises ReminderError."""
+        if not item.important:
+            self._store.advance(item.id)
+            return
+        self._store.ring(item.id)
+        await self._turns.broadcast({"type": "alarm", "id": item.id})
+
+    async def _settle_again(self, item: Reminder) -> None:
+        """Retry the store update of a told reminder; it was logged when it first failed."""
+        try:
+            await self._settle(item)
+        except ReminderError as exc:
+            logger.debug("Told reminder %s still not updated: %s", item.id, exc)
+            return
+        self._delivered.discard((item.id, item.due))
+
+
+def _log_failure(task: asyncio.Task[Any]) -> None:
+    """Log the exception a background task ended with."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Task %s failed", task.get_name(), exc_info=exc)

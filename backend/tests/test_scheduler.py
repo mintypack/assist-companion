@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from conftest import wait_for
 
+from companion import reminders
 from companion.reminders import ReminderStore, Repeat
 from companion.runtime import ProactiveOutcome
 from companion.scheduler import ReminderScheduler
@@ -39,8 +40,10 @@ class FakeTurns:
     """Records calls; run_proactive and announce answer from queues."""
 
     def __init__(self) -> None:
-        self.outcomes: list[ProactiveOutcome | None] = []
-        self.accepts: list[bool] = []
+        self.outcomes: list[ProactiveOutcome | Exception | None] = []
+        self.accepts: list[bool | Exception] = []
+        # While set and not yet released, run_proactive waits on it
+        self.hold: asyncio.Event | None = None
         self.proactive: list[tuple[str, dict[str, Any]]] = []
         self.announced: list[tuple[str, str]] = []
         self.messages: list[dict[str, Any]] = []
@@ -53,11 +56,19 @@ class FakeTurns:
         if self.during_turn is not None:
             action, self.during_turn = self.during_turn, None
             action()
-        return self.outcomes.pop(0) if self.outcomes else None
+        if self.hold is not None:
+            await self.hold.wait()
+        outcome = self.outcomes.pop(0) if self.outcomes else None
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
 
     async def announce(self, line: str, note: str) -> bool:
         self.announced.append((line, note))
-        return self.accepts.pop(0) if self.accepts else True
+        accept = self.accepts.pop(0) if self.accepts else True
+        if isinstance(accept, Exception):
+            raise accept
+        return accept
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         self.messages.append(message)
@@ -329,3 +340,91 @@ async def test_invalid_file_logs_and_keeps_running(
             await wait_for(lambda: len(s.turns.announced) == 1)
     assert s.turns.announced[0][0] == "Pasta timer is done."
     assert {"type": "alarm", "id": timer.id} in s.turns.messages
+
+
+@pytest.mark.anyio
+async def test_cancel_during_turn_leaves_reminder_due(s: Setup) -> None:
+    item = s.store.create("call mom", in_minutes=5)
+    s.clock.advance(minutes=5)
+    s.turns.hold = asyncio.Event()
+    s.turns.outcomes = [HEARD]
+    async with s.running():
+        await wait_for(lambda: len(s.turns.proactive) == 1)
+    after = s.store.get(item.id)
+    assert after is not None
+    assert (after.status, after.due) == ("pending", item.due)
+    assert s.turns.announced == []
+
+
+@pytest.mark.anyio
+async def test_failing_turns_do_not_stop_the_loop(s: Setup) -> None:
+    reminder = s.store.create("call mom", in_minutes=5)
+    first = s.store.create("tea", in_minutes=5, kind="timer")
+    s.clock.advance(minutes=5)
+    s.turns.outcomes = [RuntimeError("llm down"), FAILED]
+    s.turns.accepts = [RuntimeError("tts down"), RuntimeError("tts down"), True, True]
+    async with s.running():
+        await wait_for(lambda: s.store.get(reminder.id) is None)
+        await wait_for(
+            lambda: ("Tea timer is done.", f"[Timer done, id {first.id}] tea") in s.turns.announced
+        )
+        later = s.store.create("eggs", in_minutes=1, kind="timer")
+        s.clock.advance(minutes=1)
+        eggs = ("Eggs timer is done.", f"[Timer done, id {later.id}] eggs")
+        await wait_for(lambda: eggs in s.turns.announced)
+    assert len(s.turns.proactive) == 2
+    assert ("Reminder: call mom", f"[Reminder due, id {reminder.id}] call mom") in s.turns.announced
+    assert {"type": "alarm", "id": later.id} in s.turns.messages
+
+
+@pytest.mark.anyio
+async def test_unwritable_file_does_not_repeat_a_heard_reminder(
+    s: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = s.store.create("call mom", in_minutes=5)
+    s.clock.advance(minutes=5)
+    s.turns.outcomes = [HEARD, HEARD, HEARD]
+    broken = True
+    real_write = reminders.write_atomic
+
+    def write(path: Path, text: str) -> None:
+        if broken:
+            raise OSError("read-only file system")
+        real_write(path, text)
+
+    monkeypatch.setattr(reminders, "write_atomic", write)
+    async with s.running():
+        await wait_for(lambda: len(s.turns.proactive) == 1)
+        await settle()
+        assert len(s.turns.proactive) == 1
+        assert s.store.get(item.id) is not None
+        broken = False
+        await wait_for(lambda: s.store.get(item.id) is None)
+    assert len(s.turns.proactive) == 1
+
+
+@pytest.mark.anyio
+async def test_unwritable_file_rings_important_reminder_once_written(
+    s: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = s.store.create("leave now", in_minutes=5, important=True)
+    s.clock.advance(minutes=5)
+    s.turns.outcomes = [HEARD, HEARD]
+    broken = True
+    real_write = reminders.write_atomic
+
+    def write(path: Path, text: str) -> None:
+        if broken:
+            raise OSError("read-only file system")
+        real_write(path, text)
+
+    monkeypatch.setattr(reminders, "write_atomic", write)
+    async with s.running():
+        await wait_for(lambda: len(s.turns.proactive) == 1)
+        await settle()
+        assert {"type": "alarm", "id": item.id} not in s.turns.messages
+        broken = False
+        await wait_for(lambda: {"type": "alarm", "id": item.id} in s.turns.messages)
+    assert len(s.turns.proactive) == 1
+    after = s.store.get(item.id)
+    assert after is not None and after.status == "ringing"

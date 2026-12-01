@@ -369,3 +369,12 @@ def test_describe_overdue_by_a_day_shows_the_date(store, clock):
     item = store.create("a", at=local(2026, 12, 1, 10, 30))
     clock.set(local(2026, 12, 3, 9, 0))
     assert describe(item, TZ, clock()) == 'r1: reminder "a", due Tue 1 Dec 10:30'
+
+
+def test_write_error_is_a_reminder_error(store, monkeypatch):
+    def fail(path, text):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("companion.reminders.write_atomic", fail)
+    with pytest.raises(ReminderError, match=r"reminders\.json.*disk full"):
+        store.create("tea", in_minutes=5)

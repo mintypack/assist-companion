@@ -239,7 +239,10 @@ class ReminderStore:
 
     def _save(self, next_id: int, items: list[Reminder]) -> None:
         content = {"next_id": next_id, "reminders": [_to_json(item) for item in items]}
-        write_atomic(self._path, json.dumps(content, indent=2))
+        try:
+            write_atomic(self._path, json.dumps(content, indent=2))
+        except OSError as exc:
+            raise ReminderError(f"Cannot write {self._path.name}: {exc}") from exc
         for listener in list(self._listeners):
             try:
                 listener()
