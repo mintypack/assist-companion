@@ -24,6 +24,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
+from companion.alarm_media import MAX_BYTES as MEDIA_MAX_BYTES
+from companion.alarm_media import TOO_BIG as MEDIA_TOO_BIG
+from companion.alarm_media import (
+    MediaError,
+    MediaFile,
+    list_media,
+    media_url,
+    remove_media,
+    save_media,
+)
 from companion.builtin_tools import utc_now
 from companion.character import load_character
 from companion.chime import MAX_BYTES as CHIME_MAX_BYTES
@@ -132,6 +142,10 @@ def require_admin(request: Request) -> None:
         return
     if not password_matches(request.headers.get("authorization"), password):
         raise HTTPException(401, "Authentication required", headers=AUTH_CHALLENGE)
+
+
+def media_json(item: MediaFile) -> dict[str, Any]:
+    return {**dataclasses.asdict(item), "url": media_url(item.name)}
 
 
 def error(message: str, status_code: int) -> JSONResponse:
@@ -567,6 +581,37 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
             remove_chime(holder.paths.data)
         except OSError as exc:
             return error(f"Could not remove the chime: {exc.strerror or exc}", 500)
+        return Response(status_code=204)
+
+    @router.get("/api/settings/alarm-media")
+    async def get_alarm_media() -> dict[str, Any]:
+        return {"files": [media_json(item) for item in list_media(holder.paths.data)]}
+
+    @router.put("/api/settings/alarm-media", response_model=None)
+    async def put_alarm_media(request: Request) -> Response:
+        # The body is the raw file, read in chunks and refused as soon as it passes the limit
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > MEDIA_MAX_BYTES:
+                return error(MEDIA_TOO_BIG, 413)
+        name = unquote(request.headers.get("x-media-name", ""))
+        try:
+            saved = save_media(holder.paths.data, bytes(data), name)
+        except MediaError as exc:
+            return error(str(exc), 400)
+        except OSError as exc:
+            return error(f"Could not store the file: {exc.strerror or exc}", 500)
+        return JSONResponse(media_json(saved))
+
+    @router.delete("/api/settings/alarm-media/{name}", response_model=None)
+    async def delete_alarm_media(name: str) -> Response:
+        try:
+            remove_media(holder.paths.data, name)
+        except MediaError as exc:
+            return error(str(exc), 404)
+        except OSError as exc:
+            return error(f"Could not remove the file: {exc.strerror or exc}", 500)
         return Response(status_code=204)
 
     @router.get("/api/settings/reminders", response_model=None)

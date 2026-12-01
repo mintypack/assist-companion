@@ -979,3 +979,69 @@ def test_settings_page_has_reminders_card(tmp_path: Path) -> None:
     with client:
         page = client.get("/settings").text
     assert 'id: "reminders-card"' in page
+
+
+def test_alarm_media_round_trip(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        assert client.get("/api/settings/alarm-media").json() == {"files": []}
+        r = client.put(
+            "/api/settings/alarm-media",
+            content=b"video",
+            headers={**SAME_ORIGIN, "X-Media-Name": "my%20clip.MP4"},
+        )
+        assert r.status_code == 200
+        entry = {
+            "name": "my-clip.mp4",
+            "size": 5,
+            "kind": "video",
+            "url": "/alarm-media/my-clip.mp4",
+        }
+        assert r.json() == entry
+        assert client.get("/api/settings/alarm-media").json() == {"files": [entry]}
+        assert client.get("/alarm-media/my-clip.mp4").content == b"video"
+        assert (
+            client.delete("/api/settings/alarm-media/my-clip.mp4", headers=SAME_ORIGIN).status_code
+            == 204
+        )
+        assert (
+            client.delete("/api/settings/alarm-media/my-clip.mp4", headers=SAME_ORIGIN).status_code
+            == 404
+        )
+        assert client.get("/api/settings/alarm-media").json() == {"files": []}
+
+
+def test_alarm_media_upload_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr("companion.settings_api.MEDIA_MAX_BYTES", 4)
+    with app_client(tmp_path, FakeLLM([])) as client:
+        headers = {**SAME_ORIGIN, "X-Media-Name": "a.mp3"}
+        assert (
+            client.put("/api/settings/alarm-media", content=b"12345", headers=headers).status_code
+            == 413
+        )
+        r = client.put(
+            "/api/settings/alarm-media",
+            content=b"1",
+            headers={**SAME_ORIGIN, "X-Media-Name": "a.txt"},
+        )
+        assert r.status_code == 400
+        assert client.get("/api/settings/alarm-media").json() == {"files": []}
+
+
+def test_alarm_media_writes_refuse_cross_origin(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        r = client.put(
+            "/api/settings/alarm-media",
+            content=b"1",
+            headers={**EVIL_ORIGIN, "X-Media-Name": "a.mp3"},
+        )
+        assert r.status_code == 403
+        assert (
+            client.delete("/api/settings/alarm-media/a.mp3", headers=EVIL_ORIGIN).status_code == 403
+        )
+
+
+def test_settings_page_has_ring_media_card(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        assert 'id: "alarm-media-card"' in page
+        assert "Ring sounds and videos" in page

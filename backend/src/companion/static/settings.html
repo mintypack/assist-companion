@@ -586,6 +586,8 @@ const state = {
   chime: { busy: "", error: "" },
   // items come from GET /api/settings/reminders; busy is the id being cancelled.
   reminders: { items: [], error: "", busy: "" },
+  // files come from GET /api/settings/alarm-media; busy is "upload" or the file name being deleted; playing is the video shown.
+  media: { files: [], error: "", busy: "", playing: "" },
   // stream: off | connecting | open | error. frozen holds the lines shown while paused.
   debug: { turns: null, turnsError: "", open: {}, expanded: {}, logs: [], frozen: null, lastSeq: 0, boot: null, level: "debug", q: "", paused: false, autoScroll: true, stream: "off" },
 };
@@ -951,6 +953,131 @@ async function cancelReminder(id) {
   }
 }
 
+/* ---------- ring sounds and videos ---------- */
+
+const MEDIA_MAX_BYTES = 50 * 1024 * 1024;
+let mediaAudio = null;
+
+function mediaSize(bytes) {
+  return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(bytes / 1024)) + " KB";
+}
+
+// Files the stage plays when a timer or an important reminder rings. Changes apply at once, outside the staged draft.
+function mediaCard() {
+  const { files, error, busy, playing } = state.media;
+  const picker = el("input", { type: "file", id: "media-file", hidden: true, accept: ".mp3,.ogg,.wav,.m4a,.mp4,.webm,audio/*,video/mp4,video/webm",
+    onchange: (e) => { const file = e.target.files[0]; e.target.value = ""; if (file) uploadMedia(file); } });
+  const rows = files.map((file) => [
+    el("div", { class: "row" },
+      el("div", { class: "row-main" },
+        el("span", { class: "mono", text: file.name }),
+        el("span", { class: "row-sub", text: file.kind + ", " + mediaSize(file.size) })),
+      button(playing === file.name ? "Close" : "Play", () => playMedia(file), { id: "media-play-" + file.name, class: "btn sm", disabled: busy !== "" }),
+      button(busy === file.name ? "Deleting..." : "Delete", () => deleteMedia(file.name), { id: "media-delete-" + file.name, class: "btn sm danger", disabled: busy !== "" })),
+    playing === file.name
+      ? el("div", { class: "card-body" }, el("video", { controls: true, autoplay: true, src: file.url, style: "max-width:100%;max-height:240px" }))
+      : null,
+  ]);
+  return el("section", { class: "card", id: "alarm-media-card" },
+    cardHead("Ring sounds and videos", "Applies right away, not staged"),
+    rows.length ? rows : el("div", { class: "card-body" }, el("p", { class: "muted", text: "Built-in beep" })),
+    el("div", { class: "card-body" },
+      el("div", { class: "actions" },
+        picker,
+        button(busy === "upload" ? "Uploading..." : "Upload", () => picker.click(), { id: "media-upload", class: "btn sm", disabled: busy !== "" })),
+      error ? errMsg(error) : null),
+    el("div", { class: "card-note", text: "Plays when a timer or an important reminder rings; one file is picked at random. Up to 50 MB each. Applies at once, not staged." }));
+}
+
+async function loadMedia() {
+  try {
+    const result = await api("GET", "/api/settings/alarm-media");
+    if (state.media.busy !== "") return;
+    if (result.ok) {
+      state.media.files = result.body.files;
+    } else {
+      state.media.error = apiError(result);
+    }
+  } catch (exc) {
+    state.media.error = "Could not load the files: " + exc.message;
+  }
+  render();
+}
+
+function stopMediaAudio() {
+  if (mediaAudio) mediaAudio.pause();
+  mediaAudio = null;
+}
+
+function playMedia(file) {
+  stopMediaAudio();
+  state.media.error = "";
+  if (file.kind === "video") {
+    state.media.playing = state.media.playing === file.name ? "" : file.name;
+  } else {
+    state.media.playing = "";
+    mediaAudio = new Audio(file.url);
+    mediaAudio.play().catch(() => {
+      state.media.error = "This browser cannot play the file.";
+      render();
+    });
+  }
+  render();
+}
+
+async function uploadMedia(file) {
+  focusAfterRender = "media-upload";
+  stopMediaAudio();
+  if (file.size > MEDIA_MAX_BYTES) {
+    state.media.error = "The file is over 50 MB.";
+    render();
+    return;
+  }
+  state.media.busy = "upload";
+  state.media.playing = "";
+  state.media.error = "";
+  render();
+  try {
+    // The raw file is the body; the name goes in a header, URL-encoded so any characters survive
+    const response = await fetch("/api/settings/alarm-media", {
+      method: "PUT",
+      headers: { Accept: "application/json", "X-Media-Name": encodeURIComponent(file.name) },
+      body: file,
+    });
+    let body = null;
+    try { body = await response.json(); } catch (e) { body = null; }
+    if (!response.ok) state.media.error = apiError({ status: response.status, body });
+  } catch (exc) {
+    state.media.error = "Upload failed: " + exc.message;
+  }
+  const failure = state.media.error;
+  state.media.busy = "";
+  await loadMedia();
+  state.media.error = failure;
+  render();
+}
+
+async function deleteMedia(name) {
+  focusAfterRender = "media-upload";
+  stopMediaAudio();
+  state.media.busy = name;
+  state.media.playing = "";
+  state.media.error = "";
+  render();
+  let failure = "";
+  try {
+    const result = await api("DELETE", "/api/settings/alarm-media/" + encodeURIComponent(name));
+    // A file that is already gone is not a failure; the refresh below drops it
+    if (!result.ok && result.status !== 404) failure = apiError(result);
+  } catch (exc) {
+    failure = "Could not delete the file: " + exc.message;
+  }
+  state.media.busy = "";
+  await loadMedia();
+  state.media.error = failure;
+  render();
+}
+
 /* ---------- API ---------- */
 
 async function api(method, path, body) {
@@ -1009,6 +1136,7 @@ async function load(resetDraft) {
     if (!result.ok) throw new Error(apiError(result));
     applyState(result.body, resetDraft, requestedAt);
     loadReminders();
+    loadMedia();
   } catch (exc) {
     if (state.data === null) {
       state.loadError = "Could not load settings: " + exc.message;
@@ -1374,7 +1502,7 @@ function renderGeneral() {
       cardHead(group.title, group.hint || ""),
       group.paths.map(renderField),
       note ? el("div", { class: "card-note", text: note }) : null));
-    if (group.paths.includes("wake_phrases")) nodes.push(chimeCard(), remindersCard());
+    if (group.paths.includes("wake_phrases")) nodes.push(chimeCard(), remindersCard(), mediaCard());
   }
   return nodes;
 }

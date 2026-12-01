@@ -4,13 +4,13 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
+from companion.alarm_media import list_media, media_url
 from companion.chime import current_chime
 from companion.runtime import RuntimeHolder
 from companion.wake import to_tokens
 
 # Lets browsers keep a copy but check it with the server before each use
 REVALIDATE = "no-cache"
-ALARM_MEDIA_TYPES = {".mp3", ".ogg", ".wav", ".m4a", ".mp4", ".webm"}
 NOT_BUILT = "Stage page not built. Run npm run build in avatar/."
 CHARACTER_ID = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -80,16 +80,8 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
 
     @router.get("/api/stage/alarm-media")
     async def alarm_media_list() -> dict[str, list[str]]:
-        folder = holder.paths.data / "alarm-media"
-        try:
-            names = sorted(
-                p.name
-                for p in folder.iterdir()
-                if p.is_file() and p.suffix.lower() in ALARM_MEDIA_TYPES
-            )
-        except OSError:
-            names = []
-        return {"files": [f"/alarm-media/{name}" for name in names]}
+        names = [item.name for item in list_media(holder.paths.data)]
+        return {"files": [media_url(name) for name in names]}
 
     @router.get("/alarm-media/{name}")
     async def alarm_media_file(name: str, request: Request) -> Response:

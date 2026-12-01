@@ -197,3 +197,18 @@ def test_alarm_media_rejects_traversal(tmp_path: Path) -> None:
     (paths.data / "secrets.yaml").write_text("k: v")
     with client:
         assert client.get("/alarm-media/..%2Fsecrets.yaml").status_code == 404
+
+
+def test_alarm_media_listing_encodes_names_and_skips_outside_links(tmp_path: Path) -> None:
+    client, paths = stage_client(tmp_path)
+    media = paths.data / "alarm-media"
+    media.mkdir()
+    (media / "a b#1.mp3").write_bytes(b"x")
+    outside = paths.data / "secret.mp3"
+    outside.write_bytes(b"s")
+    (media / "link.mp3").symlink_to(outside)
+    with client:
+        listed = client.get("/api/stage/alarm-media").json()
+        served = client.get("/alarm-media/a%20b%231.mp3")
+    assert listed == {"files": ["/alarm-media/a%20b%231.mp3"]}
+    assert served.content == b"x"
