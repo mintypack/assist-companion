@@ -580,7 +580,7 @@ const state = {
   // view: list | detail | add. rows holds the env and header rows being edited, keyed by form.
   // flows holds OAuth logins by server id. tests holds Test connection results by server id or "add".
   // picked holds the tools ticked for a bulk action on one server's tool list.
-  mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, cancelling: new Set(), tests: {}, oauthOpen: {}, picked: { server: "", names: new Set() } },
+  mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, cancelling: new Set(), tests: {}, oauthOpen: {}, picked: { server: "", names: new Set(), anchor: "" } },
   tools: { q: "", server: "all", state: "all" },
   // stream: off | connecting | open | error. frozen holds the lines shown while paused.
   debug: { turns: null, turnsError: "", open: {}, expanded: {}, logs: [], frozen: null, lastSeq: 0, boot: null, level: "debug", q: "", paused: false, autoScroll: true, stream: "off" },
@@ -2125,7 +2125,7 @@ function setToolAlways(id, name, on) {
 }
 
 function clearPicked() {
-  state.mcp.picked = { server: "", names: new Set() };
+  state.mcp.picked = { server: "", names: new Set(), anchor: "" };
 }
 
 // Ticked tools of a server, limited to tools it still lists.
@@ -2138,12 +2138,26 @@ function pickedTools(id) {
 
 function setPicked(id, names, on) {
   const picked = state.mcp.picked;
-  if (picked.server !== id) state.mcp.picked = { server: id, names: new Set() };
+  if (picked.server !== id) state.mcp.picked = { server: id, names: new Set(), anchor: "" };
   for (const name of names) {
     if (on) state.mcp.picked.names.add(name);
     else state.mcp.picked.names.delete(name);
   }
   render();
+}
+
+// Tick or untick one tool. With Shift held, every tool from the last clicked one to this one gets the same state.
+function pickTool(id, tools, name, on, range) {
+  const names = tools.map((t) => t.name);
+  const anchor = state.mcp.picked.server === id ? state.mcp.picked.anchor : "";
+  const from = names.indexOf(anchor);
+  let targets = [name];
+  if (range && from !== -1) {
+    const to = names.indexOf(name);
+    targets = names.slice(Math.min(from, to), Math.max(from, to) + 1);
+  }
+  setPicked(id, targets, on);
+  state.mcp.picked.anchor = name;
 }
 
 function bulkToolAction(id, action) {
@@ -2992,7 +3006,10 @@ function serverToolsCard(id) {
       el("div", { style: "min-width: 0" },
         el("div", { style: "display: flex; gap: 8px; align-items: center; flex-wrap: wrap" },
           editable ? el("input", { type: "checkbox", id: "td-sel-" + tool.exposed_name, class: "tool-pick", "aria-label": "Select " + tool.name,
-            checked: picked.includes(tool.name), onchange: (e) => setPicked(id, [tool.name], e.target.checked) }) : null,
+            checked: picked.includes(tool.name),
+            // Shift-click would otherwise select the page text between the two clicks
+            onmousedown: (e) => { if (e.shiftKey) e.preventDefault(); },
+            onclick: (e) => pickTool(id, tools, tool.name, e.target.checked, e.shiftKey) }) : null,
           el("span", { class: "tool-name", title: tool.exposed_name, text: tool.name }), toolBadge(toolState)),
         tool.description ? el("p", { class: "tool-desc", text: tool.description }) : null),
       el("span", { class: "uses", text: plural(uses, "use") + " in last " + windowSize + " sessions" }),
