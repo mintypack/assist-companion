@@ -167,6 +167,16 @@ def reminder_json(reminder: Reminder) -> dict[str, Any]:
     }
 
 
+def _read_time(value: object, tz: ZoneInfo) -> datetime:
+    """Read a stored ISO time; one without an offset is local to tz."""
+    if not isinstance(value, str):
+        raise TypeError("time is not a string")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return _normalize(parsed.replace(tzinfo=tz), tz)
+    return parsed.astimezone(tz)
+
+
 def _from_json(entry: object, tz: ZoneInfo) -> Reminder:
     """Read one stored entry; raises KeyError, TypeError or ValueError when it is malformed."""
     if not isinstance(entry, dict):
@@ -188,13 +198,13 @@ def _from_json(entry: object, tz: ZoneInfo) -> Reminder:
         id=raw_id,
         kind=kind,
         text=text,
-        due=datetime.fromisoformat(entry["due"]).astimezone(tz),
+        due=_read_time(entry["due"], tz),
         repeat=None if raw_repeat is None else parse_repeat(raw_repeat),
         important=bool(entry["important"]),
         status=status,
-        created=datetime.fromisoformat(entry["created"]).astimezone(tz),
+        created=_read_time(entry["created"], tz),
         done_on=None if raw_done is None else date.fromisoformat(raw_done),
-        rang_at=None if raw_rang is None else datetime.fromisoformat(raw_rang).astimezone(tz),
+        rang_at=None if raw_rang is None else _read_time(raw_rang, tz),
     )
 
 
@@ -218,6 +228,9 @@ class ReminderStore:
                 raise TypeError("expected an object with a reminders list")
             items = [_from_json(entry, self._tz) for entry in raw["reminders"]]
             next_id = int(raw["next_id"])
+            ids = [item.id for item in items]
+            if len(set(ids)) != len(ids):
+                raise ValueError("duplicate reminder ids")
         except (KeyError, TypeError, ValueError) as exc:
             raise ReminderError(f"Cannot read {self._path.name}: bad content ({exc!r}).") from exc
         # Hand edits may add entries; never hand out an id that is already in the file
@@ -357,17 +370,17 @@ class ReminderStore:
 
 
 def _when(due: datetime, now: datetime) -> str:
-    """The due time as text: HH:MM today, weekday this week, weekday and date after that."""
+    """The due time as text: HH:MM today, weekday this week, weekday and date otherwise."""
     clock = due.strftime("%H:%M")
     days_ahead = (due.date() - now.date()).days
-    if days_ahead <= 0:
+    if days_ahead == 0:
         text = clock
         minutes = math.ceil((due - now).total_seconds() / 60)
         if 0 <= minutes < 60:
             text += f" (in {max(minutes, 1)} min)"
         return text
     weekday = DAYS[due.weekday()].capitalize()
-    if days_ahead <= WEEKDAY_ONLY_DAYS:
+    if 0 < days_ahead <= WEEKDAY_ONLY_DAYS:
         return f"{weekday} {clock}"
     return f"{weekday} {due.day} {MONTHS[due.month - 1]} {clock}"
 

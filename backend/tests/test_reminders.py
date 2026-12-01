@@ -330,3 +330,42 @@ def test_reminder_json(store):
     }
     one = store.create("once", in_minutes=5)
     assert reminder_json(one)["repeat"] is None
+
+
+def test_stored_time_without_offset_is_local_to_store_tz(tmp_path, clock):
+    path = tmp_path / "reminders.json"
+    entry = {
+        "id": "r1",
+        "kind": "reminder",
+        "text": "x",
+        "due": "2026-12-02T08:00",
+        "repeat": None,
+        "important": False,
+        "status": "pending",
+        "created": "2026-12-01T09:00",
+    }
+    path.write_text(json.dumps({"next_id": 2, "reminders": [entry]}))
+    item = ReminderStore(path, TZ, clock).all()[0]
+    assert item.due == local(2026, 12, 2, 8, 0)
+    assert item.created == local(2026, 12, 1, 9, 0)
+
+
+def test_duplicate_ids_are_reported_and_never_overwritten(tmp_path, clock):
+    path = tmp_path / "reminders.json"
+    store = ReminderStore(path, TZ, clock)
+    store.create("a", in_minutes=5)
+    data = json.loads(path.read_text())
+    data["reminders"].append(data["reminders"][0])
+    text = json.dumps(data)
+    path.write_text(text)
+    with pytest.raises(ReminderError, match=r"reminders\.json"):
+        store.all()
+    with pytest.raises(ReminderError):
+        store.create("b", in_minutes=5)
+    assert path.read_text() == text
+
+
+def test_describe_overdue_by_a_day_shows_the_date(store, clock):
+    item = store.create("a", at=local(2026, 12, 1, 10, 30))
+    clock.set(local(2026, 12, 3, 9, 0))
+    assert describe(item, TZ, clock()) == 'r1: reminder "a", due Tue 1 Dec 10:30'
