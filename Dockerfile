@@ -9,6 +9,12 @@ FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.13 /uv /uvx /bin/
 
+# Node and npm from the avatar build stage let stdio MCP servers run through npx
+COPY --from=avatar /usr/local/bin/node /usr/local/bin/node
+COPY --from=avatar /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
 # tzdata provides the system time zone database used by zoneinfo
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata \

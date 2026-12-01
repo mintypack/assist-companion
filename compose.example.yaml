@@ -2,8 +2,7 @@
 # directories ./config and ./data must be writable by that UID
 # (for example: chown -R 1000:1000 config data).
 #
-# Python stdio MCP servers work through uvx. Node-based (npx) stdio MCP
-# servers need Node, which is not in the image.
+# Stdio MCP servers can run through uvx (Python) or npx (Node).
 services:
   companion:
     build: .
