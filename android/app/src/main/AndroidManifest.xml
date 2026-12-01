@@ -24,10 +24,10 @@
         android:label="Companion"
         android:networkSecurityConfig="@xml/network_security_config">
 
-        <!-- singleTask keeps one stage; configChanges keeps the page (and a running reply) alive on rotation -->
+        <!-- singleTask keeps one stage; configChanges keeps the page (and a running reply) alive on rotation, theme, font and locale changes -->
         <activity
             android:name=".ui.StageActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender"
             android:exported="true"
             android:launchMode="singleTask"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
