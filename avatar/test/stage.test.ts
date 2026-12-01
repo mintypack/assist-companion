@@ -240,6 +240,41 @@ describe("Stage playback events", () => {
   });
 });
 
+describe("Stage interrupt", () => {
+  const segment: ServerMessage = {
+    type: "segment",
+    id: 1,
+    text: "One.",
+    emotion: "joy",
+    cards: [],
+    sample_rate: 24000,
+    audio: false,
+  };
+
+  it("stops playback and reports drained when the server is idle but audio plays", async () => {
+    const events: string[] = [];
+    stage.onPlayback((e) => events.push(e));
+    stage.handle({ type: "state", state: "thinking" });
+    stage.handle(segment);
+    await vi.advanceTimersByTimeAsync(10);
+    stage.handle({ type: "state", state: "idle" });
+    expect(stage.interrupt()).toBe(true);
+    expect(events).toEqual(["started", "drained"]);
+  });
+
+  it("does nothing when idle with nothing playing", () => {
+    const events: string[] = [];
+    stage.onPlayback((e) => events.push(e));
+    expect(stage.interrupt()).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  it("interrupts while the server is thinking", () => {
+    stage.handle({ type: "state", state: "thinking" });
+    expect(stage.interrupt()).toBe(true);
+  });
+});
+
 describe("Stage errors", () => {
   it("shows an error in the caption area for about four seconds", async () => {
     stage.handle({ type: "error", message: "Speech to text failed: HTTP 500" });

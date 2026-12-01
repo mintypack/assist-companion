@@ -95,4 +95,15 @@ describe("tabletSettingsForm", () => {
     edit(node, "");
     expect(changes[0]?.screenOffMinutes).toBeNull();
   });
+
+  it("reverts unparseable screen-off text instead of clearing it", () => {
+    const { input, changes } = setup();
+    const node = input("Screen off");
+    // A number input reports text such as "1e" as bad input with an empty value.
+    Object.defineProperty(node, "validity", { value: { badInput: true } });
+    node.value = "";
+    node.dispatchEvent(new Event("change"));
+    expect(node.value).toBe("10");
+    expect(changes).toEqual([]);
+  });
 });

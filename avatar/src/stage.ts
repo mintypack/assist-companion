@@ -56,8 +56,12 @@ export class Stage {
     this.resize();
   }
 
-  get serverState(): ServerState {
-    return this.server;
+  // Stop local playback as a server stop does when the turn is busy or audio is playing.
+  // Returns whether there was anything to interrupt.
+  interrupt(): boolean {
+    if (this.server === "idle" && !this.playbackActive) return false;
+    this.handle({ type: "stop" });
+    return true;
   }
 
   // Reports "started" when playback begins from an empty queue and "drained" when it empties.

@@ -48,4 +48,12 @@ describe("attachSettingsSheet short tap", () => {
     pointer("pointerup", 50, 5);
     expect(taps).toBe(0);
   });
+
+  it("does not count a press on a form control as a tap", () => {
+    const input = document.createElement("input");
+    root.append(input);
+    input.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    input.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    expect(taps).toBe(0);
+  });
 });

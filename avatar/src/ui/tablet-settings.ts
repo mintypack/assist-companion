@@ -66,13 +66,18 @@ export function tabletSettingsForm(
     value: settings.screenOffMinutes,
   });
   screenOff.addEventListener("change", () => {
-    if (screenOff.value.trim() === "") {
+    if (screenOff.value.trim() === "" && !screenOff.validity.badInput) {
       settings.screenOffMinutes = null;
       changed();
       return;
     }
     const minutes = Number(screenOff.value);
-    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_SCREEN_OFF_MINUTES) {
+    if (
+      screenOff.validity.badInput ||
+      !Number.isInteger(minutes) ||
+      minutes < 1 ||
+      minutes > MAX_SCREEN_OFF_MINUTES
+    ) {
       screenOff.value = settings.screenOffMinutes === null ? "" : String(settings.screenOffMinutes);
       return;
     }

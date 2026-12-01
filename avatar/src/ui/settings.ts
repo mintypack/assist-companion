@@ -158,7 +158,8 @@ export function attachSettingsSheet(
     startX = event.clientX;
     startY = event.clientY;
     cancel();
-    pressing = true;
+    // Presses on form controls (such as the token prompt) are not taps on the stage.
+    pressing = !(event.target as Element).closest("input, button, select, textarea");
     timer = setTimeout(() => {
       cancel();
       sheet.hidden = false;

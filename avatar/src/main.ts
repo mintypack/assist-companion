@@ -163,9 +163,9 @@ async function boot(): Promise<void> {
   if (layout === "app") {
     root.append(frame, connection);
     const sheetForm = el("div", {}, form, tabletSection);
-    // A tap while the character is busy cancels the turn (bridge only).
+    // A tap while the character is busy or still speaking cancels the turn (bridge only).
     const onShortTap = () => {
-      if (stage.serverState !== "idle") transport.send({ type: "cancel" });
+      if (stage.interrupt()) transport.send({ type: "cancel" });
     };
     attachSettingsSheet(root, sheetForm, bridge === null ? undefined : onShortTap);
     if (bridge === null) tapToStart(resumeAudio);
