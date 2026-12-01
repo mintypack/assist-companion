@@ -1,4 +1,5 @@
 import json
+import math
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
@@ -131,4 +132,9 @@ async def test_snooze_rejects_bad_minutes(tools):
     await call(tools, "reminder_create", text="a", in_minutes=5)
     assert (await call(tools, "reminder_snooze", id="r1", minutes=True)).startswith("Error:")
     assert (await call(tools, "reminder_snooze", id="r1", minutes=0)).startswith("Error:")
+    # Checked after rounding to whole minutes
+    assert (await call(tools, "reminder_snooze", id="r1", minutes=0.4)).startswith("Error:")
+    assert (await call(tools, "reminder_snooze", id="r1", minutes=math.nan)).startswith("Error:")
+    assert (await call(tools, "reminder_snooze", id="r1", minutes=math.inf)).startswith("Error:")
     assert json.dumps(await call(tools, "reminder_snooze", id="r1", minutes=5))
+    assert "snoozed" in await call(tools, "reminder_snooze", id="r1", minutes=0.6)

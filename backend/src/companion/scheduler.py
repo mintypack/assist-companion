@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import json
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -44,11 +45,22 @@ def _is_due(item: Reminder, now: datetime) -> bool:
     return item.status in WAITING and item.due <= now
 
 
+def _quoted(text: str) -> str:
+    """The reminder text in double quotes, escaped so it stays one quoted piece of data."""
+    return json.dumps(text, ensure_ascii=False)
+
+
 def _note(batch: list[Reminder]) -> str:
     """The user message a reminder turn answers."""
     if len(batch) == 1:
-        return f"[Reminder due, id {batch[0].id}] {batch[0].text}"
-    return "\n".join(["[Reminders due]", *(f"- {item.id}: {item.text}" for item in batch)])
+        return f"[Reminder due, id {batch[0].id}] {_quoted(batch[0].text)}"
+    lines = (f"- {item.id}: {_quoted(item.text)}" for item in batch)
+    return "\n".join(["[Reminders due]", *lines])
+
+
+def _timer_note(timer: Reminder) -> str:
+    """The user message a timer line answers."""
+    return f"[Timer done, id {timer.id}] {_quoted(timer.text)}"
 
 
 def _fallback_line(batch: list[Reminder]) -> str:
@@ -66,7 +78,7 @@ class ReminderScheduler:
 
     Timers ring and get a fixed line. Due reminders go to one proactive turn
     together; an important one rings afterwards. A ringing item stops by itself
-    after RING_TIMEOUT.
+    after RING_TIMEOUT. A hand edit of the file is noticed on the next wake-up.
     """
 
     def __init__(
@@ -90,6 +102,12 @@ class ReminderScheduler:
         self._dirty = False
         # Whether the unreadable file was already logged since the last change
         self._warned = False
+        # The file's modification time at the last read (None when missing), to notice hand
+        # edits, which the store does not report
+        self._mtime: int | None = None
+        self._read_before = False
+        # The items of the last successful read, sent while the file cannot be read
+        self._last_items: list[Reminder] = []
         self._delivery: asyncio.Task[None] | None = None
         self._announcers: dict[str, asyncio.Task[None]] = {}
         # Unheard proactive turns per (id, due time); a restart starts them over
@@ -143,15 +161,28 @@ class ReminderScheduler:
             logger.info("Reminder action %s on %s ignored: %s", action, reminder_id, exc)
 
     def list_message(self) -> dict[str, Any]:
-        items = self._read()
+        """The reminders list for clients; the last good list while the file cannot be read."""
+        return self._list_message(self._read())
+
+    def _list_message(self, items: list[Reminder] | None) -> dict[str, Any]:
+        shown = self._last_items if items is None else items
         return {
             "type": "reminders",
             "now": self._now().isoformat(),
-            "items": [reminder_json(item) for item in items or []],
+            "items": [reminder_json(item) for item in shown],
         }
 
     def _read(self) -> list[Reminder] | None:
-        """All reminders, or None when the file cannot be read."""
+        """All reminders, or None when the file cannot be read.
+
+        A file changed since the last read (a hand edit, for example) has the list sent again.
+        """
+        mtime = self._modified()
+        if self._read_before and mtime != self._mtime:
+            self._dirty = True
+            self._wake.set()
+        self._mtime = mtime
+        self._read_before = True
         try:
             items = self._store.all()
         except ReminderError as exc:
@@ -159,19 +190,22 @@ class ReminderScheduler:
                 self._warned = True
                 logger.warning("Reminders not available: %s", exc)
             return None
-        if self._warned:
-            # The file was fixed by hand, which the store does not report
-            self._warned = False
-            self._dirty = True
-            self._wake.set()
+        self._warned = False
+        self._last_items = items
         return items
+
+    def _modified(self) -> int | None:
+        try:
+            return self._store.path.stat().st_mtime_ns
+        except OSError:
+            return None
 
     async def _tick(self) -> float:
         """Handle what is due now; return how long to sleep."""
+        items = self._read()
         if self._dirty:
             self._dirty = False
-            await self._turns.broadcast(self.list_message())
-        items = self._read()
+            await self._turns.broadcast(self._list_message(items))
         if items is None:
             return self._max_sleep_s
         now = self._now()
@@ -232,7 +266,7 @@ class ReminderScheduler:
     async def _announce_timer(self, timer: Reminder) -> None:
         """Speak the timer line once, retrying while the timer is still ringing."""
         line = _timer_line(timer.text)
-        note = f"[Timer done, id {timer.id}] {timer.text}"
+        note = _timer_note(timer)
         while True:
             try:
                 current = self._store.get(timer.id)

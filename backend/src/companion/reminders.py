@@ -249,6 +249,10 @@ class ReminderStore:
             except Exception:
                 logger.exception("Reminder listener failed")
 
+    @property
+    def path(self) -> Path:
+        return self._path
+
     def add_listener(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Call `callback` after every successful write; the result removes it again."""
         self._listeners.append(callback)

@@ -1,3 +1,4 @@
+import math
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, cast
@@ -100,10 +101,12 @@ def reminder_tools(
         if isinstance(values, str):
             return values
         minutes = arguments.get("minutes", DEFAULT_SNOOZE_MINUTES)
-        if not _is_number(minutes) or not 0 < minutes <= MAX_MINUTES:
-            return f"Error: minutes must be a number above 0 and at most {MAX_MINUTES}"
+        # The store takes whole minutes, so the range is checked after rounding
+        whole = round(minutes) if _is_number(minutes) and math.isfinite(minutes) else 0
+        if not 1 <= whole <= MAX_MINUTES:
+            return f"Error: minutes must be a number from 1 to {MAX_MINUTES}"
         try:
-            snoozed = store.snooze(values["id"], round(minutes))
+            snoozed = store.snooze(values["id"], whole)
         except ReminderError as exc:
             return failure(exc, True)
         return f"Snoozed. {line(snoozed)}"

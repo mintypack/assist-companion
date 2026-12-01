@@ -191,6 +191,17 @@ def test_alarm_media_missing_folder_is_empty(tmp_path: Path) -> None:
         assert client.get("/api/stage/alarm-media").json() == {"files": []}
 
 
+def test_alarm_media_serves_only_media_types(tmp_path: Path) -> None:
+    client, paths = stage_client(tmp_path)
+    media = paths.data / "alarm-media"
+    media.mkdir()
+    (media / "page.html").write_text("<script>alert(1)</script>")
+    (media / "a.MP3").write_bytes(b"mp3")
+    with client:
+        assert client.get("/alarm-media/page.html").status_code == 404
+        assert client.get("/alarm-media/a.MP3").status_code == 200
+
+
 def test_alarm_media_rejects_traversal(tmp_path: Path) -> None:
     client, paths = stage_client(tmp_path)
     (paths.data / "alarm-media").mkdir()

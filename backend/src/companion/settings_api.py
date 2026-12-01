@@ -35,6 +35,7 @@ from companion.alarm_media import (
     remove_media,
     save_media,
 )
+from companion.alarm_media import clean_name as clean_media_name
 from companion.builtin_tools import utc_now
 from companion.character import load_character
 from companion.chime import MAX_BYTES as CHIME_MAX_BYTES
@@ -591,6 +592,11 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
 
     @router.put("/api/settings/alarm-media", response_model=None)
     async def put_alarm_media(request: Request) -> Response:
+        # The name comes URL-encoded in a header and is checked before the body is read
+        try:
+            name = clean_media_name(unquote(request.headers.get("x-media-name", "")))
+        except MediaError as exc:
+            return error(str(exc), 400)
         # The body is the raw file, read in chunks and refused as soon as it passes the limit
         data = bytearray()
         try:
@@ -601,7 +607,6 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
         except ClientDisconnect:
             # The uploader went away; nothing is stored and there is nobody to answer
             return Response(status_code=400)
-        name = unquote(request.headers.get("x-media-name", ""))
         try:
             # The write runs in a thread so it does not stall the event loop; the lock keeps
             # two uploads from picking the same free name

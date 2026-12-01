@@ -462,7 +462,7 @@ async def test_unsubscribed_listener_is_forgotten(tmp_path):
 
 
 NOTIFY = {"type": "reminder", "id": "r1"}
-NOTE = "[Timer done, id r3] stove"
+NOTE = '[Timer done, id r3] "stove"'
 
 
 def segment_texts(client: FakeClient) -> list[str]:

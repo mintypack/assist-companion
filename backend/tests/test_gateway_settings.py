@@ -1024,6 +1024,14 @@ def test_alarm_media_upload_errors(tmp_path, monkeypatch):
             headers={**SAME_ORIGIN, "X-Media-Name": "a.txt"},
         )
         assert r.status_code == 400
+        # The name is checked before the body is read, so a big body with a bad name is a 400
+        r = client.put(
+            "/api/settings/alarm-media",
+            content=b"12345",
+            headers={**SAME_ORIGIN, "X-Media-Name": "a.html"},
+        )
+        assert r.status_code == 400
+        assert "MP3" in r.json()["error"]
         assert client.get("/api/settings/alarm-media").json() == {"files": []}
 
 

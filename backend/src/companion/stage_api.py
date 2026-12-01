@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
-from companion.alarm_media import list_media, media_url
+from companion.alarm_media import MEDIA_EXTENSIONS, list_media, media_url
 from companion.chime import current_chime
 from companion.runtime import RuntimeHolder
 from companion.wake import to_tokens
@@ -85,6 +85,9 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
 
     @router.get("/alarm-media/{name}")
     async def alarm_media_file(name: str, request: Request) -> Response:
+        # Only ring media is served, never a page or script copied into the folder by hand
+        if Path(name).suffix.lower() not in MEDIA_EXTENSIONS:
+            return PlainTextResponse("Not found", 404)
         response = serve_file(holder.paths.data / "alarm-media", name, request)
         if response is None:
             return PlainTextResponse("Not found", 404)
