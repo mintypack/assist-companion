@@ -46,6 +46,11 @@ export class SegmentPlayer {
     return this.isPlaying;
   }
 
+  // Whether any segment is queued or playing, also one that has not started yet.
+  get pending(): boolean {
+    return this.entries.length > 0;
+  }
+
   segment(seg: Segment): void {
     this.cancelDrain();
     const entry: Entry = { seg, started: false, ended: false };

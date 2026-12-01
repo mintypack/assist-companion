@@ -45,6 +45,7 @@ export class Stage {
   private emotion = "neutral";
   private lipSyncFrame = 0;
   private playbackActive = false;
+  private ringPaused = false;
   // The native app sends a mic level while it listens, also in the follow-up window after a reply.
   private micLevelShown = false;
   private playbackListener: ((event: "started" | "drained") => void) | null = null;
@@ -242,13 +243,13 @@ export class Stage {
   private endPlayback(): void {
     if (!this.playbackActive) return;
     this.playbackActive = false;
-    this.ring.pause(false);
+    this.syncRing();
     this.playbackListener?.("drained");
   }
 
   private onSegmentStart(seg: Segment): void {
     this.playbackActive = true;
-    this.ring.pause(true);
+    this.syncRing();
     this.playbackListener?.("started");
     this.setEmotion(seg.emotion);
     this.captions.show(seg.text);
@@ -263,12 +264,22 @@ export class Stage {
     this.updateVisual();
   }
 
+  // The ring is quiet while a turn runs (the owner talking included) and while a reply is
+  // queued or plays.
+  private syncRing(): void {
+    const paused = this.server !== "idle" || this.playbackActive || this.player.pending;
+    if (paused === this.ringPaused) return;
+    this.ringPaused = paused;
+    this.ring.pause(paused);
+  }
+
   private setEmotion(emotion: string): void {
     this.emotion = emotion;
     this.renderer?.setEmotion(emotion);
   }
 
   private updateVisual(): void {
+    this.syncRing();
     const state = visualState(this.server, this.player.playing);
     this.renderer?.setState(state);
     this.effects.setState(state);

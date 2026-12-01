@@ -374,27 +374,45 @@ describe("Stage reminders", () => {
 });
 
 describe("Stage ring pause", () => {
+  const segment = (id: number): ServerMessage => ({
+    type: "segment",
+    id,
+    text: "Tea timer is done.",
+    emotion: "neutral",
+    cards: [],
+    sample_rate: 24000,
+    audio: false,
+  });
+
   it("pauses the ring while a segment plays and resumes on drain and stop", async () => {
     const pause = vi.spyOn(Ring.prototype, "pause");
-    const segment = (id: number): ServerMessage => ({
-      type: "segment",
-      id,
-      text: "Tea timer is done.",
-      emotion: "neutral",
-      cards: [],
-      sample_rate: 24000,
-      audio: false,
-    });
     stage.handle({ type: "state", state: "thinking" });
     stage.handle(segment(1));
+    stage.handle({ type: "segment_end", id: 1 });
+    stage.handle({ type: "state", state: "idle" });
     await vi.advanceTimersByTimeAsync(10);
     expect(pause.mock.calls).toEqual([[true]]);
-    stage.handle({ type: "segment_end", id: 1 });
     await vi.advanceTimersByTimeAsync(5000);
     expect(pause.mock.calls).toEqual([[true], [false]]);
     stage.handle(segment(2));
     await vi.advanceTimersByTimeAsync(10);
     stage.handle({ type: "stop" });
+    expect(pause.mock.calls).toEqual([[true], [false], [true], [false]]);
+    pause.mockRestore();
+  });
+
+  it("pauses the ring while the owner talks and the turn runs, resumes when idle", async () => {
+    const pause = vi.spyOn(Ring.prototype, "pause");
+    stage.handle({ type: "state", state: "listening" });
+    expect(pause.mock.calls).toEqual([[true]]);
+    stage.handle({ type: "state", state: "thinking" });
+    stage.handle({ type: "state", state: "working" });
+    stage.handle({ type: "state", state: "thinking" });
+    expect(pause.mock.calls).toEqual([[true]]);
+    stage.handle({ type: "state", state: "idle" });
+    expect(pause.mock.calls).toEqual([[true], [false]]);
+    stage.handle({ type: "state", state: "listening" });
+    stage.disconnected();
     expect(pause.mock.calls).toEqual([[true], [false], [true], [false]]);
     pause.mockRestore();
   });

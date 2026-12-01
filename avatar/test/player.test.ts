@@ -79,6 +79,22 @@ describe("SegmentPlayer", () => {
     expect(player.playing).toBe(true);
   });
 
+  it("is pending from a segment's arrival until it drains or stops", () => {
+    const { player } = setup();
+    expect(player.pending).toBe(false);
+    player.segment(seg(1));
+    expect(player.pending).toBe(true);
+    player.audio(pcm(0.5));
+    player.segmentEnd(1);
+    vi.advanceTimersByTime(549);
+    expect(player.pending).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(player.pending).toBe(false);
+    player.segment(seg(2));
+    player.stop();
+    expect(player.pending).toBe(false);
+  });
+
   it("starts segment 2 only after segment 1's audio ends, even when it arrives early", () => {
     const { player, started } = setup();
     player.segment(seg(1));

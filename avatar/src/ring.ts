@@ -1,7 +1,7 @@
 export interface RingControl {
   start(): void;
   stop(): void;
-  // Pauses the ring while a reply plays; the ring resumes after pause(false) if it still runs.
+  // Pauses the ring while a turn runs or a reply plays; it resumes after pause(false) if it still runs.
   pause(paused: boolean): void;
   // The looping ring video while one plays, for the alarm card to show.
   videoElement(): HTMLVideoElement | null;
