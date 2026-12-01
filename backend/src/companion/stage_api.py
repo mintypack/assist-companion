@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
+from companion.chime import current_chime
 from companion.runtime import RuntimeHolder
 from companion.wake import to_tokens
 
@@ -66,6 +67,16 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
         response.headers["Cache-Control"] = REVALIDATE
         return response
 
+    @router.get("/chime")
+    async def chime_file(request: Request) -> Response:
+        chime = current_chime(holder.paths.data)
+        response = serve_file(holder.paths.data, chime.file, request) if chime else None
+        if response is None:
+            return PlainTextResponse("Not found", 404)
+        # The file keeps its name when a new chime replaces it
+        response.headers["Cache-Control"] = REVALIDATE
+        return response
+
     @router.get("/api/stage/character")
     async def stage_character() -> Response:
         runtime = holder.current
@@ -79,6 +90,7 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
             key = "sheet" if character.avatar.kind == "sprites" else "model"
             avatar[key] = f"/characters/{character.id}/avatar/{avatar[key]}"
         phrases = runtime.config.wake_phrases or list(character.wake_phrases)
+        chime = current_chime(holder.paths.data)
         return JSONResponse(
             {
                 "id": character.id,
@@ -86,6 +98,7 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
                 "emotions": list(character.emotions),
                 "avatar": avatar,
                 "wake": [{"text": phrase, "tokens": to_tokens(phrase)} for phrase in phrases],
+                "chime": {"url": "/chime", "version": chime.version} if chime else None,
             }
         )
 

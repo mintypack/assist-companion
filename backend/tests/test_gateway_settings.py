@@ -36,6 +36,7 @@ SETTINGS_KEYS = {
     "started_at",
     "config_loaded_at",
     "clients",
+    "chime",
     "config",
     "config_raw",
     "errors",

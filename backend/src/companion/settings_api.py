@@ -15,6 +15,7 @@ from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -24,6 +25,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel
 
 from companion.character import load_character
+from companion.chime import MAX_BYTES as CHIME_MAX_BYTES
+from companion.chime import TOO_BIG as CHIME_TOO_BIG
+from companion.chime import ChimeError, current_chime, remove_chime, save_chime
 from companion.config import (
     Config,
     ConfigError,
@@ -288,6 +292,7 @@ def settings_state(holder: RuntimeHolder, clients: int) -> dict[str, Any]:
         "started_at": holder.started_at,
         "config_loaded_at": runtime.config_loaded_at,
         "clients": clients,
+        "chime": chime.to_json() if (chime := current_chime(holder.paths.data)) else None,
         "config": config_file.data,
         "config_raw": config_file.raw if config_file.data is None else None,
         "errors": field_errors(config_file.errors),
@@ -536,6 +541,31 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
         return StreamingResponse(
             events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
         )
+
+    @router.put("/api/settings/chime", response_model=None)
+    async def put_chime(request: Request) -> Response:
+        # The body is the raw audio file; its name comes URL-encoded in a header
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > CHIME_MAX_BYTES:
+                return error(CHIME_TOO_BIG, 413)
+        name = unquote(request.headers.get("x-chime-name", ""))
+        try:
+            chime = save_chime(holder.paths.data, bytes(data), name)
+        except ChimeError as exc:
+            return error(str(exc), 400)
+        except OSError as exc:
+            return error(f"Could not store the chime: {exc.strerror or exc}", 500)
+        return JSONResponse(chime.to_json())
+
+    @router.delete("/api/settings/chime", response_model=None)
+    async def delete_chime() -> Response:
+        try:
+            remove_chime(holder.paths.data)
+        except OSError as exc:
+            return error(f"Could not remove the chime: {exc.strerror or exc}", 500)
+        return Response(status_code=204)
 
     @router.put("/api/settings/secrets/{name}")
     async def put_secret(name: str, body: SecretBody) -> Response:
