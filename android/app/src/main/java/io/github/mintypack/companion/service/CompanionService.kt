@@ -102,6 +102,7 @@ class CompanionService : Service() {
     private var speech: SileroSpeechDetector? = null
     private var router: FrameRouter? = null
     private var chime: WakeChime? = null
+    private var chimeFailed = false
 
     // Debug builds only: level log and the DUMP_AUDIO broadcast
     private var diagnostics: MicDiagnostics? = null
@@ -191,8 +192,15 @@ class CompanionService : Service() {
         poller = WakeConfigPoller(http, onChange = { list -> worker.post { onWakeList(list) } })
         if (BuildConfig.DEBUG) {
             diagnostics = MicDiagnostics(cacheDir)
-            // Exported so "adb shell am broadcast" can reach it; release builds never register it
-            registerReceiver(dumpReceiver, IntentFilter(DUMP_AUDIO_ACTION), null, worker, Context.RECEIVER_EXPORTED)
+            // Exported so "adb shell am broadcast" can reach it; only a sender holding DUMP (the adb
+            // shell) may. Release builds never register it
+            registerReceiver(
+                dumpReceiver,
+                IntentFilter(DUMP_AUDIO_ACTION),
+                android.Manifest.permission.DUMP,
+                worker,
+                Context.RECEIVER_EXPORTED,
+            )
         }
     }
 
@@ -246,8 +254,6 @@ class CompanionService : Service() {
         wake = wakeEngine
         speech = speechDetector
         router = FrameRouter(wakeEngine, speechDetector)
-        chime = WakeChime()
-        applyEchoCancel(settings.listenWhileTalking)
         startMic()
         connectBackend()
         lastActiveMs = now()
@@ -392,16 +398,16 @@ class CompanionService : Service() {
         if (new.followUpSeconds != previous.followUpSeconds || new.listenWhileTalking != previous.listenWhileTalking) {
             loop.configure(new.followUpSeconds * 1_000L, new.listenWhileTalking)
         }
-        if (new.listenWhileTalking != previous.listenWhileTalking) {
-            applyEchoCancel(new.listenWhileTalking)
-        }
         if (new.sensitivity != previous.sensitivity) {
             activePhrases?.let { applyPhrases(it) }
         }
         host?.settingsChanged(previous, new)
     }
 
-    /** Listen while talking records through the echo canceller (the voice-communication input). */
+    /**
+     * Records through the echo canceller (the voice-communication input) while a reply plays with
+     * listen while talking on. The recorder restarts when this changes.
+     */
     private fun applyEchoCancel(on: Boolean) {
         try {
             mic.setEchoCancel(on)
@@ -548,7 +554,7 @@ class CompanionService : Service() {
             LoopEffect.BringStageToFront -> {
                 // The loop brings the stage up exactly when a wake phrase starts an utterance
                 // (also a barge-in), never for the follow-up window or an ignored wake
-                if (settings.wakeChime) chime?.play()
+                if (settings.wakeChime) playChime()
                 bringStageToFront()
             }
             LoopEffect.SendAudioStart -> sendAudioStart()
@@ -570,7 +576,9 @@ class CompanionService : Service() {
         if (state == LoopState.IDLE || state == LoopState.LISTENING || state == LoopState.WAITING) {
             replyAudioSeen = false
         }
-        setCommunicationMode(state == LoopState.SPEAKING && router?.mode == MicMode.WAKE_DURING_PLAYBACK)
+        val duringReply = holdsCallAudio(state, router?.mode)
+        setCommunicationMode(duringReply)
+        applyEchoCancel(duringReply)
         if (state == LoopState.SPEAKING) lastPlaybackEventMs = nowMs
         // A turn that ended before the stage was ready has nothing left to show
         if (state == LoopState.IDLE && !pageReady) pageQueue.clear()
@@ -619,6 +627,21 @@ class CompanionService : Service() {
             worker.removeCallbacks(postMicLevel)
             deliverLive(BridgeEnvelope.mic(null))
         }
+    }
+
+    /** Plays the wake chime, building it on first use; if the device cannot build it, the chime stays off. */
+    private fun playChime() {
+        if (chimeFailed) return
+        if (chime == null) {
+            try {
+                chime = WakeChime()
+            } catch (e: RuntimeException) {
+                chimeFailed = true
+                Log.w(TAG, "cannot create the wake chime: ${e.message}")
+                return
+            }
+        }
+        chime?.play()
     }
 
     private fun bringStageToFront() {

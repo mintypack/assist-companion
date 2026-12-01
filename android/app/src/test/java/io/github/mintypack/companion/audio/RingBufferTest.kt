@@ -17,6 +17,14 @@ class RingBufferTest {
     }
 
     @Test
+    fun snapshotKeepsTheSamples() {
+        val buffer = RingBuffer(5)
+        buffer.write(samples(1, 2, 3))
+        assertArrayEquals(samples(1, 2, 3), buffer.snapshot())
+        assertArrayEquals(samples(1, 2, 3), buffer.drain())
+    }
+
+    @Test
     fun keepsTheLastSamplesAfterOverflow() {
         val buffer = RingBuffer(4)
         buffer.write(samples(1, 2, 3))

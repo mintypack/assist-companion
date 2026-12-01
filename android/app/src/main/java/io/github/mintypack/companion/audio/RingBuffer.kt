@@ -29,10 +29,14 @@ class RingBuffer(capacitySamples: Int = SAMPLE_RATE) {
         }
     }
 
+    /** Returns the stored samples, oldest first, and leaves the buffer as it is. */
+    @Synchronized
+    fun snapshot(): ShortArray = ShortArray(size) { data[(start + it) % data.size] }
+
     /** Returns the stored samples, oldest first, and empties the buffer. */
     @Synchronized
     fun drain(): ShortArray {
-        val out = ShortArray(size) { data[(start + it) % data.size] }
+        val out = snapshot()
         clear()
         return out
     }

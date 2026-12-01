@@ -59,7 +59,8 @@ export class Stage {
   }
 
   // Stop local playback as a server stop does when the turn is busy or audio is playing.
-  // In the follow-up window (idle, mic level shown) the bars go at once; the app closes the window.
+  // While listening with the mic level shown (the follow-up window, or right after the wake phrase)
+  // the bars go at once; the app closes the window or cancels that utterance.
   // Returns whether there was anything to interrupt.
   interrupt(): boolean {
     if (this.server !== "idle" || this.playbackActive) {

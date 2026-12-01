@@ -3,6 +3,8 @@ package io.github.mintypack.companion.service
 import io.github.mintypack.companion.bridge.BridgeEnvelope
 import io.github.mintypack.companion.bridge.PageMessage
 import io.github.mintypack.companion.loop.LoopEvent
+import io.github.mintypack.companion.loop.LoopState
+import io.github.mintypack.companion.loop.MicMode
 import io.github.mintypack.companion.settings.TabletSettings
 import org.json.JSONException
 import org.json.JSONObject
@@ -25,6 +27,13 @@ fun serverLoopEvent(json: String): LoopEvent? {
         else -> null
     }
 }
+
+/**
+ * Whether the call audio mode and the echo-cancelled mic input are held: only while a reply
+ * plays and the router feeds the wake engine during playback (listen while talking on).
+ */
+fun holdsCallAudio(state: LoopState, mode: MicMode?): Boolean =
+    state == LoopState.SPEAKING && mode == MicMode.WAKE_DURING_PLAYBACK
 
 /** The loop event for a socket status: a closed or rejected socket ends any running turn. */
 fun statusLoopEvent(status: String): LoopEvent? = when (status) {

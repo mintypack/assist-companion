@@ -1,6 +1,8 @@
 package io.github.mintypack.companion.service
 
 import io.github.mintypack.companion.loop.LoopEvent
+import io.github.mintypack.companion.loop.LoopState
+import io.github.mintypack.companion.loop.MicMode
 import io.github.mintypack.companion.settings.Sensitivity
 import io.github.mintypack.companion.settings.TabletSettings
 import org.json.JSONObject
@@ -141,5 +143,15 @@ class ServiceLogicTest {
         )
         assertEquals("Microphone unavailable, retrying", notificationText(1, phrasesRejected = false, micDown = true))
         assertTrue(notificationText(1, phrasesRejected = true, micDown = false).contains("rejected"))
+    }
+
+    @Test
+    fun callAudioIsHeldOnlyWhileSpeakingWithTheWakeEngineFed() {
+        assertTrue(holdsCallAudio(LoopState.SPEAKING, MicMode.WAKE_DURING_PLAYBACK))
+        assertFalse(holdsCallAudio(LoopState.SPEAKING, MicMode.PAUSED))
+        assertFalse(holdsCallAudio(LoopState.SPEAKING, null))
+        assertFalse(holdsCallAudio(LoopState.FOLLOW_UP, MicMode.SPEECH))
+        assertFalse(holdsCallAudio(LoopState.IDLE, MicMode.WAKE_ONLY))
+        assertFalse(holdsCallAudio(LoopState.WAITING, MicMode.PAUSED))
     }
 }

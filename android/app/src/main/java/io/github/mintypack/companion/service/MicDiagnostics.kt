@@ -60,11 +60,11 @@ class MicDiagnostics(private val cacheDir: File) {
         }
     }
 
-    /** Writes the last 10 s of wake engine input as a 16 kHz mono WAV and logs where. */
+    /** Writes the last 10 s of wake engine input as a 16 kHz mono WAV and logs where; the audio is kept for another dump. */
     fun dump() {
         val file = File(cacheDir, "mic-dump.wav")
         try {
-            file.writeBytes(wavBytes(recent.drain(), SAMPLE_RATE))
+            file.writeBytes(wavBytes(recent.snapshot(), SAMPLE_RATE))
             Log.d(TAG, "mic dump written to ${file.absolutePath}")
         } catch (e: java.io.IOException) {
             Log.w(TAG, "cannot write the mic dump: ${e.message}")
