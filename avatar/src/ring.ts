@@ -1,0 +1,133 @@
+export interface RingControl {
+  start(): void;
+  stop(): void;
+  // Pauses the ring while a reply plays; the ring resumes after pause(false) if it still runs.
+  pause(paused: boolean): void;
+  // The looping ring video while one plays, for the alarm card to show.
+  videoElement(): HTMLVideoElement | null;
+}
+
+// What the built-in beep needs from the audio output.
+export interface ToneOut {
+  now(): number;
+  tone(frequency: number, at: number, duration: number): void;
+}
+
+const MEDIA_LIST_URL = "/api/stage/alarm-media";
+const VIDEO_FILE = /\.(mp4|webm)$/i;
+const BEEP_FREQUENCY = 880;
+const BEEP_SECONDS = 0.15;
+const BEEP_GAP_SECONDS = 0.1;
+const BEEP_PERIOD_MS = 1000;
+
+async function fetchMediaList(): Promise<string[]> {
+  try {
+    const response = await fetch(MEDIA_LIST_URL);
+    if (!response.ok) return [];
+    const body = (await response.json()) as { files?: unknown };
+    if (!Array.isArray(body.files)) return [];
+    return body.files.filter((file): file is string => typeof file === "string");
+  } catch {
+    return [];
+  }
+}
+
+// Loops a random file from the alarm media folder, or a beep pattern when there is none
+// or it cannot play (for example autoplay blocked before a user gesture).
+export class Ring implements RingControl {
+  private running = false;
+  private paused = false;
+  // Bumped on each start and stop so a late media list from an earlier start is dropped.
+  private generation = 0;
+  private media: HTMLMediaElement | null = null;
+  private beepTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(
+    private readonly out: ToneOut,
+    private readonly listMedia: () => Promise<string[]> = fetchMediaList,
+  ) {}
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    const generation = ++this.generation;
+    void this.listMedia().then((files) => {
+      if (generation !== this.generation) return;
+      const file = files[Math.floor(Math.random() * files.length)];
+      if (file === undefined) this.startBeep();
+      else this.startMedia(file);
+    });
+  }
+
+  stop(): void {
+    this.running = false;
+    this.generation++;
+    this.stopMedia();
+    this.stopBeep();
+  }
+
+  pause(paused: boolean): void {
+    if (paused === this.paused) return;
+    this.paused = paused;
+    if (this.media === null) return;
+    if (paused) this.media.pause();
+    else this.playMedia();
+  }
+
+  videoElement(): HTMLVideoElement | null {
+    return this.media instanceof HTMLVideoElement ? this.media : null;
+  }
+
+  private startMedia(file: string): void {
+    const media = VIDEO_FILE.test(file)
+      ? Object.assign(document.createElement("video"), { playsInline: true })
+      : document.createElement("audio");
+    media.loop = true;
+    media.src = file;
+    media.addEventListener("error", () => this.fallBack(media));
+    this.media = media;
+    if (!this.paused) this.playMedia();
+  }
+
+  private playMedia(): void {
+    const media = this.media;
+    if (media === null) return;
+    media.play().catch(() => this.fallBack(media));
+  }
+
+  // The media failed to load or play: beep instead, unless that media is already gone.
+  private fallBack(media: HTMLMediaElement): void {
+    if (media !== this.media) return;
+    this.stopMedia();
+    this.startBeep();
+  }
+
+  private stopMedia(): void {
+    const media = this.media;
+    if (media === null) return;
+    this.media = null;
+    media.pause();
+    media.removeAttribute("src");
+    media.load();
+    media.remove();
+  }
+
+  private startBeep(): void {
+    if (this.beepTimer !== null) return;
+    this.beep();
+    this.beepTimer = setInterval(() => this.beep(), BEEP_PERIOD_MS);
+  }
+
+  private stopBeep(): void {
+    if (this.beepTimer !== null) clearInterval(this.beepTimer);
+    this.beepTimer = null;
+  }
+
+  // Two short tones, skipped while paused.
+  private beep(): void {
+    if (this.paused) return;
+    const at = this.out.now();
+    this.out.tone(BEEP_FREQUENCY, at, BEEP_SECONDS);
+    this.out.tone(BEEP_FREQUENCY, at + BEEP_SECONDS + BEEP_GAP_SECONDS, BEEP_SECONDS);
+  }
+}

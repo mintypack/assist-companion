@@ -2,14 +2,29 @@ import { WebAudioOut } from "./audio-out";
 import { el } from "./dom";
 import { characterArea, effectiveFraming, orientation } from "./layout";
 import { SegmentPlayer } from "./player";
-import type { CharacterInfo, Segment, ServerMessage, ServerState } from "./protocol";
+import type {
+  CharacterInfo,
+  ReminderAction,
+  Segment,
+  ServerMessage,
+  ServerState,
+} from "./protocol";
 import { createRenderer } from "./renderers/index";
 import type { Area, Renderer } from "./renderers/types";
+import { Ring } from "./ring";
 import { Captions } from "./ui/captions";
 import { CardHost } from "./ui/cards";
 import { Effects } from "./ui/effects";
+import { ReminderBoard } from "./ui/reminders";
 import type { DeviceSettings } from "./ui/settings";
 import { visualState } from "./visual-state";
+
+export interface StageOptions {
+  // Sends a client message, for the alarm card's Done and Snooze.
+  send?: (message: ReminderAction) => void;
+}
+
+const TICK_MS = 1000;
 
 // The character with its captions, state effects and cards, driven by server messages.
 export class Stage {
@@ -18,6 +33,8 @@ export class Stage {
   private readonly captions = new Captions();
   private readonly effects = new Effects();
   private readonly cards: CardHost;
+  private readonly ring = new Ring(this.out);
+  private readonly reminders: ReminderBoard;
   private readonly characterHost = el("div", { class: "character" });
   private readonly overlay = el("div", { class: "overlay" });
   private readonly cardArea = el("div", { class: "card-area" });
@@ -34,6 +51,7 @@ export class Stage {
     private readonly host: HTMLElement,
     info: CharacterInfo,
     private settings: DeviceSettings,
+    options: StageOptions = {},
   ) {
     this.player = new SegmentPlayer(this.out, {
       onStart: (seg) => this.onSegmentStart(seg),
@@ -43,6 +61,12 @@ export class Stage {
     host.classList.add("stage");
     this.overlay.append(this.effects.element, this.captions.element);
     host.append(this.characterHost, this.overlay, this.cardArea);
+    this.reminders = new ReminderBoard(host, {
+      send: options.send ?? (() => {}),
+      ring: this.ring,
+      onAlarmChange: () => this.resize(),
+    });
+    setInterval(() => this.reminders.tick(), TICK_MS);
     new ResizeObserver(() => this.resize()).observe(host);
     this.updateVisual();
     void this.loadRenderer(info);
@@ -114,6 +138,9 @@ export class Stage {
       case "error":
         this.captions.error(m.message);
         break;
+      case "reminders":
+        this.reminders.update(m);
+        break;
       case "stand_down":
         this.stopPlayer();
         this.server = "idle";
@@ -139,12 +166,15 @@ export class Stage {
     const height = this.host.clientHeight;
     if (width === 0 || height === 0) return;
     const orient = orientation(width, height);
-    const card = this.cards.visible;
+    // The alarm card takes the card's place and hides any info card behind it.
+    const alarm = this.reminders.alarmShown;
+    const card = this.cards.visible || alarm;
     const area = characterArea({ width, height }, card);
     const framing = effectiveFraming(orient, card, this.settings.framing[orient]);
     this.host.classList.toggle("portrait", orient === "portrait");
     this.host.classList.toggle("landscape", orient === "landscape");
     this.host.classList.toggle("with-card", card);
+    this.host.classList.toggle("with-alarm", alarm);
     placeOverlay(this.overlay, area);
     this.renderer?.setFrame(area, framing);
   }
@@ -204,11 +234,13 @@ export class Stage {
   private endPlayback(): void {
     if (!this.playbackActive) return;
     this.playbackActive = false;
+    this.ring.pause(false);
     this.playbackListener?.("drained");
   }
 
   private onSegmentStart(seg: Segment): void {
     this.playbackActive = true;
+    this.ring.pause(true);
     this.playbackListener?.("started");
     this.setEmotion(seg.emotion);
     this.captions.show(seg.text);

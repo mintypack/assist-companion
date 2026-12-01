@@ -93,7 +93,8 @@ async function boot(): Promise<void> {
   applyTheme(settings.theme);
 
   const frame = el("div", { class: "stage-frame" });
-  const stage = new Stage(frame, info, settings);
+  // The transport is set up below; Done and Snooze only fire once the page is running.
+  const stage = new Stage(frame, info, settings, { send: (m) => transport.send(m) });
   const resumeAudio = () => void stage.resumeAudio();
   let panel: DesktopPanel | null = null;
   const connection = el("div", { class: "connection", text: "connecting" });

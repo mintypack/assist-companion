@@ -56,6 +56,26 @@ export class WebAudioOut implements AudioOut {
     return at + buffer.duration;
   }
 
+  // Plays a sine tone straight to the speakers, past the level analyser so the mouth stays still.
+  tone(frequency: number, at: number, duration: number): void {
+    const oscillator = this.ctx.createOscillator();
+    const envelope = this.ctx.createGain();
+    oscillator.frequency.value = frequency;
+    // Short ramps at both ends avoid clicks.
+    envelope.gain.setValueAtTime(0, at);
+    envelope.gain.linearRampToValueAtTime(0.3, at + 0.01);
+    envelope.gain.setValueAtTime(0.3, at + duration - 0.01);
+    envelope.gain.linearRampToValueAtTime(0, at + duration);
+    oscillator.connect(envelope);
+    envelope.connect(this.ctx.destination);
+    oscillator.onended = () => {
+      oscillator.disconnect();
+      envelope.disconnect();
+    };
+    oscillator.start(at);
+    oscillator.stop(at + duration);
+  }
+
   latency(): number {
     const latency = this.ctx.outputLatency;
     return Number.isFinite(latency) ? latency : 0;

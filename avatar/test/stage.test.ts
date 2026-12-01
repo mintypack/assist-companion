@@ -312,3 +312,43 @@ describe("Stage errors", () => {
     expect(caption()).toBe("Here it is.");
   });
 });
+
+describe("Stage reminders", () => {
+  it("routes reminders to the board, ignores alarm and notify, and sends Done", () => {
+    // The ring's media list never arrives, so it stays silent.
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    const sent: unknown[] = [];
+    host.replaceChildren();
+    stage = new Stage(host, info, settings, { send: (m) => sent.push(m) });
+    const now = new Date(Date.now()).toISOString();
+    stage.handle({
+      type: "reminders",
+      now,
+      items: [
+        {
+          id: "t1",
+          kind: "timer",
+          text: "Tea",
+          due: new Date(Date.now() + 65_000).toISOString(),
+          repeat: null,
+          important: true,
+          status: "pending",
+        },
+        {
+          id: "t2",
+          kind: "timer",
+          text: "Stove",
+          due: now,
+          repeat: null,
+          important: true,
+          status: "ringing",
+        },
+      ],
+    });
+    stage.handle({ type: "alarm", id: "t2" });
+    stage.handle({ type: "notify", kind: "timer", ids: ["t2"], texts: ["Stove"] });
+    expect(host.querySelector(".timer-time")?.textContent).toBe("1:05");
+    (host.querySelector(".alarm-done") as HTMLButtonElement).click();
+    expect(sent).toEqual([{ type: "reminder_action", id: "t2", action: "done" }]);
+  });
+});
