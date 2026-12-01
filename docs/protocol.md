@@ -21,7 +21,7 @@ The contract between the backend and its clients (the chat page, the avatar fron
 | `audio_start` | `sample_rate` (int, must be `16000`) | A stage device starts streaming an utterance (after its wake word). The server answers `state: listening`, or `stand_down`, or an error (see Voice input below) | Implemented |
 | binary frame | PCM16, 16 kHz, mono | Utterance audio, between `audio_start` and `audio_end` | Implemented |
 | `audio_end` | none | End of the utterance: the server transcribes it and runs a spoken turn on the device | Implemented |
-| `reminder_action` | `id` (non-blank string), `action`: `done` or `snooze` | A reminder card or the ringing screen: `done` finishes the item (a repeating one waits for its next time), `snooze` rings it again in 10 minutes. From any client. An unknown id is ignored | Implemented |
+| `reminder_action` | `id` (non-blank string), `action`: `done` or `snooze` | A reminder card or the ringing screen: `done` finishes the item (a repeating one waits for its next time), `snooze` rings it again in 10 minutes. From any client. An unknown id, or an item that is not ringing (a stale press, for example one sent after a reconnect), is ignored | Implemented |
 
 ## Server to client
 

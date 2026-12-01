@@ -304,13 +304,16 @@ async def test_overdue_repeating_after_downtime_fires_once(s: Setup) -> None:
 async def test_action_done_and_snooze_and_unknown_id_ignored(s: Setup) -> None:
     once = s.store.create("once", in_minutes=5)
     daily = s.store.create("daily", repeat=Repeat(times=("12:00",), days=()))
+    s.store.ring(once.id)
     await s.scheduler.action(once.id, "snooze")
     snoozed = s.store.get(once.id)
     assert snoozed is not None
     assert snoozed.status == "snoozed"
     assert snoozed.due == s.clock.now + timedelta(minutes=10)
+    s.store.ring(once.id)
     await s.scheduler.action(once.id, "done")
     assert s.store.get(once.id) is None
+    s.store.ring(daily.id)
     await s.scheduler.action(daily.id, "done")
     after = s.store.get(daily.id)
     assert after is not None
@@ -318,6 +321,20 @@ async def test_action_done_and_snooze_and_unknown_id_ignored(s: Setup) -> None:
     assert after.due == local(2026, 12, 2, 12, 0)
     await s.scheduler.action("r99", "done")
     await s.scheduler.action("r99", "snooze")
+
+
+@pytest.mark.anyio
+async def test_action_on_item_not_ringing_is_ignored(s: Setup) -> None:
+    once = s.store.create("once", in_minutes=5)
+    daily = s.store.create("daily", repeat=Repeat(times=("12:00",), days=()))
+    before = s.store.all()
+    for item in (once, daily):
+        await s.scheduler.action(item.id, "done")
+        await s.scheduler.action(item.id, "snooze")
+    assert s.store.all() == before
+    snoozed = s.store.snooze(once.id, 10)
+    await s.scheduler.action(once.id, "done")
+    assert s.store.get(once.id) == snoozed
 
 
 @pytest.mark.anyio

@@ -635,6 +635,10 @@ def test_reminder_action_done_removes_and_broadcasts(tmp_path):
         item = client.portal.call(lambda: store.create("call mom", in_minutes=60))
         for ws in (a, b):
             assert reminder_items(ws.receive_json()) == ["call mom"]
+        # The card offers Done only for a ringing item.
+        client.portal.call(lambda: store.ring(item.id))
+        for ws in (a, b):
+            assert reminder_items(ws.receive_json()) == ["call mom"]
         a.send_json({"type": "reminder_action", "id": item.id, "action": "done"})
         for ws in (a, b):
             assert reminder_items(ws.receive_json()) == []

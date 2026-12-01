@@ -278,6 +278,19 @@ describe("ReminderBoard alarm card", () => {
     expect(sent).toEqual([]);
   });
 
+  it("drops a queued action for an item the next list shows not ringing", () => {
+    board.update(message([item("r1", { kind: "reminder", status: "ringing" })]));
+    board.disconnected();
+    (host.querySelector(".alarm-card .alarm-done") as HTMLButtonElement).click();
+    // The backend's ring timeout passed during the outage.
+    board.update(message([item("r1", { kind: "reminder", status: "pending" })]));
+    expect(sent).toEqual([]);
+    expect(alarm()).toBeNull();
+    board.update(message([item("r1", { kind: "reminder", status: "ringing" })]));
+    expect(sent).toEqual([]);
+    expect(alarm()).not.toBeNull();
+  });
+
   it("stops ringing locally after 10 minutes without a list", () => {
     board.update(message([item("tea", { status: "ringing" })]));
     board.disconnected();

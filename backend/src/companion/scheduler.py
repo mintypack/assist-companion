@@ -117,8 +117,17 @@ class ReminderScheduler:
                 await asyncio.wait(tasks)
 
     async def action(self, reminder_id: str, action: Literal["done", "snooze"]) -> None:
-        """A card button: mark the reminder done or snooze it."""
+        """A card button: mark the reminder done or snooze it.
+
+        The card offers these only for a ringing item, so an action on any other status is a
+        stale press (for example one sent after a reconnect) and is ignored.
+        """
         try:
+            item = self._store.get(reminder_id)
+            if item is None or item.status != "ringing":
+                status = "gone" if item is None else item.status
+                logger.info("Reminder action %s on %s ignored: %s", action, reminder_id, status)
+                return
             if action == "done":
                 self._store.done(reminder_id)
             else:

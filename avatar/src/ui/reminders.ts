@@ -82,8 +82,9 @@ export class ReminderBoard {
       const item = byId.get(id);
       if (item?.status !== "ringing" || !this.queue.has(id)) this.silenced.delete(id);
     }
+    // A queued action only applies to an item that still rings; anything else is stale.
     for (const id of this.queue.keys()) {
-      if (!byId.has(id)) this.queue.delete(id);
+      if (byId.get(id)?.status !== "ringing") this.queue.delete(id);
     }
     this.renderChips(message.items.filter(isRunningTimer));
     this.renderAlarm();
