@@ -1074,6 +1074,18 @@ def test_alarm_media_writes_refuse_cross_origin(tmp_path):
         )
 
 
+def test_settings_page_home_assistant_section(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        for text in (
+            "Home Assistant",
+            "Managed in the Home Assistant section",
+            "Test connection",
+            "/api/settings/home-assistant/test",
+        ):
+            assert text in page
+
+
 def test_settings_page_has_ring_media_card(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
         page = client.get("/settings").text

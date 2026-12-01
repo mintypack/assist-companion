@@ -446,13 +446,14 @@ const SECTIONS = [
   ["overview", "Overview"],
   ["general", "General"],
   ["mcp", "MCP servers"],
+  ["home_assistant", "Home Assistant"],
   ["secrets", "Secrets"],
   ["tools", "Tools"],
   ["debug", "Debug"],
 ];
 
 // Layout of the General form. Fields inside each prefix come from the schema, so new
-// settings appear without changes here. mcpServers is edited in its own section.
+// settings appear without changes here. mcpServers and home_assistant are edited in their own sections.
 const GROUPS = [
   { title: "LLM", hint: "Any OpenAI-compatible endpoint", prefix: "llm" },
   { title: "Speech to text", hint: "Optional; any OpenAI-compatible transcription endpoint", prefix: "stt", optional: { base_url: "", model: "" } },
@@ -463,7 +464,7 @@ const GROUPS = [
   { title: "Tool loading", hint: "Deferred tools load on demand; often-used ones are promoted", prefix: "tool_loading", note: toolLoadingNote },
   { title: "Network", keys: ["allowed_hosts"] },
 ];
-const FORM_SKIP = ["mcpServers"];
+const FORM_SKIP = ["mcpServers", "home_assistant"];
 
 const LABELS = {
   "": "config.yaml",
@@ -496,6 +497,8 @@ const LABELS = {
   "tool_loading.promote_window": "Promotion window",
   "tool_loading.promote_max_tools": "Max promoted tools",
   "allowed_hosts": "Allowed hosts",
+  "home_assistant": "Home Assistant",
+  "home_assistant.url": "Home Assistant address",
 };
 const DESCRIPTIONS = {
   "llm.api_key": "Secret sent as the bearer token. Its value is never shown here.",
@@ -581,6 +584,8 @@ const state = {
   // flows holds OAuth logins by server id. tests holds Test connection results by server id or "add".
   // picked holds the tools ticked for a bulk action on one server's tool list.
   mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, cancelling: new Set(), tests: {}, oauthOpen: {}, picked: { server: "", names: new Set(), anchor: "" } },
+  // Token form and confirm dialogs of the Home Assistant section.
+  homeAssistant: { tokenOpen: false, tokenValue: "", tokenError: "", confirmToken: false, confirmRemove: false },
   tools: { q: "", server: "all", state: "all" },
   // busy: "" | upload | remove. The chime itself comes from state.data.chime.
   chime: { busy: "", error: "" },
@@ -784,6 +789,10 @@ function ownsPath(fieldPath, errorPath) {
 
 function isMcpPath(path) {
   return path === "mcpServers" || path.startsWith("mcpServers.");
+}
+
+function isHomeAssistantPath(path) {
+  return ownsPath(HA_ID, path);
 }
 
 /* ---------- schema helpers ---------- */
@@ -1162,6 +1171,7 @@ function go(section) {
   state.selectedServer = "";
   state.mcp.view = "list";
   state.mcp.confirmRemove = "";
+  resetHomeAssistantForms();
   clearPicked();
   clearFinishedFlows();
   focusAfterRender = "nav-" + section;
@@ -1177,6 +1187,10 @@ function go(section) {
 }
 
 function openServer(id) {
+  if (id === HA_ID && isObject(state.draft && state.draft.home_assistant)) {
+    go(HA_ID);
+    return;
+  }
   go("mcp");
   state.selectedServer = id;
   state.mcp.view = "detail";
@@ -1301,6 +1315,12 @@ function goToError(path) {
     if (id) openServer(id); else go("mcp");
     return;
   }
+  if (isHomeAssistantPath(path)) {
+    go(HA_ID);
+    if (ownsPath(HA_ID + ".url", path)) focusAfterRender = "ha-url";
+    render();
+    return;
+  }
   state.section = "general";
   autoLoadModels();
   const field = fieldForError(path);
@@ -1335,14 +1355,16 @@ function renderHeader() {
 }
 
 function navCounts() {
-  const generalErrors = state.errors.filter((e) => !isMcpPath(e.path)).length;
+  const generalErrors = state.errors.filter((e) => !isMcpPath(e.path) && !isHomeAssistantPath(e.path)).length;
   const mcpErrors = state.errors.filter((e) => isMcpPath(e.path)).length;
+  const haErrors = state.errors.filter((e) => isHomeAssistantPath(e.path)).length;
   const attention = attentionServers().length;
   return {
     general: generalErrors ? { n: generalErrors, cls: "err", aria: plural(generalErrors, "error") } : null,
     mcp: mcpErrors
       ? { n: mcpErrors, cls: "err", aria: plural(mcpErrors, "error") }
       : attention ? { n: attention, cls: "warn", aria: attention + " need attention" } : null,
+    home_assistant: haErrors ? { n: haErrors, cls: "err", aria: plural(haErrors, "error") } : null,
   };
 }
 
@@ -1480,7 +1502,7 @@ function renderGeneral() {
   if (!isObject(state.draft)) return nodes.concat(renderRawFallback());
 
   const fieldPaths = formFieldPaths();
-  const loose = state.errors.filter((e) => !isMcpPath(e.path) && !fieldPaths.some((f) => ownsPath(f, e.path)));
+  const loose = state.errors.filter((e) => !isMcpPath(e.path) && !isHomeAssistantPath(e.path) && !fieldPaths.some((f) => ownsPath(f, e.path)));
   if (loose.length) {
     nodes.push(el("section", { class: "card", id: "general-problems", tabindex: "-1" },
       cardHead("Other problems", "Not tied to a field below"),
@@ -2277,9 +2299,20 @@ function draftServers() {
   return isObject(list) ? list : {};
 }
 
-function savedServer(id) {
-  const list = state.saved && state.saved.mcpServers;
-  return isObject(list) && isObject(list[id]) ? list[id] : undefined;
+// Config path of a server: the home_assistant section when the draft has it, else its mcpServers entry.
+function serverDraftPath(id) {
+  if (id === HA_ID && isObject(state.draft && state.draft.home_assistant)) return HA_ID;
+  return "mcpServers." + id;
+}
+
+function draftServerConfig(id) {
+  const config = getAt(state.draft, serverDraftPath(id));
+  return isObject(config) ? config : undefined;
+}
+
+function savedServerConfig(id) {
+  const config = getAt(state.saved, serverDraftPath(id));
+  return isObject(config) ? config : undefined;
 }
 
 function runtimeServer(id) {
@@ -2291,7 +2324,7 @@ function listOf(value) {
 }
 
 function serverError(id) {
-  return state.errors.find((e) => ownsPath("mcpServers." + id, e.path)) || null;
+  return state.errors.find((e) => ownsPath(serverDraftPath(id), e.path)) || null;
 }
 
 // Badge for a server in the draft: config errors first, then a login in progress, then the runtime state.
@@ -2331,7 +2364,7 @@ function runtimeTool(exposedName) {
 
 // Loading state of a server tool as the draft config would set it.
 function draftToolState(id, name, exposedName) {
-  const config = draftServers()[id];
+  const config = draftServerConfig(id);
   const runtime = runtimeTool(exposedName);
   if (!isObject(config)) return runtime ? runtime.state : "deferred";
   if (listOf(config.disabled).includes(name)) return "disabled";
@@ -2355,7 +2388,7 @@ function toolBadge(toolState) {
 
 // Apply one action (enable, disable, always, demand) to the named tools of a server in a single draft edit.
 function applyToolAction(id, names, action) {
-  const server = clone(draftServers()[id]);
+  const server = clone(draftServerConfig(id));
   const picked = new Set(names);
   let disabled = listOf(server.disabled);
   let always = Array.isArray(server.always) ? server.always : null;
@@ -2377,8 +2410,8 @@ function applyToolAction(id, names, action) {
   if (action === "always" && always) always = always.filter((n) => !picked.has(n)).concat(names);
   server.disabled = disabled;
   if (always) server.always = always;
-  tidyServer(server, savedServer(id));
-  editDraft("mcpServers." + id, server);
+  tidyServer(server, savedServerConfig(id));
+  editDraft(serverDraftPath(id), server);
 }
 
 function setToolEnabled(id, name, enabled) {
@@ -2714,19 +2747,24 @@ async function testServer(key, id, server) {
       else state.errors = state.errors.filter((e) => !ownsPath("mcpServers." + id, e.path)).concat(body.errors);
     } else if (!result.ok) {
       test = { cls: "errbox", msg: "Test failed: " + apiError(result) };
-    } else if (body.state === "ok") {
-      const tools = listOf(body.tools);
-      test = { cls: "okbox", msg: "Test passed: connected" + (typeof body.connect_ms === "number" ? " in " + body.connect_ms + " ms" : "") + ", " + plural(tools.length, "tool") + " listed.", tools };
-    } else if (body.state === "needs_login") {
-      test = { cls: "warnbox", msg: "The server is reachable but needs sign-in. Connect appears after you save and apply." };
     } else {
-      test = { cls: "errbox", msg: "Test failed: " + (body.error || "unknown error") };
+      test = probeTest(body, "The server is reachable but needs sign-in. Connect appears after you save and apply.");
     }
   } catch (exc) {
     test = { cls: "errbox", msg: "Test failed: " + exc.message };
   }
   tests[key] = test;
   render();
+}
+
+// Test connection note for a probe result; needsLogin is the message for a server that wants sign-in.
+function probeTest(body, needsLogin) {
+  if (body.state === "ok") {
+    const tools = listOf(body.tools);
+    return { cls: "okbox", msg: "Test passed: connected" + (typeof body.connect_ms === "number" ? " in " + body.connect_ms + " ms" : "") + ", " + plural(tools.length, "tool") + " listed.", tools };
+  }
+  if (body.state === "needs_login") return { cls: "warnbox", msg: needsLogin };
+  return { cls: "errbox", msg: "Test failed: " + (body.error || "unknown error") };
 }
 
 function backToList() {
@@ -2826,7 +2864,7 @@ function formTarget(key) {
   const id = key;
   const base = "mcpServers." + id;
   return {
-    key, id, add: false, saved: savedServer(id),
+    key, id, add: false, saved: savedServerConfig(id),
     get: () => draftServers()[id],
     errors: () => state.errors,
     set: (server, field) => {
@@ -3166,8 +3204,24 @@ function serverCard(id) {
         button("Details", () => { state.selectedServer = id; state.mcp.view = "detail"; clearPicked(); focusAfterRender = "srv-back"; render(); }, { id: "details-" + id, class: "btn sm" }))));
 }
 
+// Card for the Home Assistant server in the MCP list. It is edited in its own section.
+function managedServerCard(id) {
+  const [cls, label] = serverView(id);
+  return el("section", { class: "card srv" },
+    el("div", { class: "srv-top" },
+      el("div", { class: "srv-name" }, el("span", { class: "mono", text: id }), el("span", { class: "tag", text: "http" })),
+      badge(cls, label)),
+    el("div", { class: "srv-target", title: String(state.draft.home_assistant.url || ""), text: String(state.draft.home_assistant.url || "No address yet") }),
+    el("p", { class: "srv-msg muted", text: "Managed in the Home Assistant section." }),
+    el("div", { class: "srv-foot" },
+      el("span", { class: "muted", text: toolsLine(id) }),
+      el("div", { class: "actions" },
+        button("Open Home Assistant", () => go(HA_ID), { id: "details-" + id, class: "btn sm" }))));
+}
+
 function renderServerList() {
-  const ids = Object.keys(draftServers());
+  const managed = isObject(state.draft.home_assistant) ? [HA_ID] : [];
+  const ids = Object.keys(draftServers()).concat(managed);
   const states = ids.map((id) => (runtimeServer(id) || {}).state);
   const connected = states.filter((s) => s === "connected").length;
   const attention = states.filter((s) => s === "error" || s === "needs_login").length;
@@ -3175,10 +3229,12 @@ function renderServerList() {
     ? connected + " of " + ids.length + " connected" + (attention ? " · " + attention + " need attention" : "")
     : "Servers give the assistant tools.";
   const nodes = [pageHead("MCP servers", sub, button("Add server", openAdd, { id: "add-server", class: "btn primary" }))];
-  if (ids.length) nodes.push(el("div", { class: "srv-grid" }, ids.map(serverCard)));
+  if (ids.length) nodes.push(el("div", { class: "srv-grid" }, Object.keys(draftServers()).map(serverCard), managed.map(managedServerCard)));
   else nodes.push(el("section", { class: "card" }, el("div", { class: "card-body" },
-    el("p", { class: "muted", text: "No MCP servers configured. Add one to give the assistant tools, such as Home Assistant or a notes folder." }))));
-  const removed = servers().map((s) => s.name).filter((id) => !(id in draftServers()));
+    el("p", { class: "muted", text: "No MCP servers configured. Add one to give the assistant tools, such as a notes folder." }))));
+  // The Home Assistant server comes from its section, so it is not a removed mcpServers entry
+  const haSection = managed.length > 0 || isObject(state.saved && state.saved.home_assistant);
+  const removed = servers().map((s) => s.name).filter((id) => !(id in draftServers()) && !(id === HA_ID && haSection));
   if (removed.length) nodes.push(el("p", { class: "muted", text: "Removal staged: " + removed.join(", ") + ". They disconnect after you save and apply." }));
   return nodes;
 }
@@ -3261,7 +3317,7 @@ function toolBulkBar(id, tools, picked) {
 function serverToolsCard(id) {
   const tools = serverTools(id);
   const status = runtimeServer(id);
-  const editable = isObject(draftServers()[id]);
+  const editable = isObject(draftServerConfig(id));
   const windowSize = usesWindow();
   const picked = editable ? pickedTools(id) : [];
   const rows = tools.map((tool) => {
@@ -3318,6 +3374,235 @@ function renderServerDetail(id) {
   return nodes;
 }
 
+/* ---------- Home Assistant ---------- */
+
+// The section generates the home_assistant MCP server; its token is the HA_TOKEN secret.
+const HA_ID = "home_assistant";
+const HA_TOKEN = "HA_TOKEN";
+const HA_TOKEN_SOURCES = { file: ["plain", "Set"], env: ["plain", "From environment"], none: ["warn", "Not set"] };
+const HA_REJECTED = "Home Assistant did not accept the token. Set a new one.";
+
+function resetHomeAssistantForms() {
+  Object.assign(state.homeAssistant, { tokenOpen: false, tokenValue: "", tokenError: "", confirmToken: false, confirmRemove: false });
+}
+
+function haTokenSource() {
+  const entry = ((state.data && state.data.secrets) || []).find((x) => x.name === HA_TOKEN);
+  return entry ? entry.source : "none";
+}
+
+// Stage the section. An mcpServers.home_assistant entry moves into it with its address and tool choices.
+function addHomeAssistant() {
+  const old = draftServers()[HA_ID];
+  const section = { url: "" };
+  if (isObject(old)) {
+    section.url = String(old.url || "").replace(/\/+$/, "").replace(/\/api\/mcp$/, "");
+    if (Array.isArray(old.always)) section.always = clone(old.always);
+    if (listOf(old.disabled).length) section.disabled = clone(old.disabled);
+    editDraft("mcpServers." + HA_ID, undefined);
+  }
+  focusAfterRender = "ha-url";
+  editDraft(HA_ID, section);
+}
+
+function removeHomeAssistant() {
+  resetHomeAssistantForms();
+  delete state.mcp.tests[HA_ID];
+  clearPicked();
+  flash("Home Assistant removal staged. Save and apply to disconnect it. The " + HA_TOKEN + " secret is kept.");
+  focusAfterRender = "ha-add";
+  editDraft(HA_ID, undefined);
+}
+
+async function saveHomeAssistantToken() {
+  const h = state.homeAssistant;
+  if (!h.tokenValue) { h.tokenError = "Enter a token."; render(); return; }
+  const failure = await secretRequest("PUT", HA_TOKEN, h.tokenValue);
+  if (failure) { h.tokenError = failure; render(); return; }
+  resetHomeAssistantForms();
+  // The section's own error is the missing token, which no longer holds
+  state.errors = state.errors.filter((e) => e.path !== HA_ID);
+  focusAfterRender = "ha-token-set";
+  flash("Token saved. Home Assistant reconnects.");
+  render();
+}
+
+async function removeHomeAssistantToken() {
+  const failure = await secretRequest("DELETE", HA_TOKEN);
+  if (failure) { state.homeAssistant.tokenError = failure; render(); return; }
+  resetHomeAssistantForms();
+  focusAfterRender = "ha-token-set";
+  flash("Token removed.");
+  render();
+}
+
+async function testHomeAssistant() {
+  const tests = state.mcp.tests;
+  tests[HA_ID] = { busy: true };
+  render();
+  let test;
+  try {
+    const result = await api("POST", "/api/settings/home-assistant/test", { url: String(state.draft.home_assistant.url || "") });
+    const body = result.body || {};
+    if (result.status === 400 && Array.isArray(body.errors)) {
+      test = { cls: "errbox", msg: "Fix the problems shown below first." };
+      state.errors = state.errors.filter((e) => !ownsPath(HA_ID + ".url", e.path)).concat(body.errors);
+    } else if (!result.ok) {
+      test = { cls: "errbox", msg: "Test failed: " + apiError(result) };
+    } else {
+      test = probeTest(body, HA_REJECTED);
+    }
+  } catch (exc) {
+    test = { cls: "errbox", msg: "Test failed: " + exc.message };
+  }
+  tests[HA_ID] = test;
+  render();
+}
+
+// Token row: its source, and the form to set, change or remove it. Changes apply at once, not staged.
+function haTokenRow(errors) {
+  const h = state.homeAssistant;
+  const source = haTokenSource();
+  const [cls, label] = HA_TOKEN_SOURCES[source] || ["plain", String(source)];
+  const busy = Boolean(state.busy);
+  let control;
+  if (h.tokenOpen) {
+    control = [
+      el("div", { class: "actions" },
+        el("input", {
+          id: "ha-token", class: "input mono", type: "password", placeholder: "Long-lived access token", autocomplete: "new-password",
+          style: "max-width: 360px", value: h.tokenValue,
+          oninput: (e) => { h.tokenValue = e.target.value; h.tokenError = ""; },
+          onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); saveHomeAssistantToken(); } },
+        }),
+        button("Save token", saveHomeAssistantToken, { id: "ha-token-save", class: "btn sm primary", disabled: busy }),
+        button("Cancel", () => { resetHomeAssistantForms(); focusAfterRender = "ha-token-set"; render(); }, { class: "btn sm ghost" })),
+    ];
+  } else if (h.confirmToken) {
+    control = el("div", { class: "confirm", role: "alertdialog", "aria-label": "Confirm remove token" },
+      el("p", { class: "confirm-text", text: "Remove the token? Home Assistant stops working until you set a new one. This applies now, not when you save." }),
+      button("Cancel", () => { resetHomeAssistantForms(); focusAfterRender = "ha-token-remove"; render(); }, { class: "btn sm" }),
+      button("Remove token", removeHomeAssistantToken, { id: "ha-token-remove-yes", class: "btn sm danger-solid", disabled: busy }));
+  } else {
+    control = el("div", { class: "actions" },
+      badge(cls, label),
+      source === "env"
+        ? el("span", { class: "def", text: "Set in the container environment, which wins over the secrets file." })
+        : button(source === "none" ? "Set token" : "Change", () => {
+          resetHomeAssistantForms(); state.homeAssistant.tokenOpen = true; focusAfterRender = "ha-token"; render();
+        }, { id: "ha-token-set", class: "btn sm" }),
+      source === "file" ? button("Remove", () => {
+        resetHomeAssistantForms(); state.homeAssistant.confirmToken = true; focusAfterRender = "ha-token-remove-yes"; render();
+      }, { id: "ha-token-remove", class: "btn sm danger", "aria-label": "Remove token" }) : null);
+  }
+  const error = [h.tokenError].concat(errors.map((e) => e.message)).filter(Boolean).join("; ");
+  return fieldRow({
+    id: h.tokenOpen ? "ha-token" : "ha-token-set",
+    label: "Access token",
+    desc: "A long-lived access token from your Home Assistant profile, Security tab. Saved as the " + HA_TOKEN + " secret right away.",
+    error,
+    control,
+  });
+}
+
+// Runtime state of the generated server, below the settings.
+function haStatus() {
+  const status = runtimeServer(HA_ID);
+  const nodes = [];
+  if (!status) {
+    nodes.push(el("p", { class: "muted", text: "Connects after you save and apply." }));
+  } else if (status.state === "stopped") {
+    nodes.push(el("p", { class: "muted", text: "The backend is stopped because of a config error, so Home Assistant is not connected. Fix the config and save to start it." }));
+  } else if (status.state === "connected") {
+    const parts = ["Connected"];
+    if (status.connected_since) parts.push("since " + fmtDate(status.connected_since));
+    if (typeof status.connect_ms === "number") parts.push("handshake " + status.connect_ms + " ms");
+    parts.push(plural(listOf(status.tools).length, "tool"));
+    nodes.push(el("p", { class: "muted", text: parts.join(" · ") }));
+  } else if (status.state === "connecting") {
+    nodes.push(el("p", { class: "muted", text: "Connecting and listing tools." }));
+  } else if (status.state === "needs_login") {
+    nodes.push(el("p", { class: "warnbox", text: HA_REJECTED }));
+  } else if (status.state === "error") {
+    nodes.push(
+      el("pre", { class: "errbox", text: String(status.error || "Connection failed.") }),
+      el("p", { class: "muted", text: (status.last_attempt ? "Last attempt " + fmtDate(status.last_attempt) + ". " : "") + "The backend retries with backoff, up to every 60 s." }));
+  }
+  if (status) for (const warning of listOf(status.warnings)) nodes.push(el("p", { class: "warnbox", text: String(warning) }));
+  return nodes;
+}
+
+function renderHomeAssistant() {
+  const nodes = [];
+  if (!isObject(state.draft)) {
+    return [pageHead("Home Assistant", ""), el("section", { class: "card" }, el("div", { class: "card-body" },
+      el("p", { class: "muted", text: "config.yaml cannot be loaded, so Home Assistant cannot be edited here." }),
+      el("div", { class: "actions" }, button("Fix in General settings", () => go("general"), { class: "btn sm primary" }))))];
+  }
+  const section = state.draft.home_assistant;
+  if (!isObject(section)) {
+    const old = isObject(draftServers()[HA_ID]);
+    return [
+      pageHead("Home Assistant", "Lets the assistant control your smart home."),
+      el("section", { class: "card" },
+        cardHead("Not connected", ""),
+        el("div", { class: "card-body" },
+          el("p", { class: "muted", text: "Needs the Model Context Protocol Server integration in Home Assistant and a long-lived access token from your Home Assistant profile." }),
+          old ? el("p", { class: "warnbox", text: "An MCP server named " + HA_ID + " is set up under MCP servers. Adding Home Assistant here moves its address and tool choices into this section; the token then comes from the " + HA_TOKEN + " secret." }) : null,
+          el("div", { class: "actions" }, button("Add Home Assistant", addHomeAssistant, { id: "ha-add", class: "btn sm primary" })))),
+    ];
+  }
+
+  const h = state.homeAssistant;
+  const status = runtimeServer(HA_ID);
+  const [cls, label] = serverView(HA_ID);
+  const test = state.mcp.tests[HA_ID] || {};
+  nodes.push(el("div", { class: "page-head" },
+    el("div", null,
+      el("div", { style: "display: flex; align-items: center; gap: 10px; flex-wrap: wrap" }, el("h1", { text: "Home Assistant" }), badge(cls, label)),
+      el("p", { class: "sub" }, "Its tools reach the model as ", el("span", { class: "mono", text: HA_ID + "__<tool>" }), ". Address and tool edits are staged until you save and apply.")),
+    el("div", { class: "actions" },
+      button(testLabel(HA_ID), testHomeAssistant, { id: "ha-test", class: "btn sm", disabled: Boolean(test.busy) }),
+      canUseRuntime(status) ? button("Reconnect", () => reconnectServer(HA_ID), { id: "ha-reconnect", class: "btn sm" }) : null,
+      button("Remove", () => { resetHomeAssistantForms(); h.confirmRemove = true; focusAfterRender = "ha-remove-yes"; render(); }, { id: "ha-remove", class: "btn sm danger" }))));
+  if (h.confirmRemove) {
+    nodes.push(el("div", { class: "confirm", role: "alertdialog", "aria-label": "Confirm remove" },
+      el("p", { class: "confirm-text" }, el("strong", { text: "Remove Home Assistant? " }),
+        "Its " + plural(serverTools(HA_ID).length, "tool") + " will stop being available. This is staged; nothing changes until you save and apply."),
+      button("Cancel", () => { h.confirmRemove = false; focusAfterRender = "ha-remove"; render(); }, { class: "btn sm" }),
+      button("Remove Home Assistant", removeHomeAssistant, { id: "ha-remove-yes", class: "btn sm danger-solid" })));
+  }
+
+  const urlPath = HA_ID + ".url";
+  const errors = state.errors.filter((e) => isHomeAssistantPath(e.path));
+  const urlError = errors.filter((e) => ownsPath(urlPath, e.path)).map((e) => e.message).join("; ");
+  // Errors on tool lists or other keys this card has no field for
+  const other = errors.filter((e) => e.path !== HA_ID && !ownsPath(urlPath, e.path));
+  nodes.push(testNote(HA_ID), el("section", { class: "card" },
+    cardHead("Connection", "The token saves right away"),
+    fieldRow({
+      id: "ha-url",
+      label: "Address",
+      desc: "Where the backend reaches Home Assistant.",
+      changed: !same(section.url, getAt(state.saved, urlPath)),
+      error: urlError,
+      control: el("input", {
+        id: "ha-url", class: "input mono" + (urlError ? " invalid" : ""), type: "text", spellcheck: "false",
+        placeholder: "http://homeassistant.local:8123", value: section.url === undefined || section.url === null ? "" : String(section.url),
+        "aria-invalid": urlError ? "true" : null,
+        oninput: (e) => editDraft(urlPath, e.target.value),
+      }),
+    }),
+    haTokenRow(errors.filter((e) => e.path === HA_ID)),
+    el("div", { class: "card-body" },
+      other.length ? el("ul", { class: "errlist" }, other.map((e) => el("li", null,
+        el("span", { class: "mono", text: e.path.slice(HA_ID.length + 1) }),
+        el("span", { class: "err-msg", text: e.message })))) : null,
+      haStatus())));
+  nodes.push(serverToolsCard(HA_ID));
+  return nodes;
+}
+
 /* ---------- tools ---------- */
 
 const TOOL_TABS = [["all", "All"], ["always", "Always"], ["promoted", "Promoted"], ["deferred", "Deferred"], ["disabled", "Disabled"]];
@@ -3361,7 +3646,7 @@ function renderTools() {
   const windowSize = usesWindow();
 
   const body = shown.map((r) => {
-    const editable = !r.builtIn && isObject(draftServers()[r.server]);
+    const editable = !r.builtIn && isObject(draftServerConfig(r.server));
     const cells = [
       el("td", null, el("div", { class: "tool-name", text: r.name }), r.description ? el("div", { class: "tool-desc", text: r.description }) : null),
       el("td", null, el("span", { class: "mono muted", text: r.server })),
@@ -3785,6 +4070,7 @@ const SECTION_RENDERERS = {
   overview: renderOverview,
   general: renderGeneral,
   mcp: renderMcp,
+  home_assistant: renderHomeAssistant,
   secrets: renderSecrets,
   tools: renderTools,
   debug: renderDebug,
@@ -3796,11 +4082,12 @@ const PROBE_STATES = { ok: ["ok", "OK"], error: ["err", "Failed"], needs_login: 
 
 function probeLines() {
   const draftServers = isObject(state.draft && state.draft.mcpServers) ? Object.keys(state.draft.mcpServers) : [];
+  if (isObject(state.draft && state.draft.home_assistant)) draftServers.push(HA_ID);
   if (!draftServers.length) return [el("div", { class: "vline" }, el("span", { class: "muted", text: "No MCP servers configured." }))];
   if (state.probe === null) return [el("div", { class: "vline" }, el("span", { class: "muted", text: "Not tested yet. Validate test-connects each server." }))];
   return draftServers.map((id) => {
     const result = state.probe.find((r) => r.id === id);
-    const error = state.errors.find((e) => ownsPath("mcpServers." + id, e.path));
+    const error = serverError(id);
     let cls, label, msg;
     if (result) {
       [cls, label] = PROBE_STATES[result.state] || ["plain", result.state];
