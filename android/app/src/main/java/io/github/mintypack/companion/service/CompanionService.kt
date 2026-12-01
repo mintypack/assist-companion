@@ -21,7 +21,7 @@ import io.github.mintypack.companion.audio.MicCapture
 import io.github.mintypack.companion.audio.SherpaWakeWordEngine
 import io.github.mintypack.companion.audio.SileroSpeechDetector
 import io.github.mintypack.companion.audio.SpeechEvent
-import io.github.mintypack.companion.audio.WakeChime
+import io.github.mintypack.companion.audio.ChimePlayer
 import io.github.mintypack.companion.audio.WakePhrase
 import io.github.mintypack.companion.audio.toPcm16Le
 import io.github.mintypack.companion.bridge.BridgeEnvelope
@@ -31,6 +31,8 @@ import io.github.mintypack.companion.loop.LoopEvent
 import io.github.mintypack.companion.loop.LoopState
 import io.github.mintypack.companion.loop.MicMode
 import io.github.mintypack.companion.net.BackendSocket
+import io.github.mintypack.companion.net.ChimeCache
+import io.github.mintypack.companion.net.ChimeRef
 import io.github.mintypack.companion.net.WakeConfigPoller
 import io.github.mintypack.companion.net.WakeListGate
 import io.github.mintypack.companion.settings.TabletSettings
@@ -39,6 +41,7 @@ import io.github.mintypack.companion.settings.tabletSettingsStore
 import io.github.mintypack.companion.ui.StageActivity
 import okhttp3.OkHttpClient
 import org.json.JSONException
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /** What the stage activity gives the service. The service calls these on its own thread. */
@@ -101,8 +104,9 @@ class CompanionService : Service() {
     private var wake: SherpaWakeWordEngine? = null
     private var speech: SileroSpeechDetector? = null
     private var router: FrameRouter? = null
-    private var chime: WakeChime? = null
-    private var chimeFailed = false
+    // Built on the worker thread on first use, so SoundPool reports loads there
+    private var chimePlayer: ChimePlayer? = null
+    private lateinit var chimeCache: ChimeCache
 
     // Debug builds only: level log and the DUMP_AUDIO broadcast
     private var diagnostics: MicDiagnostics? = null
@@ -188,7 +192,12 @@ class CompanionService : Service() {
             nowMs = now(),
         )
         socket = BackendSocket(http, socketListener)
-        poller = WakeConfigPoller(http, onChange = { list -> worker.post { onWakeList(list) } })
+        chimeCache = ChimeCache(File(cacheDir, "chime"), http)
+        poller = WakeConfigPoller(
+            http,
+            onChange = { list -> worker.post { onWakeList(list) } },
+            onChime = { ref -> onChime(ref) },
+        )
         if (BuildConfig.DEBUG) {
             diagnostics = MicDiagnostics(cacheDir)
             // Exported so "adb shell am broadcast" can reach it; only a sender holding DUMP (the adb
@@ -268,7 +277,7 @@ class CompanionService : Service() {
         poller.stop()
         wake?.release()
         speech?.release()
-        chime?.release()
+        chimePlayer?.release()
         setCommunicationMode(false)
     }
 
@@ -622,19 +631,19 @@ class CompanionService : Service() {
         }
     }
 
-    /** Plays the wake chime, building it on first use; if the device cannot build it, the chime stays off. */
     private fun playChime() {
-        if (chimeFailed) return
-        if (chime == null) {
-            try {
-                chime = WakeChime()
-            } catch (e: RuntimeException) {
-                chimeFailed = true
-                Log.w(TAG, "cannot create the wake chime: ${e.message}")
-                return
-            }
+        chimePlayer().play()
+    }
+
+    private fun chimePlayer(): ChimePlayer = chimePlayer ?: ChimePlayer().also { chimePlayer = it }
+
+    /** Downloads the backend's custom chime if needed (on the poller's thread), then uses it on the worker. */
+    private fun onChime(ref: ChimeRef?) {
+        val file = if (ref != null) chimeCache.fetch(ref) else null
+        if (ref == null) chimeCache.clear()
+        worker.post {
+            if (!destroyed) chimePlayer().use(file)
         }
-        chime?.play()
     }
 
     private fun bringStageToFront() {

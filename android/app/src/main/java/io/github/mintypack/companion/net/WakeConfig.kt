@@ -32,13 +32,35 @@ fun parseWake(json: String): List<WakePhrase>? {
     return phrases
 }
 
+/** The backend's custom wake chime: where to download it, and the version that names the file. */
+data class ChimeRef(val url: String, val version: String)
+
+// The backend sends the start of a SHA-256; the version also becomes a file name
+private val CHIME_VERSION = Regex("[0-9a-f]{1,64}")
+
+/** The custom chime in a `/api/stage/character` body, its url as sent; null when there is none or it is malformed. */
+fun parseChime(json: String): ChimeRef? {
+    val root = try {
+        JSONObject(json)
+    } catch (e: JSONException) {
+        return null
+    }
+    val chime = root.optJSONObject("chime") ?: return null
+    val url = chime.optString("url")
+    val version = chime.optString("version")
+    if (url.isEmpty() || !CHIME_VERSION.matches(version)) return null
+    return ChimeRef(url, version)
+}
+
 /**
  * Fetches the wake phrases now and then periodically, and calls [onChange] when the list differs
- * from the last one. [onChange] runs on an OkHttp thread.
+ * from the last one. [onChime] gets the custom chime, its url made absolute, on every successful
+ * fetch, so a download that failed is tried again. Both run on an OkHttp thread.
  */
 class WakeConfigPoller(
     private val client: OkHttpClient,
     private val onChange: (List<WakePhrase>) -> Unit,
+    private val onChime: (ChimeRef?) -> Unit = {},
     private val periodMs: Long = 60_000,
 ) {
     private val lock = Any()
@@ -106,6 +128,12 @@ class WakeConfigPoller(
             override fun onResponse(call: Call, response: Response) {
                 val body = response.use { if (it.isSuccessful) it.body.string() else null }
                 val phrases = body?.let { parseWake(it) } ?: return
+                val chime = parseChime(body)?.let { ref ->
+                    request.url.resolve(ref.url)?.let { ref.copy(url = it.toString()) }
+                }
+                // Outside the lock, since the chime handler may download a file
+                if (synchronized(lock) { fetchGeneration != generation }) return
+                onChime(chime)
                 synchronized(lock) {
                     if (fetchGeneration != generation || phrases == lastList) return
                     lastList = phrases

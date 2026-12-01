@@ -11,6 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
+import java.util.Optional
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -72,6 +73,43 @@ class WakeConfigTest {
         assertEquals("hi nova", changes.poll(5, TimeUnit.SECONDS)!![0].text)
         assertNull(changes.poll(200, TimeUnit.MILLISECONDS))
         assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun parseChimeReadsRef() {
+        val body = """{"wake":[],"chime":{"url":"/chime","version":"32fded29e9947294"}}"""
+        assertEquals(ChimeRef("/chime", "32fded29e9947294"), parseChime(body))
+    }
+
+    @Test
+    fun parseChimeRejectsMissingOrUnsafe() {
+        assertNull(parseChime(novaBody))
+        assertNull(parseChime("""{"chime":null}"""))
+        assertNull(parseChime("""{"chime":{"url":"/chime","version":"../../x"}}"""))
+        assertNull(parseChime("""{"chime":{"url":"","version":"abc"}}"""))
+        assertNull(parseChime("not json"))
+    }
+
+    @Test
+    fun pollerReportsChimeOnEveryFetchWithAbsoluteUrl() {
+        val withChime = """{"wake":[{"text":"hey nova","tokens":"x"}],"chime":{"url":"/chime","version":"ab12"}}"""
+        server.enqueue(MockResponse.Builder().body(withChime).build())
+        server.enqueue(MockResponse.Builder().body(withChime).build())
+        server.enqueue(MockResponse.Builder().body(novaBody).build())
+        val chimes = LinkedBlockingQueue<Optional<ChimeRef>>()
+        poller = WakeConfigPoller(
+            client,
+            { changes.add(it) },
+            onChime = { chimes.add(Optional.ofNullable(it)) },
+            periodMs = 3_600_000,
+        )
+        poller!!.start(server.url("/").toString())
+        val expected = ChimeRef(server.url("/chime").toString(), "ab12")
+        assertEquals(expected, chimes.poll(5, TimeUnit.SECONDS)!!.get())
+        poller!!.refreshNow()
+        assertEquals(expected, chimes.poll(5, TimeUnit.SECONDS)!!.get())
+        poller!!.refreshNow()
+        assertFalse(chimes.poll(5, TimeUnit.SECONDS)!!.isPresent)
     }
 
     @Test
