@@ -292,7 +292,7 @@ class SessionManager:
         states: dict[str, ToolState] = {}
         candidates: list[str] = []
         for t in tools:
-            server = self.config.mcp_servers.get(t.server)
+            server = self.config.servers().get(t.server)
             if server is None:
                 states[t.exposed_name] = "deferred"
             elif server.always is None:

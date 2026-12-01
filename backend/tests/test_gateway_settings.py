@@ -1075,3 +1075,55 @@ def test_alarm_media_concurrent_uploads_get_distinct_names(tmp_path):
         responses = asyncio.run(run(client.app))
         names = sorted(r.json()["name"] for r in responses)
         assert names == ["x-2.mp3", "x.mp3"]
+
+
+FIXTURE_TOKEN = {"HA_TOKEN": "fixture-token"}
+
+
+def ha_config_text(base_url: str, extra: str = "") -> str:
+    return f"{VALID}home_assistant:\n  url: {base_url}\n{extra}"
+
+
+def test_home_assistant_section_connects_and_lists_tools(tmp_path, ha_mcp):
+    text = ha_config_text(ha_mcp.base_url)
+    with app_client(tmp_path, FakeLLM([]), config_text=text, secrets=FIXTURE_TOKEN) as client:
+        body = client.get("/api/settings").json()
+        [server] = body["servers"]
+        assert server["name"] == "home_assistant" and server["state"] == "connected"
+        assert [t["name"] for t in server["tools"]] == ["echo"]
+        assert "home_assistant__echo" in [t["name"] for t in body["tools"]]
+        assert "/api/mcp" in ha_mcp.seen
+
+
+def test_home_assistant_token_is_reported_and_required(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        data = config_data(home_assistant={"url": "http://ha.invalid:8123"})
+        r = client.put("/api/settings/config", json={"config": data})
+        assert r.status_code == 400
+        assert {"path": "home_assistant", "message": "secret HA_TOKEN is not set"} in r.json()[
+            "errors"
+        ]
+    text = ha_config_text("http://ha.invalid:8123")
+    (tmp_path / "b").mkdir()
+    with app_client(tmp_path / "b", FakeLLM([]), config_text=text) as client:
+        secrets = client.get("/api/settings").json()["secrets"]
+        assert {"name": "HA_TOKEN", "source": "none", "used_by": ["home_assistant"]} in secrets
+
+
+def test_removing_the_section_drops_the_server(tmp_path, ha_mcp):
+    text = ha_config_text(ha_mcp.base_url)
+    with app_client(tmp_path, FakeLLM([]), config_text=text, secrets=FIXTURE_TOKEN) as client:
+        assert [s["name"] for s in client.get("/api/settings").json()["servers"]] == [
+            "home_assistant"
+        ]
+        r = client.put("/api/settings/config", json={"config": config_data()})
+        assert r.status_code == 200
+        assert client.get("/api/settings").json()["servers"] == []
+
+
+def test_home_assistant_always_list_sets_tool_state(tmp_path, ha_mcp):
+    text = ha_config_text(ha_mcp.base_url, "  always: []\n")
+    with app_client(tmp_path, FakeLLM([]), config_text=text, secrets=FIXTURE_TOKEN) as client:
+        tools = client.get("/api/settings").json()["tools"]
+        [echo] = [t for t in tools if t["name"] == "home_assistant__echo"]
+        assert echo["state"] == "deferred"

@@ -42,6 +42,8 @@ from companion.chime import MAX_BYTES as CHIME_MAX_BYTES
 from companion.chime import TOO_BIG as CHIME_TOO_BIG
 from companion.chime import ChimeError, current_chime, remove_chime, save_chime
 from companion.config import (
+    HA_TOKEN_SECRET,
+    HOME_ASSISTANT_ID,
     Config,
     ConfigError,
     FieldError,
@@ -219,6 +221,8 @@ def secret_entries(store: SecretStore, config_file: ConfigFile) -> list[dict[str
     for path, value in secret_fields(config_file.data):
         for name in store.referenced(value):
             used_by.setdefault(name, []).append(path)
+    if config_file.data is not None and config_file.data.get(HOME_ASSISTANT_ID) is not None:
+        used_by.setdefault(HA_TOKEN_SECRET, []).append(HOME_ASSISTANT_ID)
     try:
         names = set(used_by) | set(store.file_names())
         return [
@@ -256,7 +260,7 @@ def server_entries(
                 error=None,
                 auth=auth_kind(server_id, server, oauth_dir),
             )
-            for server_id, server in config.mcp_servers.items()
+            for server_id, server in config.servers().items()
         ]
     else:
         statuses = []
@@ -271,7 +275,7 @@ def server_entries(
             if pending is not None
             else None
         )
-        server = config.mcp_servers.get(status.name) if config is not None else None
+        server = config.servers().get(status.name) if config is not None else None
         entry["token_expires_at"] = (
             token_expires_at(oauth_dir, status.name, server) if server is not None else None
         )
@@ -345,7 +349,7 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
         config = holder.current.config
         if config is None:
             return None
-        return config.mcp_servers.get(server_id)
+        return config.servers().get(server_id)
 
     @router.get("/settings", response_class=HTMLResponse)
     async def settings_html() -> str:

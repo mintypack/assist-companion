@@ -154,9 +154,11 @@ def serve_app(app: ASGIApp, port: int) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def serve_http_mcp(port: int, seen: list[str] | None = None, legacy: bool = False) -> Iterator[str]:
-    with serve_app(http_server.create_app(seen, legacy), port):
-        yield f"http://127.0.0.1:{port}/mcp"
+def serve_http_mcp(
+    port: int, seen: list[str] | None = None, legacy: bool = False, prefix: str = ""
+) -> Iterator[str]:
+    with serve_app(http_server.create_app(seen, legacy, prefix), port):
+        yield f"http://127.0.0.1:{port}{prefix}/mcp"
 
 
 @contextlib.contextmanager
@@ -179,6 +181,20 @@ def serve_speech(state: speech_server.SpeechState) -> Iterator[str]:
 def http_mcp_url() -> Iterator[str]:
     with serve_http_mcp(free_port()) as url:
         yield url
+
+
+@dataclass
+class HomeAssistantMcp:
+    base_url: str
+    seen: list[str]
+
+
+@pytest.fixture
+def ha_mcp() -> Iterator[HomeAssistantMcp]:
+    port = free_port()
+    seen: list[str] = []
+    with serve_http_mcp(port, seen, prefix="/api"):
+        yield HomeAssistantMcp(f"http://127.0.0.1:{port}", seen)
 
 
 @dataclass

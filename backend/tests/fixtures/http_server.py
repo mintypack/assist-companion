@@ -66,9 +66,9 @@ class LegacyMiddleware:
         await self.app(scope, replay, send)
 
 
-def create_app(seen: list[str] | None = None, legacy: bool = False) -> Starlette:
+def create_app(seen: list[str] | None = None, legacy: bool = False, prefix: str = "") -> Starlette:
     """Build the app; request paths are appended to seen. With legacy, the app only speaks the
-    pre-2026 protocol with HTTP sessions."""
+    pre-2026 protocol with HTTP sessions. The MCP endpoint is served under prefix."""
     mcp = MCPServer("fixture-http")
 
     @mcp.tool()
@@ -80,7 +80,7 @@ def create_app(seen: list[str] | None = None, legacy: bool = False) -> Starlette
         async with mcp.session_manager.run():
             yield
 
-    app = Starlette(routes=[Mount("/", app=mcp.streamable_http_app())], lifespan=lifespan)
+    app = Starlette(routes=[Mount(prefix or "/", app=mcp.streamable_http_app())], lifespan=lifespan)
     if legacy:
         app.add_middleware(LegacyMiddleware)
     app.add_middleware(BearerMiddleware, seen=[] if seen is None else seen)

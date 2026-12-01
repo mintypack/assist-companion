@@ -656,7 +656,7 @@ class Runtime:
             )
             store = SessionStore(paths.data / "sessions")
             usage = ToolUsage(paths.data / "tool_usage.json")
-            mcp = McpManager(config.mcp_servers, secrets, paths.data / "oauth")
+            mcp = McpManager(config.servers(), secrets, paths.data / "oauth")
             await mcp.start()
             cards = CardBoard()
             reminders = ReminderStore(paths.data / "reminders.json", ZoneInfo(config.timezone))

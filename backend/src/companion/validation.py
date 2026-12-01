@@ -5,7 +5,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from companion.character import load_character
-from companion.config import Config, ConfigError, FieldError, McpServerConfig, validate_config_data
+from companion.config import (
+    HOME_ASSISTANT_ID,
+    Config,
+    ConfigError,
+    FieldError,
+    McpServerConfig,
+    validate_config_data,
+)
 from companion.debug import redact
 from companion.mcp_connect import connect_once
 from companion.mcp_manager import ToolInfo, describe_error, list_all_tools, login_required
@@ -83,14 +90,25 @@ async def probe_server(
     return ProbeResult(server_id, "ok", None, round((time.monotonic() - started) * 1000), tools)
 
 
+def server_path(config: Config, server_id: str) -> str:
+    """The config path of a server: its own section when managed, else its mcpServers entry."""
+    if server_id == HOME_ASSISTANT_ID and config.home_assistant is not None:
+        return HOME_ASSISTANT_ID
+    return f"mcpServers.{server_id}"
+
+
 def _secret_errors(config: Config, secrets: SecretStore) -> list[FieldError]:
     fields: list[tuple[str, str]] = [("llm.api_key", config.llm.api_key)]
     if config.stt is not None:
         fields.append(("stt.api_key", config.stt.api_key))
     if config.tts is not None:
         fields.append(("tts.api_key", config.tts.api_key))
-    for server_id, server in config.mcp_servers.items():
-        base = f"mcpServers.{server_id}"
+    for server_id, server in config.servers().items():
+        base = server_path(config, server_id)
+        if server_id == HOME_ASSISTANT_ID and config.home_assistant is not None:
+            # The generated headers have no config path of their own, so report the section
+            fields += [(base, value) for value in server.headers.values()]
+            continue
         fields += [(f"{base}.env.{key}", value) for key, value in server.env.items()]
         fields += [(f"{base}.headers.{key}", value) for key, value in server.headers.items()]
         if server.oauth and server.oauth.client_secret is not None:
@@ -121,14 +139,15 @@ async def validate(
     errors += _secret_errors(config, secrets)
     results: list[ProbeResult] = []
     if probe:
-        prefixes = {f"mcpServers.{server_id}." for server_id in config.mcp_servers}
+        servers = config.servers()
+        prefixes = {f"{server_path(config, server_id)}." for server_id in servers}
         broken = {p for p in prefixes if any((e.path + ".").startswith(p) for e in errors)}
         results = list(
             await asyncio.gather(
                 *(
                     probe_server(server_id, server, secrets, oauth_dir)
-                    for server_id, server in config.mcp_servers.items()
-                    if f"mcpServers.{server_id}." not in broken
+                    for server_id, server in servers.items()
+                    if f"{server_path(config, server_id)}." not in broken
                 )
             )
         )
