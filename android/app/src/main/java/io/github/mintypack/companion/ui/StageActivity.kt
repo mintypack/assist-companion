@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -19,6 +20,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -158,6 +160,14 @@ class StageActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && opened) hideSystemBars()
+    }
+
+    // Volume keys always change media volume, which the voice and the ring play on
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val direction = mediaVolumeDirection(keyCode) ?: return super.onKeyDown(keyCode, event)
+        getSystemService(AudioManager::class.java)
+            .adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        return true
     }
 
     override fun onDestroy() {
