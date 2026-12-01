@@ -314,7 +314,7 @@ describe("Stage errors", () => {
 });
 
 describe("Stage reminders", () => {
-  it("routes reminders to the board, ignores alarm and notify, and sends Done", () => {
+  it("routes reminders to the board, ignores alarm and timer notify, and sends Done", () => {
     // The ring's media list never arrives, so it stays silent.
     vi.stubGlobal("fetch", () => new Promise(() => {}));
     const sent: unknown[] = [];
@@ -350,5 +350,22 @@ describe("Stage reminders", () => {
     expect(host.querySelector(".timer-time")?.textContent).toBe("1:05");
     (host.querySelector(".alarm-done") as HTMLButtonElement).click();
     expect(sent).toEqual([{ type: "reminder_action", id: "t2", action: "done" }]);
+  });
+
+  it("shows a reminder toast unless this stage starts thinking", async () => {
+    const notify: ServerMessage = {
+      type: "notify",
+      kind: "reminder",
+      ids: ["r1"],
+      texts: ["Bins"],
+    };
+    stage.handle(notify);
+    stage.handle({ type: "state", state: "thinking" });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(host.querySelector(".reminder-toast")).toBeNull();
+    stage.handle({ type: "state", state: "idle" });
+    stage.handle({ ...notify, ids: ["r2"] });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(host.querySelector(".reminder-toast")?.textContent).toBe("Reminder: Bins");
   });
 });
