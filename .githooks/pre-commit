@@ -18,9 +18,11 @@ fi
 
 if git diff --cached --name-only | grep -q '^android/'; then
     cd "$(git rev-parse --show-toplevel)/android"
-    if command -v java >/dev/null 2>&1 && [ -f local.properties ]; then
-        ./gradlew --quiet testDebugUnitTest lintDebug
-    else
+    if ! command -v java >/dev/null 2>&1 || [ ! -f local.properties ]; then
         echo "skipping android checks: no toolchain"
+    elif [ ! -f app/libs/sherpa-onnx.aar ]; then
+        echo "skipping android checks: no native library (run scripts/fetch-native.sh)"
+    else
+        ./gradlew --quiet testDebugUnitTest lintDebug
     fi
 fi
