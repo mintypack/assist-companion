@@ -19,6 +19,11 @@ android {
         }
     }
 
+    lint {
+        // A tablet-only app; ChromeOS x86 devices are not a target, so the arm64-only build is intended
+        disable += "ChromeOsAbiSupport"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

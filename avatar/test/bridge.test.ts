@@ -12,6 +12,7 @@ const TABLET: TabletSettings = {
   sensitivity: "normal",
   screenOffMinutes: null,
   kiosk: false,
+  wakeChime: true,
 };
 
 interface Receiver {

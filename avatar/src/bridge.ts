@@ -15,6 +15,7 @@ export interface TabletSettings {
   sensitivity: "low" | "normal" | "high";
   screenOffMinutes: number | null;
   kiosk: boolean;
+  wakeChime: boolean;
 }
 
 export interface BridgeTransportOptions {

@@ -20,12 +20,13 @@ data class TabletSettings(
     val sensitivity: Sensitivity = Sensitivity.NORMAL,
     val screenOffMinutes: Int? = null,
     val kiosk: Boolean = false,
+    val wakeChime: Boolean = true,
 ) {
     // Leaves the token out, so a logged settings value cannot leak it
     override fun toString(): String =
         "TabletSettings(backendUrl=$backendUrl, token=${if (token.isEmpty()) "" else "<redacted>"}, " +
             "followUpSeconds=$followUpSeconds, listenWhileTalking=$listenWhileTalking, " +
-            "sensitivity=$sensitivity, screenOffMinutes=$screenOffMinutes, kiosk=$kiosk)"
+            "sensitivity=$sensitivity, screenOffMinutes=$screenOffMinutes, kiosk=$kiosk, wakeChime=$wakeChime)"
 
     fun toJson(): String = toJsonObject().toString()
 
@@ -37,6 +38,7 @@ data class TabletSettings(
         .put("sensitivity", sensitivity.wireName)
         .put("screenOffMinutes", screenOffMinutes ?: JSONObject.NULL)
         .put("kiosk", kiosk)
+        .put("wakeChime", wakeChime)
 
     companion object {
         private val FOLLOW_UP_RANGE = 0..30
@@ -72,6 +74,7 @@ data class TabletSettings(
                     else -> fallback.screenOffMinutes
                 },
                 kiosk = obj.opt("kiosk") as? Boolean ?: fallback.kiosk,
+                wakeChime = obj.opt("wakeChime") as? Boolean ?: fallback.wakeChime,
             )
         }
 

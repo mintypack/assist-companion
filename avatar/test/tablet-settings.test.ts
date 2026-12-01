@@ -11,6 +11,7 @@ const BASE: TabletSettings = {
   sensitivity: "normal",
   screenOffMinutes: 10,
   kiosk: false,
+  wakeChime: true,
 };
 
 function setup(initial: TabletSettings = BASE) {
@@ -34,6 +35,7 @@ describe("tabletSettingsForm", () => {
       "Access token",
       "Follow-up window (seconds, 0 = off)",
       "Wake sensitivity",
+      "Chime when listening",
       "Screen off after (minutes, empty = never)",
       "Start on boot (kiosk mode)",
       "Listen while talking",
@@ -56,6 +58,9 @@ describe("tabletSettingsForm", () => {
     const listen = input("Listen while talking");
     listen.checked = true;
     listen.dispatchEvent(new Event("change"));
+    const chime = input("Chime when listening");
+    chime.checked = false;
+    chime.dispatchEvent(new Event("change"));
     expect(changes.at(-1)).toEqual({
       backendUrl: "http://other:9",
       token: "secret",
@@ -64,8 +69,24 @@ describe("tabletSettingsForm", () => {
       sensitivity: "high",
       screenOffMinutes: 30,
       kiosk: true,
+      wakeChime: false,
     });
-    expect(changes).toHaveLength(7);
+    expect(changes).toHaveLength(8);
+  });
+
+  it("places the chime checkbox after wake sensitivity", () => {
+    const { form } = setup();
+    const labels = Array.from(form.querySelectorAll("label span")).map((s) => s.textContent);
+    expect(labels.indexOf("Chime when listening")).toBe(labels.indexOf("Wake sensitivity") + 1);
+  });
+
+  it("reports the chime checkbox alone", () => {
+    const { input, changes } = setup();
+    const chime = input("Chime when listening");
+    expect(chime.checked).toBe(true);
+    chime.checked = false;
+    chime.dispatchEvent(new Event("change"));
+    expect(changes).toEqual([{ ...BASE, wakeChime: false }]);
   });
 
   it("reverts invalid follow-up values", () => {

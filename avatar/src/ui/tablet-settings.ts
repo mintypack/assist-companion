@@ -58,6 +58,11 @@ export function tabletSettingsForm(
     changed();
   });
 
+  const wakeChime = checkbox(settings.wakeChime, (value) => {
+    settings.wakeChime = value;
+    changed();
+  });
+
   const screenOff = el("input", {
     type: "number",
     min: 1,
@@ -101,6 +106,7 @@ export function tabletSettingsForm(
     field("Access token", token),
     field("Follow-up window (seconds, 0 = off)", followUp),
     field("Wake sensitivity", sensitivity),
+    field("Chime when listening", wakeChime),
     field("Screen off after (minutes, empty = never)", screenOff),
     field("Start on boot (kiosk mode)", kiosk),
     field(

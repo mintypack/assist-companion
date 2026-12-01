@@ -17,6 +17,7 @@ import io.github.mintypack.companion.audio.MicCapture
 import io.github.mintypack.companion.audio.SherpaWakeWordEngine
 import io.github.mintypack.companion.audio.SileroSpeechDetector
 import io.github.mintypack.companion.audio.SpeechEvent
+import io.github.mintypack.companion.audio.WakeChime
 import io.github.mintypack.companion.audio.WakePhrase
 import io.github.mintypack.companion.audio.toPcm16Le
 import io.github.mintypack.companion.bridge.BridgeEnvelope
@@ -96,6 +97,7 @@ class CompanionService : Service() {
     private var wake: SherpaWakeWordEngine? = null
     private var speech: SileroSpeechDetector? = null
     private var router: FrameRouter? = null
+    private var chime: WakeChime? = null
 
     private var started = false
     private var destroyed = false
@@ -225,6 +227,7 @@ class CompanionService : Service() {
         wake = wakeEngine
         speech = speechDetector
         router = FrameRouter(wakeEngine, speechDetector)
+        chime = WakeChime()
         applyEchoCancel(settings.listenWhileTalking)
         startMic()
         connectBackend()
@@ -241,6 +244,7 @@ class CompanionService : Service() {
         poller.stop()
         wake?.release()
         speech?.release()
+        chime?.release()
         setCommunicationMode(false)
     }
 
@@ -519,7 +523,12 @@ class CompanionService : Service() {
 
     private fun perform(effect: LoopEffect) {
         when (effect) {
-            LoopEffect.BringStageToFront -> bringStageToFront()
+            LoopEffect.BringStageToFront -> {
+                // The loop brings the stage up exactly when a wake phrase starts an utterance
+                // (also a barge-in), never for the follow-up window or an ignored wake
+                if (settings.wakeChime) chime?.play()
+                bringStageToFront()
+            }
             LoopEffect.SendAudioStart -> sendAudioStart()
             LoopEffect.StartStreaming -> router?.startStreaming()
             LoopEffect.StopStreaming -> router?.stopStreaming()

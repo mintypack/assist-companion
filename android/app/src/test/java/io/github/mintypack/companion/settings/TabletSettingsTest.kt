@@ -18,6 +18,7 @@ class TabletSettingsTest {
         assertEquals(Sensitivity.NORMAL, settings.sensitivity)
         assertNull(settings.screenOffMinutes)
         assertEquals(false, settings.kiosk)
+        assertEquals(true, settings.wakeChime)
     }
 
     @Test
@@ -38,6 +39,7 @@ class TabletSettingsTest {
             sensitivity = Sensitivity.HIGH,
             screenOffMinutes = 30,
             kiosk = true,
+            wakeChime = false,
         )
         assertEquals(settings, TabletSettings.fromJson(settings.toJson()))
     }
@@ -90,6 +92,20 @@ class TabletSettingsTest {
     }
 
     @Test
+    fun wakeChimeIsOnTheWire() {
+        val json = JSONObject(TabletSettings(wakeChime = false).toJson())
+        assertEquals(false, json.getBoolean("wakeChime"))
+    }
+
+    @Test
+    fun missingOrInvalidWakeChimeUsesFallback() {
+        assertEquals(true, TabletSettings.fromJson("""{"kiosk":true}""").wakeChime)
+        val off = TabletSettings(wakeChime = false)
+        assertEquals(false, TabletSettings.fromJson("""{"wakeChime":"no"}""", off).wakeChime)
+        assertEquals(true, TabletSettings.fromJson("""{"wakeChime":true}""", off).wakeChime)
+    }
+
+    @Test
     fun malformedJsonReturnsFallback() {
         val fallback = TabletSettings(token = "keep")
         assertEquals(fallback, TabletSettings.fromJson("not json", fallback))
@@ -97,7 +113,7 @@ class TabletSettingsTest {
 
     @Test
     fun wrongTypesFallBack() {
-        val parsed = TabletSettings.fromJson("""{"token":5,"kiosk":"yes","followUpSeconds":"3"}""")
+        val parsed = TabletSettings.fromJson("""{"token":5,"kiosk":"yes","followUpSeconds":"3","wakeChime":1}""")
         assertEquals(TabletSettings(), parsed)
     }
 
