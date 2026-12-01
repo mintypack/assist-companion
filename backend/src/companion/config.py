@@ -14,6 +14,7 @@ from pydantic import (
     ValidationError,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
 from companion.atomic import write_atomic
@@ -21,6 +22,10 @@ from companion.wake import WakePhrase, check_phrases
 
 _SERVER_ID_RE = re.compile(r"^[a-z0-9_-]{1,20}$")
 _NOT_IN_HOST_RE = re.compile(r"://|[/@\s]")
+
+HOME_ASSISTANT_ID = "home_assistant"
+HA_TOKEN_SECRET = "HA_TOKEN"
+_HA_MCP_PATH = "/api/mcp"
 
 
 @dataclass(frozen=True)
@@ -184,6 +189,13 @@ class OAuthClientConfig(_Strict):
     )
 
 
+def _check_disjoint(disabled: list[str], always: list[str] | None) -> list[str]:
+    both = [name for name in disabled if name in (always or [])]
+    if both:
+        raise ValueError(f"tools cannot be in both always and disabled: {', '.join(both)}")
+    return disabled
+
+
 class McpServerConfig(_Strict):
     type: Literal["stdio", "http"] = Field(
         description="stdio launches a local process; http connects to a remote server."
@@ -271,11 +283,47 @@ class McpServerConfig(_Strict):
     @field_validator("disabled")
     @classmethod
     def _check_disabled(cls, value: list[str], info: ValidationInfo) -> list[str]:
-        always = info.data.get("always") or []
-        both = [name for name in value if name in always]
-        if both:
-            raise ValueError(f"tools cannot be in both always and disabled: {', '.join(both)}")
+        return _check_disjoint(value, info.data.get("always"))
+
+
+class HomeAssistantConfig(_Strict):
+    url: str = Field(
+        description=(
+            "Home Assistant address, such as http://homeassistant.local:8123. "
+            f"The token is the {HA_TOKEN_SECRET} secret."
+        )
+    )
+    always: list[str] | None = Field(
+        default=None,
+        description=(
+            "Tools loaded up front; the rest are deferred. "
+            "Omit to load every enabled tool, use [] to defer all of them."
+        ),
+    )
+    disabled: list[str] = Field(default_factory=list, description="Tools hidden from the model.")
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, value: str) -> str:
+        value = value.strip()
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("the address must start with http:// or https://")
+        value = value.removesuffix("/").removesuffix(_HA_MCP_PATH).removesuffix("/")
         return value
+
+    @field_validator("disabled")
+    @classmethod
+    def _check_disabled(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        return _check_disjoint(value, info.data.get("always"))
+
+    def mcp_server(self) -> McpServerConfig:
+        return McpServerConfig(
+            type="http",
+            url=self.url + _HA_MCP_PATH,
+            headers={"Authorization": f"Bearer ${{{HA_TOKEN_SECRET}}}"},
+            always=self.always,
+            disabled=self.disabled,
+        )
 
 
 def server_id_problem(server_id: str) -> str | None:
@@ -324,6 +372,10 @@ class Config(_Strict):
             "Tools are exposed to the model as <server id>__<tool>."
         ),
     )
+    home_assistant: HomeAssistantConfig | None = Field(
+        default=None,
+        description="Home Assistant connection. Its tools are exposed as home_assistant__<tool>.",
+    )
     allowed_hosts: list[HostName] = Field(
         default_factory=list,
         description=(
@@ -352,6 +404,22 @@ class Config(_Strict):
             if problem is not None:
                 raise ValueError(problem)
         return value
+
+    @model_validator(mode="after")
+    def _check_home_assistant_conflict(self) -> "Config":
+        if self.home_assistant is not None and HOME_ASSISTANT_ID in self.mcp_servers:
+            raise ValueError(
+                f"mcpServers.{HOME_ASSISTANT_ID} is managed by the {HOME_ASSISTANT_ID} section; "
+                "remove one of them"
+            )
+        return self
+
+    def servers(self) -> dict[str, McpServerConfig]:
+        """The configured MCP servers plus the Home Assistant one when its section is set."""
+        servers = dict(self.mcp_servers)
+        if self.home_assistant is not None:
+            servers[HOME_ASSISTANT_ID] = self.home_assistant.mcp_server()
+        return servers
 
 
 def _field_errors(exc: ValidationError) -> list[FieldError]:

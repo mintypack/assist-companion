@@ -8,6 +8,7 @@ from companion.config import (
     Config,
     ConfigError,
     FieldError,
+    HomeAssistantConfig,
     LLMConfig,
     McpServerConfig,
     config_schema,
@@ -436,3 +437,56 @@ def test_wake_phrases_default_empty():
 def test_too_many_wake_phrases_rejected():
     with pytest.raises(ConfigError, match="wake_phrases"):
         parse_config(minimal(extra={"wake_phrases": ["a", "b", "c", "d", "e", "f"]}))
+
+
+HA_SECTION = {"url": "http://ha.local:8123/api/mcp/", "always": ["HassTurnOn"]}
+
+
+def test_home_assistant_section_builds_the_mcp_server():
+    cfg = parse_config(minimal(extra={"home_assistant": HA_SECTION}))
+    assert cfg.home_assistant is not None
+    assert cfg.home_assistant.url == "http://ha.local:8123"
+    server = cfg.servers()["home_assistant"]
+    assert server.type == "http"
+    assert server.url == "http://ha.local:8123/api/mcp"
+    assert server.headers == {"Authorization": "Bearer ${HA_TOKEN}"}
+    assert server.always == ["HassTurnOn"]
+    assert "home_assistant" not in cfg.mcp_servers
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://ha:8123",
+        "http://ha:8123/",
+        "http://ha:8123/api/mcp",
+        "http://ha:8123/api/mcp/",
+        " http://ha:8123 ",
+    ],
+)
+def test_home_assistant_url_is_trimmed(url):
+    assert HomeAssistantConfig(url=url).url == "http://ha:8123"
+
+
+def test_home_assistant_url_needs_a_scheme():
+    with pytest.raises(ConfigError, match="http:// or https://"):
+        parse_config(minimal(extra={"home_assistant": {"url": "ha:8123"}}))
+
+
+def test_home_assistant_always_and_disabled_overlap_is_an_error():
+    section = {"url": "http://ha:8123", "always": ["HassTurnOn"], "disabled": ["HassTurnOn"]}
+    with pytest.raises(ConfigError, match="tools cannot be in both always and disabled"):
+        parse_config(minimal(extra={"home_assistant": section}))
+
+
+def test_mcp_entry_named_home_assistant_conflicts_with_the_section():
+    mcp = {"home_assistant": {"type": "http", "url": "http://ha/api/mcp"}}
+    with pytest.raises(
+        ConfigError, match="home_assistant is managed by the home_assistant section"
+    ):
+        parse_config(minimal(mcp=mcp, extra={"home_assistant": HA_SECTION}))
+
+
+def test_servers_without_section_is_the_mcp_servers():
+    cfg = parse_config(minimal(mcp={"fetch": {"type": "stdio", "command": "uvx"}}))
+    assert cfg.servers() == cfg.mcp_servers

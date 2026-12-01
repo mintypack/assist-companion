@@ -64,24 +64,23 @@ allowed_hosts: []
 # allowed_hosts:
 #   - nas.local
 
+# Home Assistant. Its tools are exposed to the model as home_assistant__<tool>.
+# The token is the HA_TOKEN secret. Leave this out to turn Home Assistant off.
+# home_assistant:
+#   url: http://homeassistant.local:8123
+#   # Optional. Tools loaded up front; the rest are deferred.
+#   # Omit to load every enabled tool, use [] to defer all of them.
+#   always:
+#     - HassTurnOn
+#     - HassTurnOff
+#   # Optional. Tools hidden from the model. A tool cannot be in both always and disabled.
+#   # disabled:
+#   #   - HassBroadcast
+
 # MCP servers, in the same shape as Claude Code's mcpServers. Tools are exposed
 # to the model as <server id>__<tool>. Server ids match [a-z0-9_-]{1,20}.
 # Every tool a server lists is enabled unless it is named in disabled.
-mcpServers:
-  home_assistant:
-    type: http
-    url: http://homeassistant.local:8123/api/mcp
-    headers:
-      Authorization: "Bearer ${HA_TOKEN}"
-    # Optional. Tools loaded up front; the rest are deferred.
-    # Omit to load every enabled tool, use [] to defer all of them.
-    always:
-      - HassTurnOn
-      - HassTurnOff
-    # Optional. Tools hidden from the model. A tool cannot be in both always and disabled.
-    # disabled:
-    #   - HassBroadcast
-
+mcpServers: {}
   # Example stdio server. The image ships uv but not Node, so launch
   # Python servers with uvx; npx-based servers do not run in the image.
   # fetch:
