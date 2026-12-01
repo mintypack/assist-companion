@@ -584,6 +584,8 @@ const state = {
   tools: { q: "", server: "all", state: "all" },
   // busy: "" | upload | remove. The chime itself comes from state.data.chime.
   chime: { busy: "", error: "" },
+  // items come from GET /api/settings/reminders; busy is the id being cancelled.
+  reminders: { items: [], error: "", busy: "" },
   // stream: off | connecting | open | error. frozen holds the lines shown while paused.
   debug: { turns: null, turnsError: "", open: {}, expanded: {}, logs: [], frozen: null, lastSeq: 0, boot: null, level: "debug", q: "", paused: false, autoScroll: true, stream: "off" },
 };
@@ -896,6 +898,59 @@ function labelFor(path) {
   return (node && node.title) || path;
 }
 
+/* ---------- reminders ---------- */
+
+// Reminders and timers are set by voice. Cancelling applies at once, outside the staged draft.
+function remindersCard() {
+  const { items, error, busy } = state.reminders;
+  const rows = items.map((item) => el("div", { class: "row" },
+    el("div", { class: "row-main" }, el("span", { class: "mono", text: item.line })),
+    button(busy === item.id ? "Cancelling..." : "Cancel", () => cancelReminder(item.id),
+      { id: "reminder-cancel-" + item.id, class: "btn sm danger", disabled: busy !== "" })));
+  return el("section", { class: "card", id: "reminders-card" },
+    cardHead("Reminders and timers"),
+    error ? el("div", { class: "card-body" }, errMsg(error)) : null,
+    rows.length ? rows : (error ? null : el("div", { class: "card-body" }, el("p", { class: "muted", text: "Nothing scheduled" }))),
+    el("div", { class: "card-note", text: "Set and changed by voice. Cancel applies at once, not staged." }));
+}
+
+async function loadReminders() {
+  try {
+    const result = await api("GET", "/api/settings/reminders");
+    if (state.reminders.busy !== "") return;
+    if (result.ok) {
+      state.reminders.items = result.body.items;
+      state.reminders.error = result.body.error || "";
+    } else {
+      state.reminders.items = [];
+      state.reminders.error = apiError(result);
+    }
+  } catch (exc) {
+    state.reminders.error = "Could not load reminders: " + exc.message;
+  }
+  render();
+}
+
+async function cancelReminder(id) {
+  state.reminders.busy = id;
+  state.reminders.error = "";
+  render();
+  let failure = "";
+  try {
+    const result = await api("DELETE", "/api/settings/reminders/" + encodeURIComponent(id));
+    // A reminder that is already gone is not a failure; the refresh below drops it
+    if (!result.ok && result.status !== 404) failure = apiError(result);
+  } catch (exc) {
+    failure = "Could not cancel the reminder: " + exc.message;
+  }
+  state.reminders.busy = "";
+  await loadReminders();
+  if (failure) {
+    state.reminders.error = failure;
+    render();
+  }
+}
+
 /* ---------- API ---------- */
 
 async function api(method, path, body) {
@@ -953,6 +1008,7 @@ async function load(resetDraft) {
     const result = await api("GET", "/api/settings");
     if (!result.ok) throw new Error(apiError(result));
     applyState(result.body, resetDraft, requestedAt);
+    loadReminders();
   } catch (exc) {
     if (state.data === null) {
       state.loadError = "Could not load settings: " + exc.message;
@@ -1318,7 +1374,7 @@ function renderGeneral() {
       cardHead(group.title, group.hint || ""),
       group.paths.map(renderField),
       note ? el("div", { class: "card-note", text: note }) : null));
-    if (group.paths.includes("wake_phrases")) nodes.push(chimeCard());
+    if (group.paths.includes("wake_phrases")) nodes.push(chimeCard(), remindersCard());
   }
   return nodes;
 }

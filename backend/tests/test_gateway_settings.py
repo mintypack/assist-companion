@@ -938,3 +938,44 @@ def test_settings_page_has_speech_groups(tmp_path):
             "Not set up",
         ):
             assert text in page
+
+
+def test_reminders_list_and_cancel(tmp_path: Path) -> None:
+    client = app_client(tmp_path, FakeLLM([]))
+    with client:
+        store = current(client).reminders
+        assert store is not None
+        reminder = store.create("stretch", in_minutes=30)
+        listed = client.get("/api/settings/reminders").json()
+        assert listed["error"] is None
+        assert [item["id"] for item in listed["items"]] == [reminder.id]
+        assert "stretch" in listed["items"][0]["line"]
+        assert client.delete(f"/api/settings/reminders/{reminder.id}").status_code == 204
+        assert client.get("/api/settings/reminders").json()["items"] == []
+        missing = client.delete(f"/api/settings/reminders/{reminder.id}")
+        assert missing.status_code == 404
+        assert missing.json() == {"error": f"No reminder {reminder.id}."}
+
+
+def test_reminders_503_when_not_configured(tmp_path: Path) -> None:
+    client = app_client(tmp_path, FakeLLM([]), "llm: {}\n")
+    with client:
+        response = client.get("/api/settings/reminders")
+    assert response.status_code == 503
+    assert response.json()["error"].startswith("Backend is not configured: ")
+
+
+def test_reminders_invalid_file_reports_error(tmp_path: Path) -> None:
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    (paths.data / "reminders.json").write_text("not json")
+    with client:
+        body = client.get("/api/settings/reminders").json()
+    assert body["items"] == []
+    assert "reminders.json" in body["error"]
+
+
+def test_settings_page_has_reminders_card(tmp_path: Path) -> None:
+    client = app_client(tmp_path, FakeLLM([]))
+    with client:
+        page = client.get("/settings").text
+    assert 'id: "reminders-card"' in page

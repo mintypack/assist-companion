@@ -16,7 +16,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
-from zoneinfo import available_timezones
+from zoneinfo import ZoneInfo, available_timezones
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
@@ -24,6 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
+from companion.builtin_tools import utc_now
 from companion.character import load_character
 from companion.chime import MAX_BYTES as CHIME_MAX_BYTES
 from companion.chime import TOO_BIG as CHIME_TOO_BIG
@@ -47,6 +48,7 @@ from companion.debug import MIN_REDACT_LEN, Redact
 from companion.llm import list_models
 from companion.mcp_manager import ServerStatus, auth_kind, describe_error
 from companion.oauth import FileTokenStorage, OAuthLoginError, TokenFileError, has_auth_header
+from companion.reminders import ReminderError, describe, reminder_json
 from companion.runtime import Runtime, RuntimeHolder
 from companion.secret_store import MissingSecretError, SecretStore
 from companion.speech import OpenAISynthesizer, OpenAITranscriber, SpeechError
@@ -565,6 +567,36 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
             remove_chime(holder.paths.data)
         except OSError as exc:
             return error(f"Could not remove the chime: {exc.strerror or exc}", 500)
+        return Response(status_code=204)
+
+    @router.get("/api/settings/reminders", response_model=None)
+    async def list_reminders() -> dict[str, Any] | JSONResponse:
+        runtime = holder.current
+        if runtime.reminders is None or runtime.config is None:
+            reason = runtime.error or "unknown error"
+            return error(f"Backend is not configured: {reason}", 503)
+        tz = ZoneInfo(runtime.config.timezone)
+        now = utc_now()
+        try:
+            reminders = runtime.reminders.all()
+        except ReminderError as exc:
+            return {"items": [], "error": str(exc)}
+        items = [{**reminder_json(r), "line": describe(r, tz, now)} for r in reminders]
+        return {"items": items, "error": None}
+
+    @router.delete("/api/settings/reminders/{reminder_id}", response_model=None)
+    async def cancel_reminder(reminder_id: str) -> Response:
+        store = holder.current.reminders
+        if store is None:
+            return error(NOT_RUNNING, 409)
+        try:
+            found = store.get(reminder_id) is not None
+            if found:
+                store.cancel(reminder_id)
+        except ReminderError as exc:
+            return error(str(exc), 400)
+        if not found:
+            return error(f"No reminder {reminder_id}.", 404)
         return Response(status_code=204)
 
     @router.put("/api/settings/secrets/{name}")

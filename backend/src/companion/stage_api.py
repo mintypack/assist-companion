@@ -10,6 +10,7 @@ from companion.wake import to_tokens
 
 # Lets browsers keep a copy but check it with the server before each use
 REVALIDATE = "no-cache"
+ALARM_MEDIA_TYPES = {".mp3", ".ogg", ".wav", ".m4a", ".mp4", ".webm"}
 NOT_BUILT = "Stage page not built. Run npm run build in avatar/."
 CHARACTER_ID = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -74,6 +75,27 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
         if response is None:
             return PlainTextResponse("Not found", 404)
         # The file keeps its name when a new chime replaces it
+        response.headers["Cache-Control"] = REVALIDATE
+        return response
+
+    @router.get("/api/stage/alarm-media")
+    async def alarm_media_list() -> dict[str, list[str]]:
+        folder = holder.paths.data / "alarm-media"
+        try:
+            names = sorted(
+                p.name
+                for p in folder.iterdir()
+                if p.is_file() and p.suffix.lower() in ALARM_MEDIA_TYPES
+            )
+        except OSError:
+            names = []
+        return {"files": [f"/alarm-media/{name}" for name in names]}
+
+    @router.get("/alarm-media/{name}")
+    async def alarm_media_file(name: str, request: Request) -> Response:
+        response = serve_file(holder.paths.data / "alarm-media", name, request)
+        if response is None:
+            return PlainTextResponse("Not found", 404)
         response.headers["Cache-Control"] = REVALIDATE
         return response
 

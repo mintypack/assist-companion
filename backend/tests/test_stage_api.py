@@ -165,3 +165,35 @@ def test_stage_character_wake_empty(tmp_path: Path) -> None:
     with client:
         body = client.get("/api/stage/character").json()
     assert body["wake"] == []
+
+
+def test_alarm_media_lists_and_serves_files(tmp_path: Path) -> None:
+    client, paths = stage_client(tmp_path)
+    media = paths.data / "alarm-media"
+    (media / "folder.mp3").mkdir(parents=True)
+    (media / "b.ogg").write_bytes(b"ogg")
+    (media / "a.mp3").write_bytes(b"mp3")
+    (media / "notes.txt").write_text("skip")
+    with client:
+        listed = client.get("/api/stage/alarm-media")
+        served = client.get("/alarm-media/a.mp3")
+        missing = client.get("/alarm-media/nope.mp3")
+    assert listed.json() == {"files": ["/alarm-media/a.mp3", "/alarm-media/b.ogg"]}
+    assert served.status_code == 200
+    assert served.content == b"mp3"
+    assert served.headers["cache-control"] == "no-cache"
+    assert missing.status_code == 404
+
+
+def test_alarm_media_missing_folder_is_empty(tmp_path: Path) -> None:
+    client, _ = stage_client(tmp_path)
+    with client:
+        assert client.get("/api/stage/alarm-media").json() == {"files": []}
+
+
+def test_alarm_media_rejects_traversal(tmp_path: Path) -> None:
+    client, paths = stage_client(tmp_path)
+    (paths.data / "alarm-media").mkdir()
+    (paths.data / "secrets.yaml").write_text("k: v")
+    with client:
+        assert client.get("/alarm-media/..%2Fsecrets.yaml").status_code == 404
