@@ -342,6 +342,11 @@ table.t{width:100%;border-collapse:collapse;font-size:13.5px}
 
 .banner-hint{font-size:13px;color:var(--warn);font-weight:600}
 .banner-hint .mono{font-size:12.5px}
+.tool-bulk{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:10px 18px;border-bottom:1px solid var(--border);background:var(--panel-2)}
+.tool-bulk-all{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted);cursor:pointer}
+.tool-bulk-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.tool-bulk-count{font-size:12.5px;font-weight:600}
+.tool-pick{margin:0}
 .tool-switches{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
 .tool-row.dim .tool-name,.tool-row.dim .tool-desc,.tool-row.dim .uses,.tool-row.dim .badge{opacity:.5}
 .t tr.dim td:not(.sw){opacity:.5}
@@ -574,7 +579,8 @@ const state = {
   secrets: { addOpen: false, name: "", value: "", touched: false, error: "", editing: "", deleting: "", editValue: "", rowError: "" },
   // view: list | detail | add. rows holds the env and header rows being edited, keyed by form.
   // flows holds OAuth logins by server id. tests holds Test connection results by server id or "add".
-  mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, cancelling: new Set(), tests: {}, oauthOpen: {} },
+  // picked holds the tools ticked for a bulk action on one server's tool list.
+  mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, cancelling: new Set(), tests: {}, oauthOpen: {}, picked: { server: "", names: new Set() } },
   tools: { q: "", server: "all", state: "all" },
   // stream: off | connecting | open | error. frozen holds the lines shown while paused.
   debug: { turns: null, turnsError: "", open: {}, expanded: {}, logs: [], frozen: null, lastSeq: 0, boot: null, level: "debug", q: "", paused: false, autoScroll: true, stream: "off" },
@@ -921,6 +927,7 @@ function applyState(body, resetDraft, requestedAt) {
     state.draft = clone(body.config);
     state.errors = body.errors || [];
     if (resetDraft) {
+      clearPicked();
       state.probe = null;
       state.checked = false;
       state.validOk = false;
@@ -968,6 +975,7 @@ function go(section) {
   state.selectedServer = "";
   state.mcp.view = "list";
   state.mcp.confirmRemove = "";
+  clearPicked();
   clearFinishedFlows();
   focusAfterRender = "nav-" + section;
   if (section === "debug") {
@@ -1008,6 +1016,7 @@ function discard() {
   state.checked = false;
   state.validOk = false;
   state.general.listDrafts = {};
+  clearPicked();
   render();
 }
 
@@ -2079,33 +2088,70 @@ function toolBadge(toolState) {
   return badge(cls, label);
 }
 
-function setToolEnabled(id, name, enabled) {
+// Apply one action (enable, disable, always, demand) to the named tools of a server in a single draft edit.
+function applyToolAction(id, names, action) {
   const server = clone(draftServers()[id]);
-  const disabled = listOf(server.disabled).filter((n) => n !== name);
-  if (!enabled) {
-    disabled.push(name);
+  const picked = new Set(names);
+  let disabled = listOf(server.disabled);
+  let always = Array.isArray(server.always) ? server.always : null;
+  if (action === "enable" || action === "always") {
+    disabled = disabled.filter((n) => !picked.has(n));
+  } else if (action === "disable") {
+    disabled = disabled.filter((n) => !picked.has(n)).concat(names);
     // A tool cannot be both always loaded and disabled
-    if (Array.isArray(server.always)) server.always = server.always.filter((n) => n !== name);
+    if (always) always = always.filter((n) => !picked.has(n));
+  } else if (action === "demand") {
+    const targets = names.filter((n) => !disabled.includes(n));
+    if (!targets.length) return;
+    if (!always) {
+      // Without an always list every enabled tool loads up front, so list the others first
+      always = serverTools(id).map((t) => t.name).filter((n) => !disabled.includes(n));
+    }
+    always = always.filter((n) => !targets.includes(n));
   }
+  if (action === "always" && always) always = always.filter((n) => !picked.has(n)).concat(names);
   server.disabled = disabled;
+  if (always) server.always = always;
   tidyServer(server, savedServer(id));
   editDraft("mcpServers." + id, server);
 }
 
+function setToolEnabled(id, name, enabled) {
+  applyToolAction(id, [name], enabled ? "enable" : "disable");
+}
+
 function setToolAlways(id, name, on) {
-  const server = clone(draftServers()[id]);
-  let always = server.always;
-  if (!Array.isArray(always)) {
-    // Without an always list every enabled tool loads up front, so that is already the case
-    if (on) return;
-    // List the other enabled tools first, so turning one tool off leaves the rest loaded up front
-    const disabled = listOf(server.disabled);
-    always = serverTools(id).map((t) => t.name).filter((n) => !disabled.includes(n));
+  applyToolAction(id, [name], on ? "always" : "demand");
+}
+
+function clearPicked() {
+  state.mcp.picked = { server: "", names: new Set() };
+}
+
+// Ticked tools of a server, limited to tools it still lists.
+function pickedTools(id) {
+  const picked = state.mcp.picked;
+  if (picked.server !== id) return [];
+  const listed = serverTools(id).map((t) => t.name);
+  return listed.filter((n) => picked.names.has(n));
+}
+
+function setPicked(id, names, on) {
+  const picked = state.mcp.picked;
+  if (picked.server !== id) state.mcp.picked = { server: id, names: new Set() };
+  for (const name of names) {
+    if (on) state.mcp.picked.names.add(name);
+    else state.mcp.picked.names.delete(name);
   }
-  always = always.filter((n) => n !== name);
-  if (on) always.push(name);
-  server.always = always;
-  editDraft("mcpServers." + id, server);
+  render();
+}
+
+function bulkToolAction(id, action) {
+  const names = pickedTools(id);
+  clearPicked();
+  focusAfterRender = "td-sel-all";
+  if (names.length) applyToolAction(id, names, action);
+  else render();
 }
 
 function toolSwitch(id, label, checked, disabled, onchange, props) {
@@ -2408,6 +2454,7 @@ function backToList() {
   state.mcp.view = "list";
   state.mcp.confirmRemove = "";
   state.selectedServer = "";
+  clearPicked();
   clearFinishedFlows();
   render();
 }
@@ -2837,7 +2884,7 @@ function serverCard(id) {
         needsLogin ? button("Connect", () => startLogin(id), { id: "connect-card-" + id, class: "btn sm primary" }) : null,
         canUseRuntime(status) && (status.state === "error" || status.state === "connected")
           ? button("Reconnect", () => reconnectServer(id), { id: "reconnect-card-" + id, class: "btn sm" }) : null,
-        button("Details", () => { state.selectedServer = id; state.mcp.view = "detail"; focusAfterRender = "srv-back"; render(); }, { id: "details-" + id, class: "btn sm" }))));
+        button("Details", () => { state.selectedServer = id; state.mcp.view = "detail"; clearPicked(); focusAfterRender = "srv-back"; render(); }, { id: "details-" + id, class: "btn sm" }))));
 }
 
 function renderServerList() {
@@ -2917,17 +2964,35 @@ function connectionCard(id) {
   return el("section", { class: "card" }, cardHead("Connection", hint), el("div", { class: "card-body" }, body));
 }
 
+// Select-all checkbox for a server's tools, and the bulk actions once some are ticked.
+function toolBulkBar(id, tools, picked) {
+  const all = picked.length === tools.length;
+  const selectAll = el("input", { type: "checkbox", id: "td-sel-all", checked: all,
+    onchange: (e) => setPicked(id, tools.map((t) => t.name), e.target.checked) });
+  selectAll.indeterminate = picked.length > 0 && !all;
+  const actions = [["enable", "Enable"], ["disable", "Disable"], ["always", "Always load"], ["demand", "Load on demand"]];
+  return el("div", { class: "tool-bulk" },
+    el("label", { class: "tool-bulk-all" }, selectAll, "Select all tools"),
+    picked.length ? el("div", { class: "tool-bulk-actions", role: "group", "aria-label": "Actions for selected tools" },
+      el("span", { class: "tool-bulk-count", role: "status", text: picked.length + " selected" }),
+      actions.map(([action, label]) => button(label, () => bulkToolAction(id, action), { id: "td-bulk-" + action, class: "btn sm" })),
+      button("Clear", () => { clearPicked(); focusAfterRender = "td-sel-all"; render(); }, { id: "td-bulk-clear", class: "btn sm ghost" })) : null);
+}
+
 function serverToolsCard(id) {
   const tools = serverTools(id);
   const status = runtimeServer(id);
   const editable = isObject(draftServers()[id]);
   const windowSize = usesWindow();
+  const picked = editable ? pickedTools(id) : [];
   const rows = tools.map((tool) => {
     const toolState = draftToolState(id, tool.name, tool.exposed_name);
     const uses = (runtimeTool(tool.exposed_name) || {}).uses || 0;
     return el("div", { class: "tool-row" + (toolState === "disabled" ? " dim" : "") },
       el("div", { style: "min-width: 0" },
         el("div", { style: "display: flex; gap: 8px; align-items: center; flex-wrap: wrap" },
+          editable ? el("input", { type: "checkbox", id: "td-sel-" + tool.exposed_name, class: "tool-pick", "aria-label": "Select " + tool.name,
+            checked: picked.includes(tool.name), onchange: (e) => setPicked(id, [tool.name], e.target.checked) }) : null,
           el("span", { class: "tool-name", title: tool.exposed_name, text: tool.name }), toolBadge(toolState)),
         tool.description ? el("p", { class: "tool-desc", text: tool.description }) : null),
       el("span", { class: "uses", text: plural(uses, "use") + " in last " + windowSize + " sessions" }),
@@ -2937,6 +3002,7 @@ function serverToolsCard(id) {
   const hint = tools.length ? plural(tools.length, "tool") + " · all enabled by default · Always load skips deferral" : "";
   return el("section", { class: "card" },
     cardHead("Tools", hint),
+    editable && tools.length ? toolBulkBar(id, tools, picked) : null,
     el("div", { class: "rows" }, rows.length ? rows : el("p", { class: "muted", style: "padding: 16px 18px", text: status
       ? "No tools listed yet."
       : "No tools listed. The server has not connected since it was added. Test the connection to list them." })),
