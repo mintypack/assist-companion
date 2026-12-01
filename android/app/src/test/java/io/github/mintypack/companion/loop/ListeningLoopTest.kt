@@ -25,6 +25,11 @@ class ListeningLoopTest {
         LoopEffect.ShowMicLevel(true),
     )
 
+    private val followUpOpened = listOf(
+        LoopEffect.SetMicMode(MicMode.SPEECH),
+        LoopEffect.ShowMicLevel(true),
+    )
+
     private val backToIdle = listOf(LoopEffect.SetMicMode(MicMode.WAKE_ONLY))
 
     private fun ListeningLoop.toListening() {
@@ -101,7 +106,15 @@ class ListeningLoopTest {
         loop.handle(LoopEvent.SpeechStarted)
         assertEquals(emptyList<LoopEffect>(), loop.tickTo(15_999))
         val effects = loop.tickTo(16_000)
-        assertTrue(LoopEffect.SendAudioEnd in effects)
+        assertEquals(
+            listOf(
+                LoopEffect.StopStreaming,
+                LoopEffect.SendAudioEnd,
+                LoopEffect.SetMicMode(MicMode.PAUSED),
+                LoopEffect.ShowMicLevel(false),
+            ),
+            effects,
+        )
         assertEquals(LoopState.WAITING, loop.state)
     }
 
@@ -112,7 +125,7 @@ class ListeningLoopTest {
         assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.PlaybackDrained))
         assertEquals(LoopState.SPEAKING, loop.state)
         val effects = loop.handle(LoopEvent.ServerState("idle"))
-        assertEquals(listOf(LoopEffect.SetMicMode(MicMode.SPEECH)), effects)
+        assertEquals(followUpOpened, effects)
         assertEquals(LoopState.FOLLOW_UP, loop.state)
         assertFalse(LoopEffect.SendAudioStart in effects)
         assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.ServerState("idle")))
@@ -125,7 +138,7 @@ class ListeningLoopTest {
         assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.ServerState("idle")))
         assertEquals(LoopState.SPEAKING, loop.state)
         val effects = loop.handle(LoopEvent.PlaybackDrained)
-        assertEquals(listOf(LoopEffect.SetMicMode(MicMode.SPEECH)), effects)
+        assertEquals(followUpOpened, effects)
         assertEquals(LoopState.FOLLOW_UP, loop.state)
         assertFalse(LoopEffect.SendAudioStart in effects)
     }
@@ -136,11 +149,7 @@ class ListeningLoopTest {
         loop.toFollowUp()
         val effects = loop.handle(LoopEvent.SpeechStarted)
         assertEquals(
-            listOf(
-                LoopEffect.SendAudioStart,
-                LoopEffect.StartStreaming,
-                LoopEffect.ShowMicLevel(true),
-            ),
+            listOf(LoopEffect.SendAudioStart, LoopEffect.StartStreaming),
             effects,
         )
         assertEquals(LoopState.LISTENING, loop.state)
@@ -153,7 +162,7 @@ class ListeningLoopTest {
         loop.toFollowUp()
         assertEquals(emptyList<LoopEffect>(), loop.tickTo(15_999))
         assertEquals(LoopState.FOLLOW_UP, loop.state)
-        assertEquals(backToIdle, loop.tickTo(16_000))
+        assertEquals(backToIdle + LoopEffect.ShowMicLevel(false), loop.tickTo(16_000))
         assertEquals(LoopState.IDLE, loop.state)
     }
 
@@ -324,7 +333,10 @@ class ListeningLoopTest {
         val loop = newLoop(listenWhileTalking = true)
         loop.toSpeaking()
         val effects = loop.handle(LoopEvent.WakeWord)
-        assertEquals(listOf(LoopEffect.SendCancel) + startUtterance, effects)
+        assertEquals(
+            listOf(LoopEffect.BringStageToFront, LoopEffect.SendCancel) + startUtterance,
+            effects,
+        )
         assertEquals(LoopState.LISTENING, loop.state)
     }
 
@@ -358,5 +370,62 @@ class ListeningLoopTest {
             listOf(LoopEffect.SetMicMode(MicMode.WAKE_DURING_PLAYBACK)),
             loop.handle(LoopEvent.PlaybackStarted),
         )
+    }
+
+    @Test
+    fun idleBeforePlaybackStartedStillOpensFollowUp() {
+        val loop = newLoop()
+        loop.toWaiting()
+        loop.handle(LoopEvent.ReplyAudioArrived)
+        assertEquals(LoopState.SPEAKING, loop.state)
+        assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.ServerState("idle")))
+        assertEquals(LoopState.SPEAKING, loop.state)
+        loop.handle(LoopEvent.PlaybackStarted)
+        assertEquals(followUpOpened, loop.handle(LoopEvent.PlaybackDrained))
+        assertEquals(LoopState.FOLLOW_UP, loop.state)
+    }
+
+    @Test
+    fun drainBetweenSegmentsDoesNotOpenFollowUp() {
+        val loop = newLoop()
+        loop.toSpeaking()
+        loop.handle(LoopEvent.PlaybackDrained)
+        loop.handle(LoopEvent.PlaybackStarted)
+        assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.ServerState("idle")))
+        assertEquals(LoopState.SPEAKING, loop.state)
+        assertEquals(followUpOpened, loop.handle(LoopEvent.PlaybackDrained))
+        assertEquals(LoopState.FOLLOW_UP, loop.state)
+    }
+
+    @Test
+    fun replyAudioWithListenWhileTalkingSetsPlaybackMicMode() {
+        val loop = newLoop(listenWhileTalking = true)
+        loop.toWaiting()
+        assertEquals(
+            listOf(LoopEffect.SetMicMode(MicMode.WAKE_DURING_PLAYBACK)),
+            loop.handle(LoopEvent.ReplyAudioArrived),
+        )
+    }
+
+    @Test
+    fun stageUnavailableDuringSpeakingWithListenWhileTalkingNotifiesAndStays() {
+        val loop = newLoop(listenWhileTalking = true)
+        loop.toSpeaking()
+        assertEquals(listOf(LoopEffect.NotifyStageUnavailable), loop.handle(LoopEvent.StageUnavailable))
+        assertEquals(LoopState.SPEAKING, loop.state)
+
+        val off = newLoop(listenWhileTalking = false)
+        off.toSpeaking()
+        assertEquals(emptyList<LoopEffect>(), off.handle(LoopEvent.StageUnavailable))
+    }
+
+    @Test
+    fun lateDrainAndIdleAfterTapDoNothing() {
+        val loop = newLoop()
+        loop.toSpeaking()
+        loop.handle(LoopEvent.PageCancel)
+        assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.PlaybackDrained))
+        assertEquals(emptyList<LoopEffect>(), loop.handle(LoopEvent.ServerState("idle")))
+        assertEquals(LoopState.IDLE, loop.state)
     }
 }

@@ -10,6 +10,7 @@ sealed interface LoopEvent {
     data class ServerState(val state: String) : LoopEvent // "idle", "listening", "thinking", "working"
     data object StandDown : LoopEvent
     data object ServerStop : LoopEvent
+    data object ReplyAudioArrived : LoopEvent // the service saw the first reply audio of this turn from the server
     data object PlaybackStarted : LoopEvent
     data object PlaybackDrained : LoopEvent
     data object PageCancel : LoopEvent // the page sent cancel (tap)
@@ -35,6 +36,7 @@ enum class MicMode { WAKE_ONLY, SPEECH, PAUSED, WAKE_DURING_PLAYBACK }
 /**
  * Decides when the tablet listens, streams audio, waits and opens a follow-up window.
  * It holds no Android types: the caller feeds it events and carries out the returned effects.
+ * The service sends Tick in every state, including IDLE.
  */
 class ListeningLoop(
     followUpMs: Long, // 0 = off
@@ -85,7 +87,7 @@ class ListeningLoop(
             LoopEvent.SpeechEnded -> onSpeechEnded()
             is LoopEvent.Tick -> onTick(event.nowMs)
             is LoopEvent.ServerState -> onServerState(event.state)
-            LoopEvent.PlaybackStarted -> onPlaybackStarted()
+            LoopEvent.ReplyAudioArrived, LoopEvent.PlaybackStarted -> onReplyPlaying()
             LoopEvent.PlaybackDrained -> onPlaybackDrained()
             LoopEvent.ServerStop -> onServerStop()
             LoopEvent.PageCancel -> onPageCancel()
@@ -98,7 +100,7 @@ class ListeningLoop(
             LoopState.IDLE -> listOf(LoopEffect.BringStageToFront) + startUtterance()
             LoopState.SPEAKING ->
                 if (settings.listenWhileTalking) {
-                    listOf(LoopEffect.SendCancel) + startUtterance()
+                    listOf(LoopEffect.BringStageToFront, LoopEffect.SendCancel) + startUtterance()
                 } else {
                     emptyList()
                 }
@@ -107,7 +109,9 @@ class ListeningLoop(
     }
 
     private fun onStageUnavailable(): List<LoopEffect> {
-        return if (state == LoopState.IDLE) listOf(LoopEffect.NotifyStageUnavailable) else emptyList()
+        val canNotify = state == LoopState.IDLE ||
+            (state == LoopState.SPEAKING && settings.listenWhileTalking)
+        return if (canNotify) listOf(LoopEffect.NotifyStageUnavailable) else emptyList()
     }
 
     private fun onSpeechStarted(): List<LoopEffect> {
@@ -126,11 +130,7 @@ class ListeningLoop(
                 listenStartedMs = lastNowMs
                 speechStarted = true
                 speechStartedMs = lastNowMs
-                listOf(
-                    LoopEffect.SendAudioStart,
-                    LoopEffect.StartStreaming,
-                    LoopEffect.ShowMicLevel(true),
-                )
+                listOf(LoopEffect.SendAudioStart, LoopEffect.StartStreaming)
             }
             else -> emptyList()
         }
@@ -164,7 +164,7 @@ class ListeningLoop(
     private fun onServerState(serverState: String): List<LoopEffect> {
         return when (state) {
             LoopState.WAITING ->
-                // Idle before any playback means no reply (empty transcript, error).
+                // Idle while no reply audio has arrived means no reply (empty transcript, error).
                 if (serverState == "idle") returnToIdle(sendCancel = false) else emptyList()
             LoopState.SPEAKING -> {
                 serverIdle = serverState == "idle"
@@ -174,15 +174,22 @@ class ListeningLoop(
         }
     }
 
-    private fun onPlaybackStarted(): List<LoopEffect> {
-        if (state != LoopState.WAITING) {
-            return emptyList()
-        }
-        state = LoopState.SPEAKING
-        return if (settings.listenWhileTalking) {
-            listOf(LoopEffect.SetMicMode(MicMode.WAKE_DURING_PLAYBACK))
-        } else {
-            emptyList()
+    private fun onReplyPlaying(): List<LoopEffect> {
+        return when (state) {
+            LoopState.WAITING -> {
+                state = LoopState.SPEAKING
+                if (settings.listenWhileTalking) {
+                    listOf(LoopEffect.SetMicMode(MicMode.WAKE_DURING_PLAYBACK))
+                } else {
+                    emptyList()
+                }
+            }
+            LoopState.SPEAKING -> {
+                // A new segment is playing, so an earlier drain no longer means the reply ended.
+                drained = false
+                emptyList()
+            }
+            else -> emptyList()
         }
     }
 
@@ -204,6 +211,7 @@ class ListeningLoop(
     private fun onPageCancel(): List<LoopEffect> {
         return when (state) {
             LoopState.LISTENING, LoopState.WAITING, LoopState.SPEAKING -> returnToIdle(sendCancel = true)
+            // The page's tap reaches the loop as PageCancel; the SendCancel returned here is the only cancel sent to the server.
             // The follow-up window has sent nothing, so there is nothing to cancel.
             LoopState.FOLLOW_UP -> returnToIdle(sendCancel = false)
             LoopState.IDLE -> emptyList()
@@ -227,7 +235,7 @@ class ListeningLoop(
         }
         state = LoopState.FOLLOW_UP
         followUpStartedMs = lastNowMs
-        return listOf(LoopEffect.SetMicMode(MicMode.SPEECH))
+        return listOf(LoopEffect.SetMicMode(MicMode.SPEECH), LoopEffect.ShowMicLevel(true))
     }
 
     private fun startUtterance(): List<LoopEffect> {
@@ -256,6 +264,7 @@ class ListeningLoop(
     private fun returnToIdle(sendCancel: Boolean): List<LoopEffect> {
         val effects = mutableListOf<LoopEffect>()
         val wasListening = state == LoopState.LISTENING
+        val micLevelShown = wasListening || state == LoopState.FOLLOW_UP
         if (wasListening) {
             effects.add(LoopEffect.StopStreaming)
         }
@@ -263,7 +272,7 @@ class ListeningLoop(
             effects.add(LoopEffect.SendCancel)
         }
         effects.add(LoopEffect.SetMicMode(MicMode.WAKE_ONLY))
-        if (wasListening) {
+        if (micLevelShown) {
             effects.add(LoopEffect.ShowMicLevel(false))
         }
 
