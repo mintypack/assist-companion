@@ -95,7 +95,7 @@ export class MusicPanel {
       this.level = m.volume;
       this.renderLevel();
     }
-    if (this.volume !== null && !m.can.volume) this.closeVolume();
+    if (!this.hasVolume()) this.closeVolume();
     this.render();
   }
 
@@ -287,6 +287,11 @@ export class MusicPanel {
     event.stopPropagation();
     if (this.media === null) return;
     this.cancelGesture();
+    // A touch outside the open volume panel, the card included, only closes it.
+    if (this.volume !== null) {
+      this.closeVolume();
+      return;
+    }
     if (typeof view.slot.setPointerCapture === "function") {
       try {
         view.slot.setPointerCapture(event.pointerId);
@@ -305,7 +310,7 @@ export class MusicPanel {
       longPressed: false,
       timer: setTimeout(() => {
         gesture.longPressed = true;
-        if (!gesture.moved && this.media?.can.volume) this.openVolume();
+        if (!gesture.moved && this.hasVolume()) this.openVolume();
       }, LONG_PRESS_MS),
     };
     this.gesture = gesture;
@@ -368,6 +373,13 @@ export class MusicPanel {
     gesture.view.face.style.transform = "";
     gesture.view.hint.textContent = "";
     gesture.view.hint.className = "music-hint";
+  }
+
+  // The panel needs a known level to step from, so a player without one gets no panel.
+  private hasVolume(): boolean {
+    const m = this.media;
+    if (m === null) return false;
+    return m.can.volume && m.volume !== null;
   }
 
   private openVolume(): void {

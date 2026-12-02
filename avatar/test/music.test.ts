@@ -193,6 +193,22 @@ describe("MusicPanel", () => {
     expect(volumePanel()).toBeNull();
   });
 
+  it("a tap on the card while the volume panel is open only closes it", () => {
+    panel.update(playing());
+    openVolume();
+    pointer(face(), "pointerdown", 200, 200);
+    pointer(face(), "pointerup", 200, 200);
+    expect(volumePanel()).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it("no long-press volume panel when the player reports no volume", () => {
+    panel.update(playing({ volume: null }));
+    openVolume();
+    expect(volumePanel()).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
   it("dragging the volume slider sends at most one level per 150 ms", () => {
     panel.update(playing());
     openVolume();
