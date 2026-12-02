@@ -261,13 +261,13 @@ async def test_disconnect_broadcasts_none(ha_ws: FakeHaServer):
         await wait_for(lambda: sent[-1]["state"] == "playing")
 
 
-def art_app(seen: list[dict[str, str | None]]) -> FastAPI:
+def art_app(seen: list[dict[str, str | None]], content_type: str = "image/jpeg") -> FastAPI:
     app = FastAPI()
 
     @app.get("/api/media_player_proxy/{name}")
     async def picture(name: str, request: Request) -> Response:
         seen.append({"auth": request.headers.get("authorization"), "query": request.url.query})
-        return Response(b"image-bytes", media_type="image/jpeg")
+        return Response(b"image-bytes", headers={"content-type": content_type})
 
     return app
 
@@ -302,3 +302,26 @@ async def test_art_absolute_url_has_no_token(ha_ws: FakeHaServer):
             await wait_for(lambda: service.shown is not None)
             assert await service.art(art_key(picture)) == (b"image-bytes", "image/jpeg")
     assert seen[0]["auth"] is None
+
+
+@pytest.mark.parametrize(
+    ("served", "expected"),
+    [
+        ("text/html", None),
+        ("image/svg+xml", None),
+        ("IMAGE/SVG+XML; charset=utf-8", None),
+        ("", None),
+        ("image/jpeg; charset=x", (b"image-bytes", "image/jpeg")),
+    ],
+)
+async def test_art_accepts_only_raster_images(
+    ha_ws: FakeHaServer, served: str, expected: tuple[bytes, str] | None
+):
+    port = free_port()
+    picture = SPOTIFY_ATTRIBUTES["entity_picture"]
+    ha_ws.set_state("media_player.spotify", "playing", SPOTIFY_ATTRIBUTES, time.time())
+    service, sent = make_service(ha_ws, art_base_url=f"http://127.0.0.1:{port}")
+    with serve_app(art_app([], served), port):
+        async with running(service, sent):
+            await wait_for(lambda: service.shown is not None)
+            assert await service.art(art_key(picture)) == expected

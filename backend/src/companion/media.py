@@ -184,12 +184,15 @@ class MediaService:
         else:
             return None
         try:
-            response = await self._http.get(url, headers=headers)
+            response = await self._http.get(url, headers=headers, follow_redirects=False)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             log.warning("Fetching the cover art failed: %r", exc)
             return None
-        content_type = response.headers.get("content-type", "application/octet-stream")
+        content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+        if not content_type.startswith("image/") or content_type == "image/svg+xml":
+            log.warning("Ignoring cover art with content type %r", content_type)
+            return None
         self._art = (key, response.content, content_type)
         return response.content, content_type
 
