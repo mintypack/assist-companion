@@ -5,6 +5,7 @@ description = "Voice assistant backend"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.0",
+    "httpx>=0.29.0",
     "mcp>=2.3.0",
     "mutagen>=1.48.1",
     "openai>=3.60.0",
@@ -23,7 +24,6 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "httpx>=0.29.0",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
