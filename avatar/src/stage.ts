@@ -17,7 +17,6 @@ import { Captions } from "./ui/captions";
 import { CardHost } from "./ui/cards";
 import { Effects } from "./ui/effects";
 import { MusicPanel } from "./ui/music";
-import { ReminderToast } from "./ui/reminder-toast";
 import { ReminderBoard } from "./ui/reminders";
 import type { DeviceSettings } from "./ui/settings";
 import { visualState } from "./visual-state";
@@ -38,7 +37,6 @@ export class Stage {
   private readonly cards: CardHost;
   private readonly ring = new Ring(this.out);
   private readonly reminders: ReminderBoard;
-  private readonly toast: ReminderToast;
   private readonly music: MusicPanel;
   private readonly characterHost = el("div", { class: "character" });
   private readonly overlay = el("div", { class: "overlay" });
@@ -73,7 +71,6 @@ export class Stage {
       ring: this.ring,
       onAlarmChange: () => this.resize(),
     });
-    this.toast = new ReminderToast(host);
     setInterval(() => {
       this.reminders.tick();
       this.music.tick();
@@ -124,7 +121,6 @@ export class Stage {
   handle(m: ServerMessage): void {
     switch (m.type) {
       case "state":
-        if (m.state === "thinking") this.toast.thinking();
         if (this.server === "idle" && (m.state === "listening" || m.state === "thinking")) {
           this.newTurn();
         }
@@ -159,9 +155,6 @@ export class Stage {
         break;
       case "media":
         this.music.update(m);
-        break;
-      case "notify":
-        this.toast.notify(m);
         break;
       case "stand_down":
         this.stopPlayer();

@@ -23,9 +23,9 @@ const BEEP_SECONDS = 0.15;
 const BEEP_GAP_SECONDS = 0.1;
 const BEEP_PERIOD_MS = 1000;
 
-async function fetchMediaList(): Promise<string[]> {
+export async function fetchMediaList(url: string = MEDIA_LIST_URL): Promise<string[]> {
   try {
-    const response = await fetch(MEDIA_LIST_URL);
+    const response = await fetch(url);
     if (!response.ok) return [];
     const body = (await response.json()) as { files?: unknown };
     if (!Array.isArray(body.files)) return [];
@@ -49,7 +49,7 @@ export class Ring implements RingControl {
 
   constructor(
     private readonly out: ToneOut,
-    private readonly listMedia: () => Promise<string[]> = fetchMediaList,
+    private readonly listMedia: () => Promise<string[]> = () => fetchMediaList(),
   ) {}
 
   start(): void {

@@ -350,6 +350,7 @@ describe("Stage reminders", () => {
           important: true,
           status: "pending",
           created: now,
+          delivering: false,
         },
         {
           id: "t2",
@@ -360,13 +361,12 @@ describe("Stage reminders", () => {
           important: true,
           status: "ringing",
           created: now,
+          delivering: false,
         },
       ],
     });
     stage.handle({ type: "alarm", id: "t2" });
-    stage.handle({ type: "notify", kind: "timer", ids: ["t2"], texts: ["Stove"] });
     await vi.advanceTimersByTimeAsync(2000);
-    expect(host.querySelector(".reminder-toast")).toBeNull();
     expect(host.querySelector(".timer-time")?.textContent).toBe("1:03");
     (host.querySelector(".alarm-done") as HTMLButtonElement).click();
     expect(sent).toEqual([{ type: "reminder_action", id: "t2", action: "done" }]);
@@ -403,23 +403,6 @@ describe("Stage reminders", () => {
     expect(shown()).toBe(true);
     stage.disconnected();
     expect(music()?.hidden).toBe(true);
-  });
-
-  it("shows a reminder toast unless this stage starts thinking", async () => {
-    const notify: ServerMessage = {
-      type: "notify",
-      kind: "reminder",
-      ids: ["r1"],
-      texts: ["Bins"],
-    };
-    stage.handle(notify);
-    stage.handle({ type: "state", state: "thinking" });
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(host.querySelector(".reminder-toast")).toBeNull();
-    stage.handle({ type: "state", state: "idle" });
-    stage.handle({ ...notify, ids: ["r2"] });
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(host.querySelector(".reminder-toast")?.textContent).toBe("Reminder: Bins");
   });
 });
 

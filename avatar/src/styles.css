@@ -943,47 +943,56 @@ body {
   height: 64px;
 }
 
-/* A reminder spoken by another stage */
+/* The calm reminder card: the alarm card layout with a thin border and no glow ring */
 
-.reminder-toast {
-  position: absolute;
-  top: 32px;
-  left: 32px;
-  max-width: min(440px, 45%);
-  padding: 12px 18px;
-  box-sizing: border-box;
-  border-radius: 16px;
-  background: var(--surface);
+.alarm-card.reminder-card {
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
-  font-size: 20px;
-  line-height: 1.35;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.14);
   cursor: pointer;
-  animation: toast-in 300ms ease-out both;
-  transition: opacity 300ms ease;
 }
 
-.reminder-toast.leaving {
-  opacity: 0;
-  pointer-events: none;
+.reminder-card .alarm-media img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  animation: media-in 300ms ease-out;
 }
 
-.reminder-toast p {
+.portrait .reminder-card .alarm-media img,
+.portrait .reminder-card .alarm-media video {
+  aspect-ratio: 21 / 9;
+}
+
+.reminder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 8px 0 18px;
+}
+
+.reminder-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.reminder-entry:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.reminder-entry h2 {
+  font-size: 40px;
+}
+
+.reminder-entry .alarm-detail {
   margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.portrait .reminder-toast {
-  top: 28px;
-  left: 28px;
-}
-
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(-12px);
-  }
 }
 
 /* Overlays: connection, token, tap to start, settings sheet */

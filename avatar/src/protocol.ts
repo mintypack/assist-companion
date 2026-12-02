@@ -32,7 +32,7 @@ export interface AudioEnd {
 
 // Done and snooze answer a ringing item; cancel and add_time change a running one.
 export type ReminderAction =
-  | { type: "reminder_action"; id: string; action: "done" | "snooze" | "cancel" }
+  | { type: "reminder_action"; id: string; action: "done" | "snooze" | "cancel" | "seen" }
   | { type: "reminder_action"; id: string; action: "add_time"; minutes: number };
 
 // A touch on the music widget, for the player of the last media message.
@@ -163,6 +163,8 @@ export interface ReminderItem {
   status: "pending" | "snoozed" | "ringing";
   // When the item was made; a timer's progress runs from here to due.
   created: string;
+  // The backend is telling this reminder and waits for a confirmation or the phone step.
+  delivering: boolean;
 }
 
 export interface RemindersMessage {

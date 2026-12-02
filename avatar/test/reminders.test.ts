@@ -29,6 +29,7 @@ let ring: FakeRing;
 let sent: ReminderAction[];
 let host: HTMLElement;
 let board: ReminderBoard;
+let mediaFiles: string[];
 
 function iso(ms: number): string {
   return new Date(ms).toISOString();
@@ -44,6 +45,7 @@ function item(id: string, fields: Partial<ReminderItem>): ReminderItem {
     important: true,
     status: "pending",
     created: iso(LOCAL),
+    delivering: false,
     ...fields,
   };
 }
@@ -60,18 +62,20 @@ function chips(): { label: string; time: string }[] {
 }
 
 function alarm(): HTMLElement | null {
-  return host.querySelector(".alarm-card");
+  return host.querySelector(".alarm-card:not(.reminder-card)");
 }
 
 beforeEach(() => {
   clock = LOCAL;
   ring = new FakeRing();
   sent = [];
+  mediaFiles = [];
   host = document.createElement("div");
   board = new ReminderBoard(host, {
     send: (m) => sent.push(m),
     ring,
     now: () => clock,
+    listMedia: () => Promise.resolve(mediaFiles),
   });
 });
 
@@ -507,5 +511,196 @@ describe("ReminderBoard alarm card", () => {
     board.tick();
     expect(alarm()?.querySelector(".alarm-media video")).toBe(ring.video);
     expect(alarm()?.classList.contains("has-video")).toBe(true);
+  });
+});
+
+function reminderCard(): HTMLElement | null {
+  return host.querySelector(".reminder-card");
+}
+
+function press(selector: string): void {
+  reminderCard()?.querySelector<HTMLButtonElement>(selector)?.click();
+}
+
+function delivering(id: string, fields: Partial<ReminderItem> = {}): ReminderItem {
+  return item(id, { kind: "reminder", delivering: true, ...fields });
+}
+
+// Records the last element of a tag the code creates, to reach media that is not in the page yet.
+function captureElement(tag: string): { node(): HTMLElement | null } {
+  let last: HTMLElement | null = null;
+  const create = document.createElement.bind(document);
+  vi.spyOn(document, "createElement").mockImplementation((name: string) => {
+    const node = create(name);
+    if (name === tag) last = node;
+    return node;
+  });
+  return { node: () => last };
+}
+
+describe("ReminderBoard reminder card", () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows the card for a delivering item from the list", () => {
+    const changes: boolean[] = [];
+    board = new ReminderBoard(host, {
+      send: (m) => sent.push(m),
+      ring,
+      now: () => clock,
+      listMedia: () => Promise.resolve([]),
+      onAlarmChange: (shown) => changes.push(shown),
+    });
+    board.update(message([delivering("r1", { text: "Bins" })]));
+    expect(reminderCard()?.querySelector("h2")?.textContent).toBe("Bins");
+    expect(reminderCard()?.querySelector(".alarm-label")?.textContent).toBe("Reminder");
+    expect(reminderCard()?.querySelector(".alarm-more")?.textContent).toBe("14:00");
+    expect(reminderCard()?.querySelector(".alarm-detail")?.textContent).toBe("Due 14:00");
+    expect(ring.calls).toEqual([]);
+    expect(board.alarmShown).toBe(true);
+    expect(changes).toEqual([true]);
+  });
+
+  it("ignores an item that is not delivering", () => {
+    board.update(message([item("r1", { kind: "reminder" })]));
+    expect(reminderCard()).toBeNull();
+    expect(board.alarmShown).toBe(false);
+  });
+
+  it("hides it when the item stops delivering", () => {
+    board.update(message([delivering("r1")]));
+    board.update(message([item("r1", { kind: "reminder" })]));
+    expect(reminderCard()).toBeNull();
+    expect(board.alarmShown).toBe(false);
+  });
+
+  it("keeps the same card while the list repeats", () => {
+    board.update(message([delivering("r1")]));
+    const card = reminderCard();
+    board.update(message([delivering("r1")]));
+    expect(reminderCard()).toBe(card);
+  });
+
+  it("alarm card replaces the reminder card while ringing", () => {
+    board.update(message([delivering("r1"), item("t1", { status: "ringing" })]));
+    expect(reminderCard()).toBeNull();
+    expect(alarm()).not.toBeNull();
+    board.update(message([delivering("r1")]));
+    expect(alarm()).toBeNull();
+    expect(reminderCard()).not.toBeNull();
+    expect(ring.calls).toEqual(["start", "stop"]);
+  });
+
+  it("got it sends seen for every shown id", () => {
+    board.update(message([delivering("r1"), delivering("r2")]));
+    press(".alarm-done");
+    expect(sent).toEqual([
+      { type: "reminder_action", id: "r1", action: "seen" },
+      { type: "reminder_action", id: "r2", action: "seen" },
+    ]);
+  });
+
+  it("tap on the card sends seen and stops the event", () => {
+    board.update(message([delivering("r1")]));
+    const outer = vi.fn();
+    host.addEventListener("click", outer);
+    reminderCard()?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(sent).toEqual([{ type: "reminder_action", id: "r1", action: "seen" }]);
+    expect(outer).not.toHaveBeenCalled();
+  });
+
+  it("stops pointer events on the card", () => {
+    board.update(message([delivering("r1")]));
+    const outer = vi.fn();
+    host.addEventListener("pointerdown", outer);
+    host.addEventListener("pointerup", outer);
+    reminderCard()?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    reminderCard()?.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    expect(outer).not.toHaveBeenCalled();
+  });
+
+  it("snooze sends snooze for each id and nothing else", () => {
+    board.update(message([delivering("r1"), delivering("r2")]));
+    press(".alarm-snooze");
+    expect(sent).toEqual([
+      { type: "reminder_action", id: "r1", action: "snooze" },
+      { type: "reminder_action", id: "r2", action: "snooze" },
+    ]);
+  });
+
+  it("two items show one card without media and Snooze both", async () => {
+    mediaFiles = ["/m/a.png"];
+    board.update(
+      message([
+        delivering("late", { text: "Late", due: iso(LOCAL + 60_000) }),
+        delivering("early", { text: "Early" }),
+      ]),
+    );
+    await Promise.resolve();
+    expect(host.querySelectorAll(".reminder-card")).toHaveLength(1);
+    expect(reminderCard()?.querySelector(".alarm-label")?.textContent).toBe("2 reminders");
+    expect([...host.querySelectorAll(".reminder-entry h2")].map((h) => h.textContent)).toEqual([
+      "Early",
+      "Late",
+    ]);
+    expect(reminderCard()?.querySelector(".alarm-snooze")?.textContent).toBe("Snooze both 10 min");
+    expect(reminderCard()?.querySelector("img, video")).toBeNull();
+  });
+
+  it("three items say Snooze all", () => {
+    board.update(message([delivering("a"), delivering("b"), delivering("c")]));
+    expect(reminderCard()?.querySelector(".alarm-label")?.textContent).toBe("3 reminders");
+    expect(reminderCard()?.querySelector(".alarm-snooze")?.textContent).toBe("Snooze all 10 min");
+  });
+
+  it("picture uses img with empty alt and shows once loaded", async () => {
+    mediaFiles = ["/m/a.png"];
+    const img = captureElement("img");
+    board.update(message([delivering("r1")]));
+    await Promise.resolve();
+    const picture = img.node();
+    expect(picture?.getAttribute("alt")).toBe("");
+    expect(picture?.getAttribute("src")).toBe("/m/a.png");
+    expect(reminderCard()?.querySelector("img")).toBeNull();
+    picture?.dispatchEvent(new Event("load"));
+    expect(reminderCard()?.querySelector(".alarm-media img")).toBe(picture);
+    expect(reminderCard()?.classList.contains("has-video")).toBe(true);
+  });
+
+  it("video shows once playing, muted and looped", async () => {
+    mediaFiles = ["/m/a.mp4"];
+    const created = captureElement("video");
+    board.update(message([delivering("r1")]));
+    await Promise.resolve();
+    const video = created.node() as HTMLVideoElement | null;
+    expect(video).not.toBeNull();
+    expect(video?.muted).toBe(true);
+    expect(video?.loop).toBe(true);
+    expect(video?.hasAttribute("playsinline")).toBe(true);
+    expect(video?.autoplay).toBe(true);
+    expect(reminderCard()?.querySelector("video")).toBeNull();
+    video?.dispatchEvent(new Event("playing"));
+    expect(reminderCard()?.querySelector(".alarm-media video")).toBe(video);
+  });
+
+  it("no media file gives a plain card", async () => {
+    board.update(message([delivering("r1")]));
+    await Promise.resolve();
+    expect(reminderCard()?.querySelector("img, video")).toBeNull();
+    expect(reminderCard()?.classList.contains("has-video")).toBe(false);
+    expect(reminderCard()?.querySelector(".alarm-media")?.childElementCount).toBe(0);
+  });
+
+  it("a picture that fails to load leaves no empty area", async () => {
+    mediaFiles = ["/m/a.png"];
+    board.update(message([delivering("r1")]));
+    await Promise.resolve();
+    reminderCard()?.querySelector("img")?.dispatchEvent(new Event("error"));
+    expect(reminderCard()?.querySelector(".alarm-media")?.childElementCount).toBe(0);
   });
 });

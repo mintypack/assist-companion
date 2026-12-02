@@ -1,6 +1,7 @@
 import { el } from "../dom";
-import type { ReminderAction, ReminderItem, RemindersMessage, RepeatInfo } from "../protocol";
-import type { RingControl } from "../ring";
+import type { ReminderAction, ReminderItem, RemindersMessage } from "../protocol";
+import { fetchMediaList, type RingControl } from "../ring";
+import { ReminderCard, reminderDetail } from "./reminder-card";
 import { clockText, localClock, TimerPanel } from "./timers";
 
 export interface ReminderBoardOptions {
@@ -8,8 +9,10 @@ export interface ReminderBoardOptions {
   ring: RingControl;
   // Local wall clock in milliseconds.
   now?: () => number;
-  // Called when the alarm card appears or goes.
+  // Called when a card (alarm or reminder) appears or goes.
   onAlarmChange?: (shown: boolean) => void;
+  // The urls of the reminder pictures and videos.
+  listMedia?: () => Promise<string[]>;
 }
 
 interface Alarm {
@@ -21,6 +24,8 @@ interface Alarm {
 }
 
 type AlarmAction = "done" | "snooze";
+
+const REMINDER_MEDIA_URL = "/api/stage/reminder-media";
 
 // A stage cut off from the backend stops ringing on its own after this long, like the backend does.
 const RING_TIMEOUT_MS = 10 * 60 * 1000;
@@ -35,6 +40,8 @@ export class ReminderBoard {
   // Server clock minus local clock, from the latest list.
   private offset = 0;
   private alarm: Alarm | null = null;
+  // The reminder card for delivering items, shown while no alarm card is.
+  private delivery: { key: string; card: ReminderCard } | null = null;
   private items: ReminderItem[] = [];
   // Ringing items this stage stopped locally, until a list confirms or overrules it.
   private silenced = new Set<string>();
@@ -59,8 +66,9 @@ export class ReminderBoard {
     host.append(this.element);
   }
 
+  // An alarm card or a reminder card is on screen.
   get alarmShown(): boolean {
-    return this.alarm !== null;
+    return this.alarm !== null || this.delivery !== null;
   }
 
   update(message: RemindersMessage): void {
@@ -131,27 +139,64 @@ export class ReminderBoard {
   }
 
   private renderAlarm(): void {
+    const wasShown = this.alarmShown;
+    this.renderRinging();
+    this.renderDelivery();
+    if (this.alarmShown !== wasShown) this.opts.onAlarmChange?.(this.alarmShown);
+  }
+
+  private renderRinging(): void {
     const ringing = this.ringingItems();
-    const wasShown = this.alarm !== null;
+    const wasRinging = this.alarm !== null;
     const first = ringing[0];
     if (first === undefined) {
-      this.alarmArea.replaceChildren();
+      if (this.alarm !== null) this.alarmArea.replaceChildren();
       this.alarm = null;
-      if (wasShown) {
-        this.opts.ring.stop();
-        this.opts.onAlarmChange?.(false);
-      }
+      if (wasRinging) this.opts.ring.stop();
       return;
     }
     const key = JSON.stringify([first, ringing.length]);
     if (this.alarm?.key === key) return;
-    this.alarm = this.buildAlarm(first, ringing.length - 1, key, !wasShown);
+    this.alarm = this.buildAlarm(first, ringing.length - 1, key, !wasRinging);
+    this.delivery?.card.close();
+    this.delivery = null;
     this.alarmArea.replaceChildren(this.alarm.card);
-    if (!wasShown) {
+    if (!wasRinging) {
       this.timers.close();
       this.opts.ring.start();
-      this.opts.onAlarmChange?.(true);
     }
+  }
+
+  // The reminder card for the delivering items, unless an alarm card is shown.
+  private renderDelivery(): void {
+    const items =
+      this.alarm !== null
+        ? []
+        : this.items
+            .filter((item) => item.delivering && item.status !== "ringing")
+            .sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
+    if (items.length === 0) {
+      if (this.delivery !== null) {
+        this.delivery.card.close();
+        this.alarmArea.replaceChildren();
+        this.delivery = null;
+      }
+      return;
+    }
+    const key = JSON.stringify(items);
+    if (this.delivery?.key === key) return;
+    this.delivery?.card.close();
+    const card = new ReminderCard(items, {
+      listMedia: this.opts.listMedia ?? (() => fetchMediaList(REMINDER_MEDIA_URL)),
+      seen: (ids) => this.sendAll(ids, "seen"),
+      snooze: (ids) => this.sendAll(ids, "snooze"),
+    });
+    this.delivery = { key, card };
+    this.alarmArea.replaceChildren(card.element);
+  }
+
+  private sendAll(ids: string[], action: "seen" | "snooze"): void {
+    for (const id of ids) this.opts.send({ type: "reminder_action", id, action });
   }
 
   private buildAlarm(item: ReminderItem, more: number, key: string, enter: boolean): Alarm {
@@ -228,18 +273,4 @@ function isRunningTimer(item: ReminderItem): boolean {
 function timerDetail(item: ReminderItem, now: number): string {
   const ringing = Math.floor((now - Date.parse(item.due)) / 1000);
   return `Rang at ${localClock(item.due)}. Ringing for ${clockText(ringing)}.`;
-}
-
-function reminderDetail(item: ReminderItem): string {
-  if (item.kind === "timer") return "";
-  if (item.repeat !== null) return repeatText(item.repeat);
-  return `Due ${localClock(item.due)}`;
-}
-
-function repeatText(repeat: RepeatInfo): string {
-  const days =
-    repeat.days.length === 0
-      ? "day"
-      : repeat.days.map((day) => day.charAt(0).toUpperCase() + day.slice(1)).join(", ");
-  return `Every ${days} at ${repeat.times.join(", ")}`;
 }
