@@ -372,6 +372,17 @@ describe("Stage reminders", () => {
     expect(sent).toEqual([{ type: "reminder_action", id: "t2", action: "done" }]);
   });
 
+  it("keeps the ring paused while the mic listens", () => {
+    const pauses: boolean[] = [];
+    vi.spyOn(Ring.prototype, "pause").mockImplementation((paused: boolean) => {
+      pauses.push(paused);
+    });
+    stage.setMicLevel(0.3);
+    stage.setMicLevel(0.5);
+    stage.setMicLevel(null);
+    expect(pauses).toEqual([true, false]);
+  });
+
   it("routes media to the music widget, shrinks it while busy, and hides it on disconnect", () => {
     const music = () => host.querySelector<HTMLElement>(".music");
     const shown = () => host.querySelector(".music-view.shown")?.classList.contains("music-card");

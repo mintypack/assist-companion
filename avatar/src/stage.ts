@@ -122,6 +122,7 @@ export class Stage {
     this.micLevelShown = level !== null;
     this.effects.setMicLevel(level);
     this.syncMusic();
+    this.syncRing();
   }
 
   handle(m: ServerMessage): void {
@@ -286,7 +287,10 @@ export class Stage {
   // The ring is quiet while a turn runs (the owner talking included) and while a reply is
   // queued or plays.
   private syncRing(): void {
-    const paused = this.server !== "idle" || this.playbackActive || this.player.pending;
+    // Paused while a turn runs, a reply plays, or the mic listens (the ring's sound would reach
+    // the mic and be transcribed as words).
+    const paused =
+      this.server !== "idle" || this.playbackActive || this.player.pending || this.micLevelShown;
     if (paused === this.ringPaused) return;
     this.ringPaused = paused;
     this.ring.pause(paused);
