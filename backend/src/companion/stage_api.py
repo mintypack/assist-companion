@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
-from companion.alarm_media import MEDIA_EXTENSIONS, list_media, media_url
+from companion.alarm_media import ALARM, REMINDER, MediaFolder, list_media, media_url
 from companion.chime import current_chime
 from companion.runtime import RuntimeHolder
 from companion.wake import to_tokens
@@ -95,21 +95,25 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
             },
         )
 
-    @router.get("/api/stage/alarm-media")
-    async def alarm_media_list() -> dict[str, list[str]]:
-        names = [item.name for item in list_media(holder.paths.data)]
-        return {"files": [media_url(name) for name in names]}
+    def add_media_routes(kind: MediaFolder) -> None:
+        @router.get(f"/api/stage/{kind.folder}")
+        async def media_list() -> dict[str, list[str]]:
+            names = [item.name for item in list_media(kind, holder.paths.data)]
+            return {"files": [media_url(kind, name) for name in names]}
 
-    @router.get("/alarm-media/{name}")
-    async def alarm_media_file(name: str, request: Request) -> Response:
-        # Only ring media is served, never a page or script copied into the folder by hand
-        if Path(name).suffix.lower() not in MEDIA_EXTENSIONS:
-            return PlainTextResponse("Not found", 404)
-        response = serve_file(holder.paths.data / "alarm-media", name, request)
-        if response is None:
-            return PlainTextResponse("Not found", 404)
-        response.headers["Cache-Control"] = REVALIDATE
-        return response
+        @router.get(f"/{kind.folder}/{{name}}")
+        async def media_file(name: str, request: Request) -> Response:
+            # Only media is served, never a page or script copied into the folder by hand
+            if Path(name).suffix.lower() not in kind.extensions:
+                return PlainTextResponse("Not found", 404)
+            response = serve_file(holder.paths.data / kind.folder, name, request)
+            if response is None:
+                return PlainTextResponse("Not found", 404)
+            response.headers["Cache-Control"] = REVALIDATE
+            return response
+
+    add_media_routes(ALARM)
+    add_media_routes(REMINDER)
 
     @router.get("/api/stage/character")
     async def stage_character() -> Response:

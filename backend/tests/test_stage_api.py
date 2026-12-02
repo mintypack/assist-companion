@@ -189,6 +189,29 @@ def test_alarm_media_lists_and_serves_files(tmp_path: Path) -> None:
     assert missing.status_code == 404
 
 
+def test_stage_reminder_media_list_and_file(tmp_path: Path) -> None:
+    client, paths = stage_client(tmp_path)
+    media = paths.data / "reminder-media"
+    media.mkdir(parents=True)
+    (media / "b.png").write_bytes(b"png")
+    (media / "a.gif").write_bytes(b"gif")
+    (media / "notes.txt").write_text("skip")
+    (paths.data / "alarm-media").mkdir()
+    (paths.data / "alarm-media" / "c.mp3").write_bytes(b"mp3")
+    with client:
+        listed = client.get("/api/stage/reminder-media")
+        served = client.get("/reminder-media/a.gif")
+        wrong_type = client.get("/reminder-media/notes.txt")
+        other_folder = client.get("/reminder-media/c.mp3")
+        traversal = client.get("/reminder-media/..%2Falarm-media%2Fc.mp3")
+    assert listed.json() == {"files": ["/reminder-media/a.gif", "/reminder-media/b.png"]}
+    assert served.content == b"gif"
+    assert served.headers["cache-control"] == "no-cache"
+    assert wrong_type.status_code == 404
+    assert other_folder.status_code == 404
+    assert traversal.status_code == 404
+
+
 def test_alarm_media_missing_folder_is_empty(tmp_path: Path) -> None:
     client, _ = stage_client(tmp_path)
     with client:

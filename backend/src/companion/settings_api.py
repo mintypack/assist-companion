@@ -25,16 +25,19 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 
-from companion.alarm_media import MAX_BYTES as MEDIA_MAX_BYTES
-from companion.alarm_media import TOO_BIG as MEDIA_TOO_BIG
 from companion.alarm_media import (
+    ALARM,
+    REMINDER,
     MediaError,
     MediaFile,
+    MediaFolder,
     list_media,
     media_url,
     remove_media,
     save_media,
 )
+from companion.alarm_media import MAX_BYTES as MEDIA_MAX_BYTES
+from companion.alarm_media import TOO_BIG as MEDIA_TOO_BIG
 from companion.alarm_media import clean_name as clean_media_name
 from companion.builtin_tools import utc_now
 from companion.character import load_character
@@ -69,7 +72,7 @@ from companion.secret_store import MissingSecretError, SecretStore
 from companion.speech import OpenAISynthesizer, OpenAITranscriber, SpeechError
 from companion.validation import probe_server, validate
 
-MEDIA_LOCK = asyncio.Lock()
+MEDIA_LOCKS = {ALARM.folder: asyncio.Lock(), REMINDER.folder: asyncio.Lock()}
 STT_SAMPLE = "stt-sample.wav"
 TTS_SAMPLE_TEXT = "Hello, this is a voice test."
 AUTH_CHALLENGE = {"WWW-Authenticate": 'Basic realm="assist-companion settings"'}
@@ -154,8 +157,8 @@ def require_admin(request: Request) -> None:
         raise HTTPException(401, "Authentication required", headers=AUTH_CHALLENGE)
 
 
-def media_json(item: MediaFile) -> dict[str, Any]:
-    return {**dataclasses.asdict(item), "url": media_url(item.name)}
+def media_json(kind: MediaFolder, item: MediaFile) -> dict[str, Any]:
+    return {**dataclasses.asdict(item), "url": media_url(kind, item.name)}
 
 
 def error(message: str, status_code: int) -> JSONResponse:
@@ -610,48 +613,57 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
             return error(f"Could not remove the chime: {exc.strerror or exc}", 500)
         return Response(status_code=204)
 
-    @router.get("/api/settings/alarm-media")
-    async def get_alarm_media() -> dict[str, Any]:
-        return {"files": [media_json(item) for item in list_media(holder.paths.data)]}
+    def add_media_routes(kind: MediaFolder) -> None:
+        lock = MEDIA_LOCKS[kind.folder]
+        path = f"/api/settings/{kind.folder}"
 
-    @router.put("/api/settings/alarm-media", response_model=None)
-    async def put_alarm_media(request: Request) -> Response:
-        # The name comes URL-encoded in a header and is checked before the body is read
-        try:
-            name = clean_media_name(unquote(request.headers.get("x-media-name", "")))
-        except MediaError as exc:
-            return error(str(exc), 400)
-        # The body is the raw file, read in chunks and refused as soon as it passes the limit
-        data = bytearray()
-        try:
-            async for chunk in request.stream():
-                data.extend(chunk)
-                if len(data) > MEDIA_MAX_BYTES:
-                    return error(MEDIA_TOO_BIG, 413)
-        except ClientDisconnect:
-            # The uploader went away; nothing is stored and there is nobody to answer
-            return Response(status_code=400)
-        try:
-            # The write runs in a thread so it does not stall the event loop; the lock keeps
-            # two uploads from picking the same free name
-            async with MEDIA_LOCK:
-                saved = await asyncio.to_thread(save_media, holder.paths.data, data, name)
-        except MediaError as exc:
-            return error(str(exc), 400)
-        except OSError as exc:
-            return error(f"Could not store the file: {exc.strerror or exc}", 500)
-        return JSONResponse(media_json(saved))
+        @router.get(path)
+        async def get_media() -> dict[str, Any]:
+            return {
+                "files": [media_json(kind, item) for item in list_media(kind, holder.paths.data)]
+            }
 
-    @router.delete("/api/settings/alarm-media/{name}", response_model=None)
-    async def delete_alarm_media(name: str) -> Response:
-        try:
-            async with MEDIA_LOCK:
-                await asyncio.to_thread(remove_media, holder.paths.data, name)
-        except MediaError as exc:
-            return error(str(exc), 404)
-        except OSError as exc:
-            return error(f"Could not remove the file: {exc.strerror or exc}", 500)
-        return Response(status_code=204)
+        @router.put(path, response_model=None)
+        async def put_media(request: Request) -> Response:
+            # The name comes URL-encoded in a header and is checked before the body is read
+            try:
+                name = clean_media_name(kind, unquote(request.headers.get("x-media-name", "")))
+            except MediaError as exc:
+                return error(str(exc), 400)
+            # The body is the raw file, read in chunks and refused as soon as it passes the limit
+            data = bytearray()
+            try:
+                async for chunk in request.stream():
+                    data.extend(chunk)
+                    if len(data) > MEDIA_MAX_BYTES:
+                        return error(MEDIA_TOO_BIG, 413)
+            except ClientDisconnect:
+                # The uploader went away; nothing is stored and there is nobody to answer
+                return Response(status_code=400)
+            try:
+                # The write runs in a thread so it does not stall the event loop; the lock keeps
+                # two uploads from picking the same free name
+                async with lock:
+                    saved = await asyncio.to_thread(save_media, kind, holder.paths.data, data, name)
+            except MediaError as exc:
+                return error(str(exc), 400)
+            except OSError as exc:
+                return error(f"Could not store the file: {exc.strerror or exc}", 500)
+            return JSONResponse(media_json(kind, saved))
+
+        @router.delete(path + "/{name}", response_model=None)
+        async def delete_media(name: str) -> Response:
+            try:
+                async with lock:
+                    await asyncio.to_thread(remove_media, kind, holder.paths.data, name)
+            except MediaError as exc:
+                return error(str(exc), 404)
+            except OSError as exc:
+                return error(f"Could not remove the file: {exc.strerror or exc}", 500)
+            return Response(status_code=204)
+
+    add_media_routes(ALARM)
+    add_media_routes(REMINDER)
 
     @router.get("/api/settings/reminders", response_model=None)
     async def list_reminders() -> dict[str, Any] | JSONResponse:

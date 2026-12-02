@@ -1061,6 +1061,33 @@ def test_alarm_media_round_trip(tmp_path):
         assert client.get("/api/settings/alarm-media").json() == {"files": []}
 
 
+def test_reminder_media_upload_list_delete(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        assert client.get("/api/settings/reminder-media").json() == {"files": []}
+        r = client.put(
+            "/api/settings/reminder-media",
+            content=b"gif",
+            headers={**SAME_ORIGIN, "X-Media-Name": "cat.GIF"},
+        )
+        assert r.status_code == 200
+        entry = {"name": "cat.gif", "size": 3, "kind": "image", "url": "/reminder-media/cat.gif"}
+        assert r.json() == entry
+        assert client.get("/api/settings/reminder-media").json() == {"files": [entry]}
+        assert client.get("/api/settings/alarm-media").json() == {"files": []}
+        assert client.get("/reminder-media/cat.gif").content == b"gif"
+        refused = client.put(
+            "/api/settings/reminder-media",
+            content=b"x",
+            headers={**SAME_ORIGIN, "X-Media-Name": "a.mp3"},
+        )
+        assert refused.status_code == 400
+        assert "GIF" in refused.json()["error"]
+        path = "/api/settings/reminder-media/cat.gif"
+        assert client.delete(path, headers=SAME_ORIGIN).status_code == 204
+        assert client.delete(path, headers=SAME_ORIGIN).status_code == 404
+        assert client.get("/api/settings/reminder-media").json() == {"files": []}
+
+
 def test_alarm_media_upload_errors(tmp_path, monkeypatch):
     monkeypatch.setattr("companion.settings_api.MEDIA_MAX_BYTES", 4)
     with app_client(tmp_path, FakeLLM([])) as client:
@@ -1115,8 +1142,10 @@ def test_settings_page_home_assistant_section(tmp_path):
 def test_settings_page_has_ring_media_card(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client:
         page = client.get("/settings").text
-        assert 'id: "alarm-media-card"' in page
+        assert 'cardId: "alarm-media-card"' in page
+        assert 'cardId: "reminder-media-card"' in page
         assert "Ring sounds and videos" in page
+        assert "Reminder pictures" in page
 
 
 def test_alarm_media_concurrent_uploads_get_distinct_names(tmp_path):
