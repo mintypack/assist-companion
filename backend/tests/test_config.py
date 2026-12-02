@@ -517,3 +517,10 @@ def test_home_assistant_media_player_must_be_a_media_player():
         ConfigError, match=r"must be a media_player entity id, like media_player\.spotify"
     ):
         parse_config(minimal(extra={"home_assistant": section}))
+
+
+def test_home_assistant_media_player_is_trimmed():
+    section = {"url": "http://ha:8123", "media_player": "  media_player.spotify \n"}
+    cfg = parse_config(minimal(extra={"home_assistant": section}))
+    assert cfg.home_assistant is not None
+    assert cfg.home_assistant.media_player == "media_player.spotify"

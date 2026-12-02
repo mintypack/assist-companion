@@ -51,7 +51,7 @@ def art_key(picture: str) -> str:
     return hashlib.sha256(picture.encode()).hexdigest()[:16]
 
 
-def media_message(entity: EntityState | None, now: datetime) -> dict[str, Any]:
+def media_message(entity: EntityState | None) -> dict[str, Any]:
     if entity is None:
         return {"type": "media", "state": "none"}
     attributes = entity.attributes
@@ -112,16 +112,17 @@ class MediaService:
         self._dirty = asyncio.Event()
         self._expiry: asyncio.Task[None] | None = None
         self._art: tuple[str, bytes, str] | None = None
+        self._stopped = False
 
     def players(self) -> list[str]:
         return list(self._states)
 
     def message(self) -> dict[str, Any]:
-        return media_message(self.shown, self._now())
+        return media_message(self.shown)
 
     async def run(self, broadcast: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
         client_task = asyncio.create_task(self.client.run())
-        last = _without_position(media_message(None, self._now()))
+        last = _without_position(media_message(None))
         try:
             while True:
                 await self._dirty.wait()
@@ -135,6 +136,7 @@ class MediaService:
                         log.exception("Broadcasting the media state failed")
                 await asyncio.sleep(THROTTLE)
         finally:
+            self._stopped = True
             client_task.cancel()
             if self._expiry is not None:
                 self._expiry.cancel()
@@ -169,6 +171,8 @@ class MediaService:
             log.warning("Home Assistant refused %s: %s", action, exc)
 
     async def art(self, key: str) -> tuple[bytes, str] | None:
+        if self._stopped:
+            return None
         player = self.shown
         picture = player.attributes.get("entity_picture") if player is not None else None
         if not isinstance(picture, str) or not picture or key != art_key(picture):
@@ -189,7 +193,9 @@ class MediaService:
             response = await self._http.get(url, headers=headers, follow_redirects=False)
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            log.warning("Fetching the cover art failed: %r", exc)
+            # The exception text can carry the picture URL, which holds an access token
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            log.warning("Fetching the cover art failed: %s (status %s)", type(exc).__name__, status)
             return None
         content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
         if not content_type.startswith("image/") or content_type == "image/svg+xml":

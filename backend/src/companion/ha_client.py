@@ -79,9 +79,7 @@ class HaClient:
             except _AuthInvalid as exc:
                 token_rejected = True
                 self._log_outcome("auth_invalid", "Home Assistant rejected the token: %s", exc)
-            except (
-                Exception
-            ) as exc:  # Any failure, including bad frames and callback errors, reconnects
+            except Exception as exc:  # Any failure, including bad frames, reconnects
                 self._log_outcome("failed", "Home Assistant connection failed: %r", exc)
             else:
                 self._log_outcome("closed", "Home Assistant connection closed")

@@ -68,12 +68,12 @@ def test_pick_pinned_ignores_others():
 
 
 def test_message_none():
-    assert media_message(None, NOW) == {"type": "media", "state": "none"}
+    assert media_message(None) == {"type": "media", "state": "none"}
 
 
 def test_message_fields_and_can_bits():
     player = entity("media_player.spotify", "playing", **SPOTIFY_ATTRIBUTES)
-    message = media_message(player, NOW)
+    message = media_message(player)
     assert message["type"] == "media"
     assert message["state"] == "playing"
     assert message["entity"] == "media_player.spotify"
@@ -92,11 +92,11 @@ def test_message_fields_and_can_bits():
 
 def test_message_paused_since():
     player = entity("media_player.spotify", "paused", minutes_ago=3, **SPOTIFY_ATTRIBUTES)
-    assert media_message(player, NOW)["paused_since"] == (NOW - timedelta(minutes=3)).isoformat()
+    assert media_message(player)["paused_since"] == (NOW - timedelta(minutes=3)).isoformat()
 
 
 def test_message_missing_attributes_are_null():
-    message = media_message(entity("media_player.x", "playing"), NOW)
+    message = media_message(entity("media_player.x", "playing"))
     for key in ("title", "artist", "album", "art", "duration"):
         assert message[key] is None
     assert message["can"] == {"pause": False, "next": False, "previous": False, "volume": False}
@@ -325,3 +325,26 @@ async def test_art_accepts_only_raster_images(
         async with running(service, sent):
             await wait_for(lambda: service.shown is not None)
             assert await service.art(art_key(picture)) == expected
+
+
+async def test_art_after_run_exited_returns_none(ha_ws: FakeHaServer):
+    ha_ws.set_state("media_player.spotify", "playing", SPOTIFY_ATTRIBUTES, time.time())
+    service, sent = make_service(ha_ws)
+    async with running(service, sent):
+        await wait_for(lambda: service.shown is not None)
+    key = art_key(SPOTIFY_ATTRIBUTES["entity_picture"])
+    assert await service.art(key) is None
+    assert service._http is None
+
+
+async def test_art_failure_log_has_no_url(ha_ws: FakeHaServer, caplog: pytest.LogCaptureFixture):
+    port = free_port()
+    picture = f"http://127.0.0.1:{port}/cover?token=secret-token"
+    attributes = {**SPOTIFY_ATTRIBUTES, "entity_picture": picture}
+    ha_ws.set_state("media_player.spotify", "playing", attributes, time.time())
+    service, sent = make_service(ha_ws)
+    async with running(service, sent):
+        await wait_for(lambda: service.shown is not None)
+        assert await service.art(art_key(picture)) is None
+    assert "secret-token" not in caplog.text
+    assert any("Fetching the cover art failed" in r.getMessage() for r in caplog.records)

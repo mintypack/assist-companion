@@ -93,6 +93,14 @@ async def test_browse_top_level_lines(ha_ws: FakeHaServer):
     assert ha_ws.commands[-1] == {"type": "media_player/browse_media", "entity_id": SPOTIFY}
 
 
+@pytest.mark.parametrize("path", ["", "   "])
+async def test_browse_empty_path_is_top_level(ha_ws: FakeHaServer, path: str):
+    with_two_levels(ha_ws)
+    async with running_tools(ha_ws) as (_, tools):
+        result = await tools["music_browse"].handler({"path": path})
+    assert result == f"Spotify\n- Playlists (open: path={FOLDERS}|{FOLDERS})"
+
+
 async def test_browse_path_opens_folder(ha_ws: FakeHaServer):
     with_two_levels(ha_ws)
     async with running_tools(ha_ws) as (_, tools):

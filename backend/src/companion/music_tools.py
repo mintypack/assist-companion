@@ -54,6 +54,8 @@ def music_tools(media: MediaService) -> list[ToolSpec]:
         path = arguments.get("path")
         content_type = None
         content_id = None
+        if isinstance(path, str) and not path.strip():
+            path = None
         if path is not None:
             if not isinstance(path, str) or PATH_SEPARATOR not in path:
                 return "Error: path must come from music_browse"

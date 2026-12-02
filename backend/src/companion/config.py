@@ -309,7 +309,10 @@ class HomeAssistantConfig(_Strict):
     @field_validator("media_player")
     @classmethod
     def _check_media_player(cls, value: str | None) -> str | None:
-        if value is not None and not value.startswith("media_player."):
+        if value is None:
+            return None
+        value = value.strip()
+        if not value.startswith("media_player."):
             raise ValueError("must be a media_player entity id, like media_player.spotify")
         return value
 
