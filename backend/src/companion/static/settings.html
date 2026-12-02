@@ -499,6 +499,7 @@ const LABELS = {
   "allowed_hosts": "Allowed hosts",
   "home_assistant": "Home Assistant",
   "home_assistant.url": "Home Assistant address",
+  "home_assistant.media_player": "Music player",
 };
 const DESCRIPTIONS = {
   "llm.api_key": "Secret sent as the bearer token. Its value is never shown here.",
@@ -3579,7 +3580,9 @@ function renderHomeAssistant() {
   const errors = state.errors.filter((e) => isHomeAssistantPath(e.path));
   const urlError = errors.filter((e) => ownsPath(urlPath, e.path)).map((e) => e.message).join("; ");
   // Errors on tool lists or other keys this card has no field for
-  const other = errors.filter((e) => e.path !== HA_ID && !ownsPath(urlPath, e.path));
+  const playerPath = HA_ID + ".media_player";
+  const playerError = errors.filter((e) => ownsPath(playerPath, e.path)).map((e) => e.message).join("; ");
+  const other = errors.filter((e) => e.path !== HA_ID && !ownsPath(urlPath, e.path) && !ownsPath(playerPath, e.path));
   nodes.push(testNote(HA_ID), el("section", { class: "card" },
     cardHead("Connection", "The token saves right away"),
     fieldRow({
@@ -3593,6 +3596,19 @@ function renderHomeAssistant() {
         placeholder: "http://homeassistant.local:8123", value: section.url === undefined || section.url === null ? "" : String(section.url),
         "aria-invalid": urlError ? "true" : null,
         oninput: (e) => editDraft(urlPath, e.target.value),
+      }),
+    }),
+    fieldRow({
+      id: "ha-player",
+      label: "Music player",
+      desc: "Pin the music widget to one player, like media_player.spotify. Leave empty to follow whichever player is playing.",
+      changed: !same(section.media_player, getAt(state.saved, playerPath)),
+      error: playerError,
+      control: el("input", {
+        id: "ha-player", class: "input mono" + (playerError ? " invalid" : ""), type: "text", spellcheck: "false",
+        placeholder: "Automatic (the player that is playing)", value: section.media_player === undefined || section.media_player === null ? "" : String(section.media_player),
+        "aria-invalid": playerError ? "true" : null,
+        oninput: (e) => editDraft(playerPath, e.target.value.trim() === "" ? undefined : e.target.value),
       }),
     }),
     haTokenRow(errors.filter((e) => e.path === HA_ID)),

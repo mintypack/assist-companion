@@ -164,6 +164,30 @@ def test_put_config_writes_yaml_and_reloads(tmp_path):
         assert body["config"] == data and body["errors"] == []
 
 
+def test_put_config_round_trips_media_player(tmp_path, monkeypatch):
+    monkeypatch.setenv("HA_TOKEN", "token")
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    ha = {"url": "http://ha.local:8123", "media_player": "media_player.spotify"}
+    with client:
+        r = client.put("/api/settings/config", json={"config": config_data(home_assistant=ha)})
+        assert r.status_code == 200
+        assert yaml.safe_load(paths.config.read_text())["home_assistant"] == ha
+        assert r.json()["config"]["home_assistant"] == ha
+
+
+def test_put_invalid_media_player_returns_field_error(tmp_path):
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    ha = {"url": "http://ha.local:8123", "media_player": "light.kitchen"}
+    with client:
+        before_text = paths.config.read_text()
+        r = client.put("/api/settings/config", json={"config": config_data(home_assistant=ha)})
+        assert r.status_code == 400
+        [error] = r.json()["errors"]
+        assert error["path"] == "home_assistant.media_player"
+        assert "must be a media_player entity id" in error["message"]
+        assert paths.config.read_text() == before_text
+
+
 def test_put_invalid_config_returns_field_errors_and_keeps_file(tmp_path):
     client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
     with client:
@@ -1083,6 +1107,7 @@ def test_settings_page_home_assistant_section(tmp_path):
             "Managed in the Home Assistant section",
             "Test connection",
             "/api/settings/home-assistant/test",
+            "Automatic (the player that is playing)",
         ):
             assert text in page
 
