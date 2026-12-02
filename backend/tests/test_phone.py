@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 import pytest
@@ -85,9 +86,12 @@ async def test_policy_without_sender_returns_false() -> None:
 
 
 @pytest.mark.anyio
-async def test_policy_returns_false_on_phone_error() -> None:
+async def test_policy_returns_false_on_phone_error(caplog: pytest.LogCaptureFixture) -> None:
     policy = PhonePolicy(FakeSender(PhoneError("no")), frozenset())
-    assert await policy.notify("timer", "Timer", "x") is False
+    with caplog.at_level(logging.INFO, logger="companion.phone"):
+        assert await policy.notify("timer", "Timer", "x") is False
+    # The caller warns once per reminder, so the policy only logs at info
+    assert [record.levelno for record in caplog.records] == [logging.INFO]
 
 
 @pytest.mark.anyio

@@ -55,7 +55,7 @@ class PhonePolicy:
         try:
             await self._sender.send(title, text, kind in self._high)
         except PhoneError as exc:
-            log.warning("phone notification failed (%s): %s", kind, exc)
+            log.info("phone notification failed (%s): %s", kind, exc)
             return False
         except Exception:
             log.exception("unexpected phone notification error (%s)", kind)
