@@ -214,3 +214,11 @@ describe("QuietPanel sidebar", () => {
     expect(shown(".quiet-sidebar")).toBe(true);
   });
 });
+
+describe("QuietPanel layout", () => {
+  it("keeps quiet mode in its own section", () => {
+    const section = find(".quick-section");
+    expect(section?.querySelector(".quiet-switch")).not.toBeNull();
+    expect(section?.querySelectorAll(".quiet-chip")).toHaveLength(4);
+  });
+});

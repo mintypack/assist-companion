@@ -87,16 +87,21 @@ export class QuietPanel {
     );
     this.toggle.append(el("span", { class: "quiet-knob" }));
     this.toggle.addEventListener("click", () => this.send(this.state?.on !== true));
+    // Each setting is its own section, so later ones stay apart from quiet mode.
     this.panel.append(
       el("h2", { class: "quiet-heading", text: "Quick settings" }),
       el(
-        "div",
-        { class: "quiet-row" },
-        el("span", { class: "quiet-label" }, moon(), "Quiet mode"),
-        this.toggle,
+        "section",
+        { class: "quick-section" },
+        el(
+          "div",
+          { class: "quiet-row" },
+          el("span", { class: "quiet-label" }, moon(), "Quiet mode"),
+          this.toggle,
+        ),
+        this.stateLine,
+        el("div", { class: "quiet-chips" }, chips),
       ),
-      this.stateLine,
-      el("div", { class: "quiet-chips" }, chips),
     );
     this.panel.addEventListener("pointerdown", (event) => {
       this.pressX = (event as PointerEvent).clientX;
