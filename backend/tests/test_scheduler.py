@@ -301,22 +301,6 @@ async def test_non_important_repeating_moves_to_next_time(s: Setup) -> None:
 
 
 @pytest.mark.anyio
-async def test_important_reminder_rings_after_spoken(s: Setup) -> None:
-    item = s.store.create("leave for airport", in_minutes=5, important=True)
-    s.clock.advance(minutes=5)
-    s.delivery.results = ["told"]
-    async with s.running():
-        await wait_for(lambda: {"type": "alarm", "id": item.id} in s.turns.messages)
-        await settle()
-    after = s.store.get(item.id)
-    assert after is not None
-    assert after.status == "ringing"
-    assert after.rang_at == s.clock.now
-    assert len(s.delivery.tries) == 1
-    assert s.turns.announced == []
-
-
-@pytest.mark.anyio
 async def test_try_gets_the_fixed_line(s: Setup) -> None:
     single = s.store.create("call mom", in_minutes=5)
     s.clock.advance(minutes=5)
@@ -410,23 +394,6 @@ async def test_tries_are_spaced_from_their_start(s: Setup) -> None:
 
 
 @pytest.mark.anyio
-async def test_phone_accepted_important_is_done_not_ringing(s: Setup) -> None:
-    item = s.store.create("pills", repeat=Repeat(times=("10:05",), days=()), important=True)
-    s.clock.advance(minutes=5)
-    async with s.running():
-        await miss_until_phone(s)
-        await wait_for(lambda: s.phone.sent != [])
-        await wait_for(lambda: s.store.get(item.id).done_on is not None)  # type: ignore[union-attr]
-        await settle()
-        assert not any(delivering(s).values())
-    assert s.phone.sent == [("important", "Reminder", "pills")]
-    after = s.store.get(item.id)
-    assert after is not None
-    assert (after.status, after.due) == ("pending", local(2026, 12, 2, 10, 5))
-    assert {"type": "alarm", "id": item.id} not in s.turns.messages
-
-
-@pytest.mark.anyio
 async def test_phone_accepted_reminder_advances(s: Setup) -> None:
     item = s.store.create("pills", repeat=Repeat(times=("10:05",), days=()))
     s.clock.advance(minutes=5)
@@ -462,20 +429,6 @@ async def test_phone_failure_keeps_reminder_and_warns_once(
     assert len(s.phone.sent) == 3
     warnings = [r for r in caplog.records if "phone" in r.getMessage()]
     assert len(warnings) == 1
-
-
-@pytest.mark.anyio
-async def test_told_important_rings(s: Setup) -> None:
-    item = s.store.create("leave now", in_minutes=5, important=True)
-    s.clock.advance(minutes=5)
-    s.delivery.results = ["missed", "told"]
-    async with s.running():
-        await wait_for(lambda: len(s.delivery.tries) == 1)
-        s.clock.advance(minutes=5)
-        await wait_for(lambda: {"type": "alarm", "id": item.id} in s.turns.messages)
-    after = s.store.get(item.id)
-    assert after is not None and after.status == "ringing"
-    assert s.phone.sent == []
 
 
 @pytest.mark.anyio
@@ -823,33 +776,6 @@ async def test_unwritable_file_does_not_repeat_a_heard_reminder(
     assert len(s.delivery.tries) == 1
 
 
-@pytest.mark.anyio
-async def test_unwritable_file_rings_important_reminder_once_written(
-    s: Setup, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    item = s.store.create("leave now", in_minutes=5, important=True)
-    s.clock.advance(minutes=5)
-    s.delivery.results = ["told"] * 2
-    broken = True
-    real_write = reminders.write_atomic
-
-    def write(path: Path, text: str) -> None:
-        if broken:
-            raise OSError("read-only file system")
-        real_write(path, text)
-
-    monkeypatch.setattr(reminders, "write_atomic", write)
-    async with s.running():
-        await wait_for(lambda: len(s.delivery.tries) == 1)
-        await settle()
-        assert {"type": "alarm", "id": item.id} not in s.turns.messages
-        broken = False
-        await wait_for(lambda: {"type": "alarm", "id": item.id} in s.turns.messages)
-    assert len(s.delivery.tries) == 1
-    after = s.store.get(item.id)
-    assert after is not None and after.status == "ringing"
-
-
 def quiet_messages(s: Setup) -> list[dict[str, Any]]:
     return [m for m in s.turns.messages if m["type"] == "quiet"]
 
@@ -1012,8 +938,50 @@ async def test_pending_summary_stops_when_its_items_were_taken(s: Setup) -> None
         assert len(s.turns.proactive) == calls
 
 
+FAILED_TURN = ProactiveOutcome(heard=False, failed=True, device=STAGE)
+
+
 @pytest.mark.anyio
-async def test_important_reminder_rings_at_once_while_quiet(s: Setup) -> None:
+async def test_important_reminder_rings_at_due_like_a_timer(s: Setup) -> None:
+    item = s.store.create("leave for airport", in_minutes=5, important=True)
+    s.clock.advance(minutes=5)
+    async with s.running():
+        await wait_for(lambda: {"type": "alarm", "id": item.id} in s.turns.messages)
+        await wait_for(lambda: len(s.turns.proactive) == 1)
+        await settle()
+    after = s.store.get(item.id)
+    assert after is not None
+    assert after.status == "ringing"
+    assert after.rang_at == s.clock.now
+    assert s.delivery.tries == []
+    assert note_ids(s.turns.proactive[0]) == [item.id]
+    assert s.turns.announced == []
+
+
+@pytest.mark.anyio
+async def test_important_reminder_speech_retried_while_busy(s: Setup) -> None:
+    s.store.create("leave", in_minutes=5, important=True)
+    s.clock.advance(minutes=5)
+    s.turns.proactive_answers = [None, None]
+    async with s.running():
+        await wait_for(lambda: len(s.turns.proactive) == 3)
+        await settle()
+    assert len(s.turns.proactive) == 3
+
+
+@pytest.mark.anyio
+async def test_important_reminder_failed_turn_gets_the_fixed_line(s: Setup) -> None:
+    item = s.store.create("leave", in_minutes=5, important=True)
+    s.clock.advance(minutes=5)
+    s.turns.proactive_answers = [FAILED_TURN]
+    async with s.running():
+        await wait_for(lambda: len(s.turns.announced) == 1)
+        await settle()
+    assert s.turns.announced == [("Reminder: leave", f'[Reminder due, id {item.id}] "leave"')]
+
+
+@pytest.mark.anyio
+async def test_important_reminder_rings_silently_while_quiet(s: Setup) -> None:
     important = s.store.create("leave", in_minutes=5, important=True)
     normal = s.store.create("water plants", in_minutes=5)
     s.clock.advance(minutes=5)
@@ -1026,3 +994,30 @@ async def test_important_reminder_rings_at_once_while_quiet(s: Setup) -> None:
     assert s.store.get(important.id).status == "ringing"  # type: ignore[union-attr]
     assert note_ids(s.delivery.tries[0][0]) == [normal.id]
     assert s.delivery.silents == [True]
+    assert s.turns.proactive == []
+    assert s.turns.announced == []
+
+
+@pytest.mark.anyio
+async def test_unwritable_file_rings_important_reminder_once_written(
+    s: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = s.store.create("leave now", in_minutes=5, important=True)
+    s.clock.advance(minutes=5)
+    broken = True
+    real_write = reminders.write_atomic
+
+    def write(path: Path, text: str) -> None:
+        if broken:
+            raise OSError("read-only file system")
+        real_write(path, text)
+
+    monkeypatch.setattr(reminders, "write_atomic", write)
+    async with s.running():
+        await settle()
+        assert {"type": "alarm", "id": item.id} not in s.turns.messages
+        broken = False
+        await wait_for(lambda: {"type": "alarm", "id": item.id} in s.turns.messages)
+    after = s.store.get(item.id)
+    assert after is not None and after.status == "ringing"
+    assert s.delivery.tries == []

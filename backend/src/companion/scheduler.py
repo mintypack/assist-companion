@@ -88,14 +88,14 @@ def _timer_line(text: str) -> str:
 class ReminderScheduler:
     """Fires due timers and reminders from the store, one wake-up at a time.
 
-    Timers ring and get a fixed line. Due reminders are delivered together in
-    tries until the owner confirms them, and go to the phone after MAX_TRIES
-    missed tries; an important one rings once told. A ringing item stops by
-    itself after RING_TIMEOUT and goes to the phone. A hand edit of the file is
-    noticed on the next wake-up.
+    Timers and important reminders ring when due: a timer gets a fixed line, an
+    important reminder a turn in which Nova tells it. Other due reminders are
+    delivered together in tries until the owner confirms them, and go to the phone
+    after MAX_TRIES missed tries. A ringing item stops by itself after RING_TIMEOUT
+    and goes to the phone. A hand edit of the file is noticed on the next wake-up.
 
-    While quiet mode is on, tries are silent and timers get no line; what goes to
-    the phone meanwhile is summed up in one turn after quiet mode ends.
+    While quiet mode is on, tries are silent and ringing items are not spoken; what
+    goes to the phone meanwhile is summed up in one turn after quiet mode ends.
     """
 
     def __init__(
@@ -142,9 +142,9 @@ class ReminderScheduler:
         self._tries: dict[tuple[str, datetime], int] = {}
         # (id, due) of reminders whose phone notification failed and was logged
         self._phone_warned: set[tuple[str, datetime]] = set()
-        # Reminders told to the owner (True: through the phone) whose store update failed,
-        # by (id, due); they are never told again, only written again until the store accepts it
-        self._delivered: dict[tuple[str, datetime], bool] = {}
+        # Reminders told to the owner whose store update failed, by (id, due); they are never
+        # told again, only written again until the store accepts it
+        self._delivered: set[tuple[str, datetime]] = set()
         # (id, due) of the reminders the running delivery is telling, shown as a card
         self._delivering: set[tuple[str, datetime]] = set()
         # Set when the owner confirms the running delivery
@@ -387,16 +387,16 @@ class ReminderScheduler:
         live = {(item.id, item.due) for item in items}
         self._tries = {key: count for key, count in self._tries.items() if key in live}
         self._phone_warned &= live
-        self._delivered = {key: phoned for key, phoned in self._delivered.items() if key in live}
+        self._delivered &= live
         delays = [self._max_sleep_s]
         if quiet_ends is not None:
             delays.append(quiet_ends)
         for item in items:
             if (item.id, item.due) in self._delivered:
-                await self._settle_again(item, self._delivered[(item.id, item.due)])
+                await self._settle_again(item)
                 delays.append(self._retry_s)
-            elif item.kind == "timer" and _is_due(item, now):
-                await self._ring_timer(item)
+            elif (item.kind == "timer" or item.important) and _is_due(item, now):
+                await self._ring(item)
             elif item.status == "ringing" and item.rang_at is not None:
                 ends = item.rang_at + RING_TIMEOUT
                 if ends <= now:
@@ -415,21 +415,25 @@ class ReminderScheduler:
         return max(min(delays), 0)
 
     def _waiting_reminder(self, item: Reminder, now: datetime) -> bool:
-        """A due reminder that still has to be told."""
+        """A due reminder that still has to be told; important ones ring instead."""
         told = (item.id, item.due) in self._delivered
-        return item.kind == "reminder" and _is_due(item, now) and not told
+        return item.kind == "reminder" and not item.important and _is_due(item, now) and not told
 
-    async def _ring_timer(self, item: Reminder) -> None:
+    async def _ring(self, item: Reminder) -> None:
+        """Ring a due timer or important reminder and have it spoken."""
         try:
             self._store.ring(item.id)
         except ReminderError as exc:
-            logger.warning("Cannot ring timer %s: %s", item.id, exc)
+            logger.warning("Cannot ring %s %s: %s", item.kind, item.id, exc)
             return
         # The line starts before the broadcast, so a failing broadcast cannot silence it
         previous = self._announcers.get(item.id)
         if previous is not None:
             previous.cancel()
-        task = asyncio.create_task(self._announce_timer(item), name="timer-line")
+        if item.kind == "timer":
+            task = asyncio.create_task(self._announce_timer(item), name="timer-line")
+        else:
+            task = asyncio.create_task(self._announce_reminder(item), name="reminder-line")
         self._announcers[item.id] = task
         task.add_done_callback(_log_failure)
         task.add_done_callback(lambda done: self._forget_announcer(item.id, done))
@@ -443,19 +447,38 @@ class ReminderScheduler:
         """Speak the timer line once, retrying while the timer is still ringing."""
         line = _timer_line(timer.text)
         note = _timer_note(timer)
-        while True:
-            try:
-                current = self._store.get(timer.id)
-            except ReminderError:
-                current = timer
-            if current is None or current.status != "ringing" or self._is_quiet():
-                return
+        while self._still_ringing(timer):
             try:
                 outcome = await self._turns.announce(line, note)
                 if outcome is not None and outcome.heard:
                     return
             except Exception:
                 logger.exception("Timer line failed")
+            await asyncio.sleep(self._retry_s)
+
+    def _still_ringing(self, item: Reminder) -> bool:
+        """Whether the item still rings and may be spoken (quiet mode is off)."""
+        try:
+            current = self._store.get(item.id)
+        except ReminderError:
+            current = item
+        return current is not None and current.status == "ringing" and not self._is_quiet()
+
+    async def _announce_reminder(self, item: Reminder) -> None:
+        """Have Nova tell a ringing important reminder once, retrying while it still rings.
+
+        A failed turn falls back to the fixed line.
+        """
+        note = _note([item])
+        while self._still_ringing(item):
+            try:
+                outcome = await self._turns.run_proactive(note, self._grace_s)
+                if outcome is not None and outcome.failed:
+                    outcome = await self._turns.announce(_fallback_line([item]), note)
+                if outcome is not None and outcome.heard:
+                    return
+            except Exception:
+                logger.exception("Reminder line failed")
             await asyncio.sleep(self._retry_s)
 
     def _advance(self, id: str) -> bool:
@@ -503,13 +526,6 @@ class ReminderScheduler:
                 if confirmed.is_set():
                     # A confirmation covers only the reminders the card showed
                     batch = [item for item in batch if (item.id, item.due) in self._delivering]
-                if self._is_quiet():
-                    # In quiet mode an important reminder rings (one chime) at once instead of
-                    # first showing a silent reminder card; Done or Snooze confirms it
-                    important = [item for item in batch if item.important]
-                    if important:
-                        await self._finish(important)
-                        batch = [item for item in batch if not item.important]
                 self._mark_delivering({(item.id, item.due) for item in batch})
                 if not batch:
                     return
@@ -562,13 +578,12 @@ class ReminderScheduler:
                 await self._send_to_phone(item)
 
     async def _send_to_phone(self, item: Reminder) -> None:
-        """Send a reminder to the phone; once accepted it counts as told, an important one as done.
+        """Send a reminder to the phone; once accepted it counts as told.
 
         A failure is logged once per due time; the next missed try sends it again.
         """
         key = (item.id, item.due)
-        kind = "important" if item.important else "reminder"
-        if not await self._phone.notify(kind, "Reminder", item.text):
+        if not await self._phone.notify("reminder", "Reminder", item.text):
             if key not in self._phone_warned:
                 self._phone_warned.add(key)
                 logger.warning("Reminder %s could not go to the phone, trying again", item.id)
@@ -578,10 +593,10 @@ class ReminderScheduler:
         self._hold("reminder", item.text)
         for current in self._unchanged([item]):
             try:
-                await self._settle(current, phoned=True)
+                self._store.advance(current.id)
             except ReminderError as exc:
                 logger.warning("Cannot update reminder %s sent to the phone: %s", item.id, exc)
-                self._delivered[key] = True
+                self._delivered.add(key)
 
     def _count_try(self, item: Reminder) -> int:
         key = (item.id, item.due)
@@ -599,37 +614,23 @@ class ReminderScheduler:
         return kept
 
     async def _finish(self, batch: list[Reminder]) -> None:
-        """Ring the important reminders and move the others on, unless they changed meanwhile."""
+        """Move the told reminders on, unless they changed meanwhile."""
         for item in self._unchanged(batch):
             self._tries.pop((item.id, item.due), None)
             try:
-                await self._settle(item, phoned=False)
+                self._store.advance(item.id)
             except ReminderError as exc:
                 logger.warning("Cannot update told reminder %s, retrying: %s", item.id, exc)
-                self._delivered[(item.id, item.due)] = False
+                self._delivered.add((item.id, item.due))
 
-    async def _settle(self, item: Reminder, phoned: bool) -> None:
-        """A told reminder: ring an important one, move the others on; raises ReminderError.
-
-        An important one sent to the phone is done instead of ringing.
-        """
-        if phoned and item.important:
-            self._store.done(item.id)
-            return
-        if not item.important:
-            self._store.advance(item.id)
-            return
-        self._store.ring(item.id)
-        await self._turns.broadcast({"type": "alarm", "id": item.id})
-
-    async def _settle_again(self, item: Reminder, phoned: bool) -> None:
+    async def _settle_again(self, item: Reminder) -> None:
         """Retry the store update of a told reminder; it was logged when it first failed."""
         try:
-            await self._settle(item, phoned)
+            self._store.advance(item.id)
         except ReminderError as exc:
             logger.debug("Told reminder %s still not updated: %s", item.id, exc)
             return
-        self._delivered.pop((item.id, item.due), None)
+        self._delivered.discard((item.id, item.due))
 
 
 def _log_failure(task: asyncio.Task[Any]) -> None:
