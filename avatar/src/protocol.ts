@@ -178,13 +178,6 @@ export interface AlarmMessage {
   id: string;
 }
 
-export interface NotifyMessage {
-  type: "notify";
-  kind: "reminder" | "timer";
-  ids: string[];
-  texts: string[];
-}
-
 export interface CharacterMessage {
   type: "character";
   id: string;
@@ -239,7 +232,6 @@ export type ServerMessage =
   | Transcript
   | RemindersMessage
   | AlarmMessage
-  | NotifyMessage
   | CharacterMessage
   | MediaMessage;
 

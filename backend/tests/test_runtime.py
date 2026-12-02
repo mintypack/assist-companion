@@ -465,7 +465,6 @@ async def test_unsubscribed_listener_is_forgotten(tmp_path):
     assert await runner.start_utterance(b) is True
 
 
-NOTIFY = {"type": "reminder", "id": "r1"}
 NOTE = '[Timer done, id r3] "stove"'
 
 
@@ -475,17 +474,16 @@ def segment_texts(client: FakeClient) -> list[str]:
 
 @pytest.mark.anyio
 async def test_run_proactive_speaks_on_last_used_stage_only(tmp_path):
-    runner, text_msgs = runner_with(tmp_path, hello_replies(2), FakeSynthesizer())
+    runner, _ = runner_with(tmp_path, hello_replies(2), FakeSynthesizer())
     a, b = FakeClient(), FakeClient()
     runner.subscribe(a)
     runner.subscribe(b)
     await runner.submit("hi", b)
     await wait_for(lambda: IDLE in b.messages)
     finished_a, finished_b = len(a.messages), len(b.messages)
-    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
+    outcome = await runner.run_proactive("Remind me", grace_s=0)
     assert outcome == ProactiveOutcome(heard=True, failed=False, device=b)
-    assert NOTIFY in text_msgs and NOTIFY in a.messages and NOTIFY in b.messages
-    assert b.messages[finished_b:][:2] == [NOTIFY, STOP]
+    assert b.messages[finished_b] == STOP
     assert segment_texts(b) == ["Hello.", "Hello."]
     assert all(msg["type"] != "segment" for msg in a.messages[finished_a:])
     assert b.messages[-1] == IDLE
@@ -496,9 +494,9 @@ async def test_run_proactive_falls_back_to_any_stage(tmp_path):
     runner, _ = runner_with(tmp_path, hello_replies(1))
     device = FakeClient()
     runner.subscribe(device)
-    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
+    outcome = await runner.run_proactive("Remind me", grace_s=0)
     assert outcome == ProactiveOutcome(heard=True, failed=False, device=device)
-    assert device.messages[:2] == [NOTIFY, THINKING]
+    assert device.messages[0] == THINKING
     assert segment_texts(device) == ["Hello."]
 
 
@@ -511,7 +509,7 @@ async def test_run_proactive_prefers_app_stage_over_recently_used_browser(tmp_pa
     runner.subscribe(browser)
     await runner.submit("hi", browser)
     await wait_for(lambda: IDLE in browser.messages)
-    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
+    outcome = await runner.run_proactive("Remind me", grace_s=0)
     assert outcome is not None and outcome.heard
     assert segment_texts(app) == ["Hello."]
     assert segment_texts(browser) == ["Hello."]
@@ -525,7 +523,7 @@ async def test_run_proactive_uses_browser_stage_when_no_app(tmp_path):
     runner.subscribe(other)
     await runner.submit("hi", used)
     await wait_for(lambda: IDLE in used.messages)
-    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
+    outcome = await runner.run_proactive("Remind me", grace_s=0)
     assert outcome is not None and outcome.heard
     assert segment_texts(used) == ["Hello.", "Hello."]
     assert segment_texts(other) == []
@@ -535,21 +533,19 @@ async def test_run_proactive_uses_browser_stage_when_no_app(tmp_path):
 async def test_run_proactive_returns_none_when_busy_listening_in_grace_or_no_stage(tmp_path):
     gate = asyncio.Event()
     llm = FakeLLM([[TextDelta("Wait"), Pause(gate)], [Completion("Hi.", [])]])
-    runner, text_msgs = runner_with(
-        tmp_path, llm, clock=ticking_clock(), transcriber=FakeTranscriber("hi")
-    )
-    assert await runner.run_proactive("Remind me", NOTIFY, grace_s=0) is None
+    runner, _ = runner_with(tmp_path, llm, clock=ticking_clock(), transcriber=FakeTranscriber("hi"))
+    assert await runner.run_proactive("Remind me", grace_s=0) is None
     device = FakeClient()
     runner.subscribe(device)
     await runner.submit("hi", device)
     await wait_for(lambda: {"type": "reply_text", "delta": "Wait"} in device.messages)
-    assert await runner.run_proactive("Remind me", NOTIFY, grace_s=0) is None
+    assert await runner.run_proactive("Remind me", grace_s=0) is None
     gate.set()
     await wait_for(lambda: IDLE in device.messages)
-    assert await runner.run_proactive("Remind me", NOTIFY, grace_s=60) is None
+    assert await runner.run_proactive("Remind me", grace_s=60) is None
     assert await runner.start_utterance(device) is True
-    assert await runner.run_proactive("Remind me", NOTIFY, grace_s=0) is None
-    assert NOTIFY not in text_msgs and NOTIFY not in device.messages
+    assert await runner.run_proactive("Remind me", grace_s=0) is None
+    assert len(llm.stream_calls) == 1
 
 
 @pytest.mark.anyio
@@ -559,7 +555,7 @@ async def test_run_proactive_cancelled_before_any_segment_is_not_heard(tmp_path)
     runner, _ = runner_with(tmp_path, llm, transcriber=FakeTranscriber("hi"))
     device = FakeClient()
     runner.subscribe(device)
-    proactive = asyncio.create_task(runner.run_proactive("Remind me", NOTIFY, grace_s=0))
+    proactive = asyncio.create_task(runner.run_proactive("Remind me", grace_s=0))
     await wait_for(lambda: THINKING in device.messages)
     assert await runner.start_utterance(device) is True
     assert await proactive == ProactiveOutcome(heard=False, failed=False, device=device)
@@ -573,7 +569,7 @@ async def test_run_proactive_cancelled_after_a_segment_is_heard(tmp_path):
     runner, _ = runner_with(tmp_path, llm, transcriber=FakeTranscriber("hi"))
     device = FakeClient()
     runner.subscribe(device)
-    proactive = asyncio.create_task(runner.run_proactive("Remind me", NOTIFY, grace_s=0))
+    proactive = asyncio.create_task(runner.run_proactive("Remind me", grace_s=0))
     await wait_for(lambda: segment_texts(device) == ["Hello there."])
     assert await runner.start_utterance(device) is True
     assert await proactive == ProactiveOutcome(heard=True, failed=False, device=device)
@@ -586,7 +582,7 @@ async def test_run_proactive_llm_error_is_failed_and_not_heard(tmp_path):
     runner, text_msgs = runner_with(tmp_path, llm)
     device = FakeClient()
     runner.subscribe(device)
-    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
+    outcome = await runner.run_proactive("Remind me", grace_s=0)
     assert outcome == ProactiveOutcome(heard=False, failed=True, device=device)
     assert {"type": "error", "message": "LLM down"} in text_msgs
 
@@ -604,7 +600,7 @@ async def test_run_proactive_device_gone_mid_turn_is_not_heard(tmp_path):
 
     device = DroppingClient()
     runner.subscribe(device)
-    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
+    outcome = await runner.run_proactive("Remind me", grace_s=0)
     assert outcome == ProactiveOutcome(heard=False, failed=False, device=device)
     assert segment_texts(device) == ["Hello there."]
 
@@ -675,26 +671,31 @@ async def test_cancelled_announcement_gets_one_stop_then_idle(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_run_proactive_skips_stage_whose_notify_failed(tmp_path):
-    runner, text_msgs = runner_with(tmp_path, hello_replies(1))
+async def test_run_proactive_skips_stage_whose_stop_failed(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(2), FakeSynthesizer())
     healthy = FakeClient()
-    broken = FakeClient(app=True, fail=True)
+    broken = FakeClient(app=True)
     runner.subscribe(healthy)
     runner.subscribe(broken)
-    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
+    await runner.submit("hi", broken)
+    await wait_for(lambda: IDLE in broken.messages)
+    broken.fail = True
+    outcome = await runner.run_proactive("Remind me", grace_s=0)
     assert outcome == ProactiveOutcome(heard=True, failed=False, device=healthy)
     assert segment_texts(healthy) == ["Hello."]
-    assert NOTIFY in text_msgs
 
 
 @pytest.mark.anyio
-async def test_run_proactive_returns_none_when_every_stage_failed_notify(tmp_path):
-    llm = FakeLLM([])
-    runner, text_msgs = runner_with(tmp_path, llm)
-    runner.subscribe(FakeClient(fail=True))
-    assert await runner.run_proactive("Remind me", NOTIFY, grace_s=0) is None
-    assert NOTIFY in text_msgs and THINKING not in text_msgs
-    assert llm.stream_calls == []
+async def test_run_proactive_returns_none_when_every_stage_failed_stop(tmp_path):
+    llm = hello_replies(1)
+    runner, _ = runner_with(tmp_path, llm, FakeSynthesizer())
+    device = FakeClient()
+    runner.subscribe(device)
+    await runner.submit("hi", device)
+    await wait_for(lambda: IDLE in device.messages)
+    device.fail = True
+    assert await runner.run_proactive("Remind me", grace_s=0) is None
+    assert len(llm.stream_calls) == 1
 
 
 @pytest.mark.anyio
@@ -765,10 +766,10 @@ async def test_run_proactive_grace_counts_from_estimated_playback_end(tmp_path):
     clock = ManualClock()
     runner, device = await finished_long_reply(tmp_path, clock)
     clock.now = 31.9
-    assert await runner.run_proactive("Remind me", NOTIFY, grace_s=20) is None
+    assert await runner.run_proactive("Remind me", grace_s=20) is None
     assert STOP not in device.messages
     clock.now = 32.0
-    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=20)
+    outcome = await runner.run_proactive("Remind me", grace_s=20)
     assert outcome == ProactiveOutcome(heard=True, failed=False, device=device)
 
 
@@ -1215,7 +1216,7 @@ async def test_runtime_missing_ha_token_skips_media_only(tmp_path):
 async def device_confirm(runner: TurnRunner, device: FakeClient) -> asyncio.Event:
     """Run a proactive turn on device with a confirm event; return the event."""
     confirm = asyncio.Event()
-    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0, confirm=confirm)
+    outcome = await runner.run_proactive("Remind me", grace_s=0, confirm=confirm)
     assert outcome is not None and outcome.device is device
     return confirm
 
@@ -1387,7 +1388,7 @@ async def test_confirmation_live_while_turn_runs(tmp_path):
     device = FakeClient()
     runner.subscribe(device)
     confirm = asyncio.Event()
-    proactive = asyncio.create_task(runner.run_proactive("Remind me", NOTIFY, 0, confirm))
+    proactive = asyncio.create_task(runner.run_proactive("Remind me", 0, confirm))
     await wait_for(lambda: {"type": "reply_text", "delta": "Wait"} in device.messages)
     assert not confirm.is_set()
     await say(runner, device)

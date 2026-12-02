@@ -1,7 +1,7 @@
 """One try at telling due reminders, counted as told only when the owner confirms."""
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from companion.voice import Client
 
@@ -18,7 +18,6 @@ class DeliveryTurns(Protocol):
     async def run_proactive(
         self,
         text: str,
-        notify: dict[str, Any],
         grace_s: float,
         confirm: asyncio.Event | None = None,
     ) -> "ProactiveOutcome | None": ...
@@ -40,7 +39,6 @@ class ReminderDelivery:
     async def attempt(
         self,
         note: str,
-        notify: dict[str, Any],
         line: str,
         grace_s: float,
         confirmed: asyncio.Event,
@@ -58,7 +56,7 @@ class ReminderDelivery:
         # The stage confirms through an event of this try only, so a registration left
         # behind by a failing turn cannot confirm the reminders later
         woke = asyncio.Event()
-        outcome = await self._turns.run_proactive(note, notify, grace_s, confirm=woke)
+        outcome = await self._turns.run_proactive(note, grace_s, confirm=woke)
         if outcome is None:
             return "busy"
         devices = [outcome.device]

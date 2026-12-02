@@ -306,7 +306,7 @@ class ReminderScheduler:
         except ReminderError as exc:
             logger.warning("Cannot ring timer %s: %s", item.id, exc)
             return
-        # The line starts before the broadcasts, so a failing broadcast cannot silence it
+        # The line starts before the broadcast, so a failing broadcast cannot silence it
         previous = self._announcers.get(item.id)
         if previous is not None:
             previous.cancel()
@@ -314,9 +314,6 @@ class ReminderScheduler:
         self._announcers[item.id] = task
         task.add_done_callback(_log_failure)
         task.add_done_callback(lambda done: self._forget_announcer(item.id, done))
-        await self._turns.broadcast(
-            {"type": "notify", "kind": "timer", "ids": [item.id], "texts": [item.text]}
-        )
         await self._turns.broadcast({"type": "alarm", "id": item.id})
 
     def _forget_announcer(self, id: str, task: asyncio.Task[None]) -> None:
@@ -415,7 +412,7 @@ class ReminderScheduler:
         """One delivery try; a failing one counts as missed."""
         try:
             return await self._delivery.attempt(
-                _note(batch), self._notify(batch), _fallback_line(batch), self._grace_s, confirmed
+                _note(batch), _fallback_line(batch), self._grace_s, confirmed
             )
         except Exception:
             logger.exception("Reminder try failed")
@@ -452,14 +449,6 @@ class ReminderScheduler:
             except ReminderError as exc:
                 logger.warning("Cannot update reminder %s sent to the phone: %s", item.id, exc)
                 self._delivered[key] = True
-
-    def _notify(self, batch: list[Reminder]) -> dict[str, Any]:
-        return {
-            "type": "notify",
-            "kind": "reminder",
-            "ids": [item.id for item in batch],
-            "texts": [item.text for item in batch],
-        }
 
     def _count_try(self, item: Reminder) -> int:
         key = (item.id, item.due)

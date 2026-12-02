@@ -450,16 +450,14 @@ class TurnRunner:
     async def run_proactive(
         self,
         text: str,
-        notify: dict[str, Any],
         grace_s: float,
         confirm: asyncio.Event | None = None,
     ) -> ProactiveOutcome | None:
         """Run a turn the backend starts on one stage; None when it is not a good moment.
 
-        notify goes to every client first. The turn is the current task, so a
-        wake word or a new message cancels it like any other turn. grace_s counts
-        from the end of the last activity, which for a spoken reply is when its
-        audio should finish playing.
+        The turn is the current task, so a wake word or a new message cancels it
+        like any other turn. grace_s counts from the end of the last activity,
+        which for a spoken reply is when its audio should finish playing.
 
         confirm is set when the chosen device sends cancel or an utterance whose
         transcript is not empty, from before the turn starts until
@@ -470,9 +468,8 @@ class TurnRunner:
                 return None
             if self._proactive_device() is None:
                 return None
-            await self._broadcast(notify)
             await self.cancel()
-            # A stage whose notify or stop failed was unsubscribed, so the choice comes after
+            # A stage whose stop failed was unsubscribed, so the choice comes after
             device = self._proactive_device()
             if device is None:
                 return None

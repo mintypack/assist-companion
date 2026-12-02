@@ -330,7 +330,7 @@ describe("Stage notices", () => {
 });
 
 describe("Stage reminders", () => {
-  it("routes reminders to the board, ignores alarm and timer notify, and sends Done", async () => {
+  it("routes reminders to the board, ignores alarm, and sends Done", async () => {
     // The ring's media list never arrives, so it stays silent.
     vi.stubGlobal("fetch", () => new Promise(() => {}));
     const sent: unknown[] = [];

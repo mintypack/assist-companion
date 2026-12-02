@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -27,6 +28,11 @@ UNHEARD = ProactiveOutcome(heard=False, failed=False, device=STAGE)
 
 def local(y, mo, d, h, mi):
     return datetime(y, mo, d, h, mi, tzinfo=TZ)
+
+
+def note_ids(note: str) -> list[str]:
+    """The reminder ids a delivery note names, in order."""
+    return re.findall(r"^(?:\[Reminder due, id |- )([^\]:]+)", note, re.MULTILINE)
 
 
 class Clock:
@@ -65,7 +71,7 @@ class FakeDelivery(ReminderDelivery):
     def __init__(self, clock: "Clock") -> None:
         self.clock = clock
         self.results: list[Attempt | Exception] = []
-        self.tries: list[tuple[str, dict[str, Any], str, datetime]] = []
+        self.tries: list[tuple[str, str, datetime]] = []
         # While set and not yet released, a try waits on it
         self.hold: asyncio.Event | None = None
         # When set, a try waits for the confirmation like the real window does
@@ -77,14 +83,13 @@ class FakeDelivery(ReminderDelivery):
     async def attempt(
         self,
         note: str,
-        notify: dict[str, Any],
         line: str,
         grace_s: float,
         confirmed: asyncio.Event,
     ) -> Attempt:
         if confirmed.is_set():
             return "told"
-        self.tries.append((note, notify, line, self.clock.now))
+        self.tries.append((note, line, self.clock.now))
         if self.during_try is not None:
             action, self.during_try = self.during_try, None
             action()
@@ -165,10 +170,8 @@ async def test_timer_rings_and_announces_at_once(s: Setup) -> None:
         await wait_for(
             lambda: any(i[0]["status"] == "ringing" for i in list_items(s.turns.messages) if i)
         )
-    notify = {"type": "notify", "kind": "timer", "ids": [timer.id], "texts": ["stove"]}
-    alarm = {"type": "alarm", "id": timer.id}
-    assert notify in s.turns.messages
-    assert s.turns.messages.index(alarm) > s.turns.messages.index(notify)
+    assert {"type": "alarm", "id": timer.id} in s.turns.messages
+    assert all(message["type"] != "notify" for message in s.turns.messages)
     assert s.turns.announced == [("Stove timer is done.", f'[Timer done, id {timer.id}] "stove"')]
     assert s.delivery.tries == []
 
@@ -204,9 +207,8 @@ async def test_reminder_waits_while_blocked_then_delivers(s: Setup) -> None:
         await wait_for(lambda: s.store.get(item.id) is None)
         await settle()
     assert len(s.delivery.tries) == 3
-    note, notify, _, _ = s.delivery.tries[0]
+    note, _, _ = s.delivery.tries[0]
     assert note == f'[Reminder due, id {item.id}] "call mom"'
-    assert notify == {"type": "notify", "kind": "reminder", "ids": [item.id], "texts": ["call mom"]}
     assert s.turns.announced == []
 
 
@@ -235,12 +237,10 @@ async def test_reminders_due_together_go_in_one_turn(s: Setup) -> None:
         await wait_for(lambda: s.store.all() == [])
         await settle()
     assert len(s.delivery.tries) == 1
-    note, notify, _, _ = s.delivery.tries[0]
+    note, _, _ = s.delivery.tries[0]
     lines = note.split("\n")
     assert lines[0] == "[Reminders due]"
     assert lines[1:] == [f'- {item.id}: "{item.text}"' for item in items]
-    assert notify["ids"] == [item.id for item in items]
-    assert notify["texts"] == ["a", "b", "c"]
 
 
 @pytest.mark.anyio
@@ -250,12 +250,12 @@ async def test_reminder_due_while_waiting_joins_the_batch(s: Setup) -> None:
     s.clock.advance(minutes=5)
     async with s.running():
         await wait_for(lambda: len(s.delivery.tries) >= 1)
-        assert s.delivery.tries[0][1]["ids"] == [first.id]
+        assert note_ids(s.delivery.tries[0][0]) == [first.id]
         s.clock.advance(minutes=1)
         s.delivery.results = ["told"]
         await wait_for(lambda: s.store.all() == [])
         await settle()
-    assert s.delivery.tries[-1][1]["ids"] == [first.id, second.id]
+    assert note_ids(s.delivery.tries[-1][0]) == [first.id, second.id]
     assert s.delivery.tries[-1][0].startswith("[Reminders due]")
 
 
@@ -315,8 +315,8 @@ async def test_try_gets_the_fixed_line(s: Setup) -> None:
         s.delivery.results = ["told"]
         await wait_for(lambda: s.store.all() == [])
     assert single.id != first.id
-    assert [line for _, _, line, _ in s.delivery.tries] == ["Reminder: call mom", "Reminders: a; b"]
-    assert second.id in s.delivery.tries[1][1]["ids"]
+    assert [line for _, line, _ in s.delivery.tries] == ["Reminder: call mom", "Reminders: a; b"]
+    assert second.id in note_ids(s.delivery.tries[1][0])
     assert s.turns.announced == []
 
 
@@ -350,7 +350,7 @@ async def test_busy_is_not_counted(s: Setup) -> None:
             s.clock.advance(minutes=5)
             await wait_for(lambda count=count: len(s.delivery.tries) == count)
         await wait_for(lambda: s.store.get(item.id) is None)
-    times = [at - start for _, _, _, at in s.delivery.tries]
+    times = [at - start for _, _, at in s.delivery.tries]
     assert times == [timedelta(minutes=m) for m in (0, 0, 0, 0, 5, 10, 15)]
     assert s.phone.sent == [("reminder", "Reminder", "call mom")]
 
@@ -368,7 +368,7 @@ async def test_four_misses_then_phone(s: Setup) -> None:
         s.delivery.results = ["missed"]
         await wait_for(lambda: len(s.phone.sent) == 1)
         await settle()
-    times = [at - start for _, _, _, at in s.delivery.tries]
+    times = [at - start for _, _, at in s.delivery.tries]
     assert times == [timedelta(minutes=m) for m in (0, 5, 10, 15)]
     assert s.phone.sent == [("reminder", "Reminder", "call mom")]
     assert s.store.get(item.id) is not None
@@ -390,7 +390,7 @@ async def test_tries_are_spaced_from_their_start(s: Setup) -> None:
             # The try took 2.5 minutes; the next one starts 5 minutes after this one started
             s.clock.advance(minutes=2, seconds=30)
         await wait_for(lambda: len(s.phone.sent) == 1)
-    times = [at - start for _, _, _, at in s.delivery.tries]
+    times = [at - start for _, _, at in s.delivery.tries]
     assert times == [timedelta(minutes=m) for m in (0, 5, 10, 15)]
     assert s.store.get(item.id) is not None
 
@@ -493,7 +493,7 @@ async def test_confirmation_does_not_cover_a_reminder_due_after_it(s: Setup) -> 
         await s.scheduler.action(first.id, "seen")
         await wait_for(lambda: s.store.get(first.id) is None)
         await wait_for(lambda: len(s.delivery.tries) == 2)
-    assert s.delivery.tries[1][1]["ids"] == [second.id]
+    assert note_ids(s.delivery.tries[1][0]) == [second.id]
     assert s.store.get(second.id) is not None
 
 
@@ -542,7 +542,7 @@ async def test_snooze_one_of_a_batch_keeps_the_other(s: Setup) -> None:
         await wait_for(lambda: delivering(s) == {first.id: False, second.id: True})
         s.clock.advance(minutes=5)
         await wait_for(lambda: s.store.get(second.id) is None)
-    assert s.delivery.tries[1][1]["ids"] == [second.id]
+    assert note_ids(s.delivery.tries[1][0]) == [second.id]
     after = s.store.get(first.id)
     assert after is not None and after.status == "snoozed"
 

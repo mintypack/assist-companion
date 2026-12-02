@@ -1,6 +1,5 @@
 import asyncio
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 from fakes import FakeClient
@@ -14,7 +13,6 @@ HEARD = ProactiveOutcome(heard=True, failed=False, device=STAGE)
 FAILED = ProactiveOutcome(heard=False, failed=True, device=STAGE)
 NOTE = '[Reminder due, id r1] "call mom"'
 LINE = "Reminder: call mom"
-NOTIFY = {"type": "notify", "kind": "reminder", "ids": ["r1"], "texts": ["call mom"]}
 
 
 class FakeTurns:
@@ -24,7 +22,7 @@ class FakeTurns:
         self.stage = True
         self.outcome: ProactiveOutcome | None = HEARD
         self.spoken: ProactiveOutcome | None = HEARD
-        self.proactive: list[tuple[str, dict[str, Any], float]] = []
+        self.proactive: list[tuple[str, float]] = []
         self.announced: list[tuple[str, str]] = []
         self.ended: list[Client] = []
         # Runs with the confirmation event while the turn runs, like a spoken reply would
@@ -35,11 +33,10 @@ class FakeTurns:
     async def run_proactive(
         self,
         text: str,
-        notify: dict[str, Any],
         grace_s: float,
         confirm: asyncio.Event | None = None,
     ) -> ProactiveOutcome | None:
-        self.proactive.append((text, notify, grace_s))
+        self.proactive.append((text, grace_s))
         self.registered = confirm
         if self.error is not None:
             raise self.error
@@ -61,7 +58,7 @@ class FakeTurns:
 
 
 async def attempt(delivery: ReminderDelivery, confirmed: asyncio.Event) -> str:
-    return await delivery.attempt(NOTE, NOTIFY, LINE, 20, confirmed)
+    return await delivery.attempt(NOTE, LINE, 20, confirmed)
 
 
 @pytest.mark.anyio
@@ -74,7 +71,7 @@ async def test_confirmed_during_window_is_told() -> None:
     assert not task.done()
     confirmed.set()
     assert await task == "told"
-    assert turns.proactive == [(NOTE, NOTIFY, 20)]
+    assert turns.proactive == [(NOTE, 20)]
     # The turn gets its own event, so no registration outlives the try
     assert turns.registered is not None and turns.registered is not confirmed
     assert turns.ended == [STAGE]
