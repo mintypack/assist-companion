@@ -11,7 +11,9 @@ from companion.character import Character
 from companion.config import Config
 from companion.llm import LLMClient
 from companion.mcp_manager import McpTool, ServerStatus
+from companion.media import MediaService
 from companion.memory import MemorySnapshot, MemoryStore
+from companion.music_tools import music_tools
 from companion.prompt import build_prompt_sections, build_system_prompt
 from companion.registry import ToolHandler, ToolRegistry, ToolSpec, deferred_index
 from companion.reminder_tools import reminder_tools
@@ -175,6 +177,7 @@ class SessionManager:
         summary_timeout: float = 30,
         cards: CardBoard | None = None,
         reminders: ReminderStore | None = None,
+        media: MediaService | None = None,
     ) -> None:
         self.config = config
         self.llm = llm
@@ -185,6 +188,7 @@ class SessionManager:
         self.memory = memory
         self.cards = cards if cards is not None else CardBoard()
         self.reminders = reminders
+        self.media = media
         self._clock = clock
         self._summary_timeout = summary_timeout
         self._current: Session | None = None
@@ -285,6 +289,9 @@ class SessionManager:
         if self.reminders is not None:
             tz = ZoneInfo(self.config.timezone)
             for spec in reminder_tools(self.reminders, tz, self._clock):
+                registry.register(spec, loaded=True)
+        if self.media is not None:
+            for spec in music_tools(self.media):
                 registry.register(spec, loaded=True)
         return registry
 

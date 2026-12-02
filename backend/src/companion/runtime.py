@@ -676,7 +676,16 @@ class Runtime:
                     ha_token,
                 )
             sessions = SessionManager(
-                config, llm, character, mcp, store, usage, memory, cards=cards, reminders=reminders
+                config,
+                llm,
+                character,
+                mcp,
+                store,
+                usage,
+                memory,
+                cards=cards,
+                reminders=reminders,
+                media=media,
             )
             await sessions.recover()
             agent = Agent(llm, budget_tokens=config.session.context_budget_tokens)
