@@ -1,11 +1,13 @@
 # Builds the backend image and the Android APK when a version tag (v1.2.3) is pushed.
 # The image goes to ghcr.io; the APK is attached to a GitHub release for the tag.
+# A manual run (Actions > Release > Run workflow) builds only the image, tagged edge.
 name: Release
 
 on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,7 +29,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Tags 1.2.3, 1.2 and latest
+      # A version tag gives 1.2.3, 1.2 and latest; a manual run on main gives edge and sha-<commit>
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -35,6 +37,8 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=edge,branch=main
+            type=sha,enable=${{ github.event_name == 'workflow_dispatch' }}
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -47,6 +51,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   apk:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
