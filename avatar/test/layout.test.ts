@@ -65,7 +65,8 @@ describe("placement", () => {
     const p = placement(narrow, "bust", cuts, { width: 100, height: 200 });
     expect(p.scale).toBeCloseTo((0.96 * 200) / 100);
     expect(p.x).toBeCloseTo(100 + (200 - 100 * p.scale) / 2);
-    expect(p.y).toBeCloseTo(50 + 24);
+    // The whole model fits at this scale, so it is centred vertically
+    expect(p.y).toBeCloseTo(50 + 24 + (600 - 24 - 18 - 200 * p.scale) / 2);
   });
 
   it("enlarges the model so only the visible fraction fills the height", () => {
@@ -93,9 +94,17 @@ describe("placement", () => {
     expect(p.y).toBeCloseTo(100 + 40 + (1000 - 40 - 30 - 100 * p.scale) / 2);
   });
 
-  it("keeps a bust hanging from the top when the width limits the scale", () => {
+  it("centres a width-limited bust whose whole model fits, like a full body", () => {
     const portrait = { x: 0, y: 0, width: 600, height: 1000 };
     const p = placement(portrait, "bust", cuts, { width: 100, height: 100 });
+    expect(p.scale).toBeCloseTo(5.76);
+    expect(p.y).toBeCloseTo(40 + (1000 - 40 - 30 - 576) / 2);
+  });
+
+  it("keeps a bust hanging from the top when the whole model does not fit", () => {
+    const portrait = { x: 0, y: 0, width: 600, height: 1000 };
+    const p = placement(portrait, "bust", cuts, { width: 100, height: 400 });
+    expect(p.scale).toBeCloseTo(4.8);
     expect(p.y).toBeCloseTo(40);
   });
 
