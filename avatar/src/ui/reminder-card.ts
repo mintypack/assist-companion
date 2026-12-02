@@ -12,8 +12,9 @@ export interface ReminderCardOptions {
   snooze(ids: string[]): void;
 }
 
-// The calm card for reminders being delivered: a random picture or muted video when there is
-// one reminder, the due time, the texts, and the buttons. A tap anywhere on it confirms.
+// The calm card for reminders being delivered: a random picture or muted video when there are
+// one or two reminders (smaller for two), the due time, the texts, and the buttons. A tap
+// anywhere on it confirms.
 export class ReminderCard {
   readonly element: HTMLElement;
   private readonly media = el("div", { class: "alarm-media" });
@@ -33,7 +34,10 @@ export class ReminderCard {
     this.element = el(
       "section",
       {
-        class: "alarm-card reminder-card enter",
+        class:
+          items.length === 2
+            ? "alarm-card reminder-card two-reminders enter"
+            : "alarm-card reminder-card enter",
         onpointerdown: stopEvent,
         onpointerup: stopEvent,
         onclick: (event) => {
@@ -76,7 +80,7 @@ export class ReminderCard {
       this.button("Got it", "alarm-done", () => opts.seen(ids)),
       this.button(snoozeText(items.length), "alarm-snooze", () => opts.snooze(ids)),
     );
-    if (!several) void this.loadMedia();
+    if (items.length <= 2) void this.loadMedia();
   }
 
   // Stop the media; called when the card goes.
@@ -110,7 +114,11 @@ export class ReminderCard {
 
   private showPicture(file: string): void {
     const picture = el("img", { alt: "" });
-    picture.addEventListener("load", () => this.reveal(picture), { once: true });
+    picture.addEventListener(
+      "load",
+      () => this.reveal(picture, picture.naturalWidth, picture.naturalHeight),
+      { once: true },
+    );
     picture.src = file;
   }
 
@@ -118,14 +126,20 @@ export class ReminderCard {
     const video = el("video", { muted: true, loop: true, playsinline: true, autoplay: true });
     // The muted attribute does not set the property that autoplay policies read.
     video.muted = true;
-    video.addEventListener("playing", () => this.reveal(video), { once: true });
+    video.addEventListener(
+      "playing",
+      () => this.reveal(video, video.videoWidth, video.videoHeight),
+      { once: true },
+    );
     video.src = file;
     this.video = video;
     video.play()?.catch(() => {});
   }
 
-  private reveal(node: HTMLElement): void {
+  // The stylesheet sizes the media box from the file's own width to height ratio.
+  private reveal(node: HTMLElement, width: number, height: number): void {
     if (this.closed) return;
+    if (width > 0 && height > 0) node.style.setProperty("--ratio", String(width / height));
     this.media.replaceChildren(node);
     this.element.classList.add("has-video");
   }

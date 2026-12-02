@@ -951,20 +951,39 @@ body {
   cursor: pointer;
 }
 
-.reminder-card .alarm-media img {
+/* Reminder media keeps its own shape: as wide as the card allows, at most --media-height tall,
+   centered. The card sets --ratio on the element once the file's size is known. The height
+   leaves room for the text and buttons in the alarm area. */
+.reminder-card {
+  --media-height: clamp(120px, 100vh - 500px, 300px);
+}
+
+.portrait .reminder-card {
+  --media-height: clamp(120px, 58vh - 480px, 250px);
+}
+
+/* Two reminders need room for both texts, so their media is smaller. */
+.reminder-card.two-reminders,
+.portrait .reminder-card.two-reminders {
+  --media-height: 140px;
+}
+
+.reminder-card .alarm-media {
+  display: flex;
+  justify-content: center;
+}
+
+.reminder-card .alarm-media img,
+.reminder-card .alarm-media video {
   display: block;
-  width: 100%;
-  aspect-ratio: 16 / 9;
+  width: min(100%, calc(var(--media-height) * var(--ratio, 16 / 9)));
+  height: auto;
+  aspect-ratio: var(--ratio, 16 / 9);
   object-fit: cover;
   border-radius: 14px;
   border: 1px solid var(--border);
   background: var(--surface);
   animation: media-in 300ms ease-out;
-}
-
-.portrait .reminder-card .alarm-media img,
-.portrait .reminder-card .alarm-media video {
-  aspect-ratio: 21 / 9;
 }
 
 .reminder-list {

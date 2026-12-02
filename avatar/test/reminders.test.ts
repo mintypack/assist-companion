@@ -684,8 +684,9 @@ describe("ReminderBoard reminder card", () => {
     expect(reminderCard()).not.toBeNull();
   });
 
-  it("two items show one card without media and Snooze both", async () => {
+  it("two items show one card with small media and Snooze both", async () => {
     mediaFiles = ["/m/a.png"];
+    const img = captureElement("img");
     board.update(
       message([
         delivering("late", { text: "Late", due: iso(LOCAL + 60_000) }),
@@ -700,13 +701,18 @@ describe("ReminderBoard reminder card", () => {
       "Late",
     ]);
     expect(reminderCard()?.querySelector(".alarm-snooze")?.textContent).toBe("Snooze both 10 min");
-    expect(reminderCard()?.querySelector("img, video")).toBeNull();
+    img.node()?.dispatchEvent(new Event("load"));
+    expect(reminderCard()?.querySelector(".alarm-media img")).toBe(img.node());
+    expect(reminderCard()?.classList.contains("two-reminders")).toBe(true);
   });
 
-  it("three items say Snooze all", () => {
+  it("three items say Snooze all and show no media", async () => {
+    mediaFiles = ["/m/a.png"];
     board.update(message([delivering("a"), delivering("b"), delivering("c")]));
+    await Promise.resolve();
     expect(reminderCard()?.querySelector(".alarm-label")?.textContent).toBe("3 reminders");
     expect(reminderCard()?.querySelector(".alarm-snooze")?.textContent).toBe("Snooze all 10 min");
+    expect(reminderCard()?.querySelector("img, video")).toBeNull();
   });
 
   it("picture uses img with empty alt and shows once loaded", async () => {
@@ -721,6 +727,19 @@ describe("ReminderBoard reminder card", () => {
     picture?.dispatchEvent(new Event("load"));
     expect(reminderCard()?.querySelector(".alarm-media img")).toBe(picture);
     expect(reminderCard()?.classList.contains("has-video")).toBe(true);
+  });
+
+  it("media keeps the file's own aspect ratio", async () => {
+    mediaFiles = ["/m/tall.png"];
+    const img = captureElement("img");
+    board.update(message([delivering("r1")]));
+    await Promise.resolve();
+    const picture = img.node() as HTMLImageElement | null;
+    if (picture === null) throw new Error("no picture");
+    Object.defineProperty(picture, "naturalWidth", { value: 1080 });
+    Object.defineProperty(picture, "naturalHeight", { value: 1920 });
+    picture.dispatchEvent(new Event("load"));
+    expect(picture.style.getPropertyValue("--ratio")).toBe(String(1080 / 1920));
   });
 
   it("video shows once playing, muted and looped", async () => {
