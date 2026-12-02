@@ -30,7 +30,8 @@ export interface AudioEnd {
   type: "audio_end";
 }
 
-// Done and snooze answer a ringing item; cancel and add_time change a running one.
+// Done and snooze answer a ringing item; cancel and add_time change a running one; seen confirms
+// a delivering reminder, which snooze also answers.
 export type ReminderAction =
   | { type: "reminder_action"; id: string; action: "done" | "snooze" | "cancel" | "seen" }
   | { type: "reminder_action"; id: string; action: "add_time"; minutes: number };
