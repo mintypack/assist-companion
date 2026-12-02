@@ -86,17 +86,40 @@ allowed_hosts: []
 # MCP servers, in the same shape as Claude Code's mcpServers. Tools are exposed
 # to the model as <server id>__<tool>. Server ids match [a-z0-9_-]{1,20}.
 # Every tool a server lists is enabled unless it is named in disabled.
-# To add servers, delete the line "mcpServers: {}" and uncomment the examples below.
+# To add servers, delete the line "mcpServers: {}" and uncomment the ones you want below.
+# The image ships uvx and npx, so Python and Node servers launch by package name.
 mcpServers: {}
 # mcpServers:
-#   # Example stdio server. The image ships uv but not Node, so launch
-#   # Python servers with uvx; npx-based servers do not run in the image.
-#   fetch:
+#   # Web search through a Perplexica instance. Providers and models are named as
+#   # Perplexica lists them at <perplexica>/api/providers: a provider by its id or
+#   # name, a model by its key or name.
+#   perplexica:
 #     type: stdio
 #     command: uvx
-#     args: ["mcp-server-fetch"]
+#     args: ["--from", "git+https://github.com/thetom42/perplexica-mcp", "perplexica-mcp", "stdio"]
 #     env:
-#       EXAMPLE_TOKEN: ${EXAMPLE_TOKEN}
+#       PERPLEXICA_BACKEND_URL: http://perplexica:3000/api/search
+#       PERPLEXICA_CHAT_MODEL_PROVIDER: OpenAI
+#       PERPLEXICA_CHAT_MODEL_NAME: gpt-5-mini
+#       PERPLEXICA_EMBEDDING_MODEL_PROVIDER: Transformers
+#       PERPLEXICA_EMBEDDING_MODEL_NAME: mixedbread-ai/mxbai-embed-large-v1
+#       # Seconds to wait for a search (default 60); slow models need more.
+#       PERPLEXICA_READ_TIMEOUT: "120"
+#
+#   # A web browser: agent-browser attached to a Chrome started with
+#   # --remote-debugging-port=9222. Give it a dedicated Chrome profile, since the
+#   # agent can open any site and use any account logged in there.
+#   agent-browser:
+#     type: stdio
+#     command: npx
+#     args: ["-y", "agent-browser@0.41.1", "mcp"]
+#     env:
+#       AGENT_BROWSER_CDP: http://chrome-host:9222
+#       # Keeps this backend's tabs apart from other agent-browser users on the same machine.
+#       AGENT_BROWSER_SESSION: companion
+#     always: [agent_browser_open, agent_browser_read]
+#     # eval runs any JavaScript in the page; close may shut the attached Chrome.
+#     disabled: [agent_browser_eval, agent_browser_close, agent_browser_tools_profiles]
 #
 #   # Example http server that needs OAuth with a pre-registered client. Omit
 #   # oauth to register a client dynamically when the server supports it.

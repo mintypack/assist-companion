@@ -36,6 +36,22 @@ def test_example_config_is_valid():
     assert cfg.session.idle_timeout_minutes == 25
 
 
+def test_example_mcp_servers_are_valid_once_uncommented():
+    lines = EXAMPLE.read_text().splitlines()
+    start = lines.index("# mcpServers:")
+    block = []
+    for line in lines[start:]:
+        if not line.startswith("#"):
+            break
+        block.append(line.removeprefix("# ").removeprefix("#"))
+    config = yaml.safe_load(minimal()) | yaml.safe_load("\n".join(block))
+    cfg = parse_config(yaml.safe_dump(config))
+    assert set(cfg.mcp_servers) == {"perplexica", "agent-browser", "calendar"}
+    browser = cfg.mcp_servers["agent-browser"]
+    assert browser.always == ["agent_browser_open", "agent_browser_read"]
+    assert "agent_browser_eval" in browser.disabled
+
+
 def test_mcp_servers_use_claude_code_shape():
     cfg = parse_config(
         minimal(
