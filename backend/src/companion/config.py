@@ -301,6 +301,17 @@ class HomeAssistantConfig(_Strict):
         ),
     )
     disabled: list[str] = Field(default_factory=list, description="Tools hidden from the model.")
+    media_player: str | None = Field(
+        default=None,
+        description="Entity id of the media player shown in the now-playing widget.",
+    )
+
+    @field_validator("media_player")
+    @classmethod
+    def _check_media_player(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith("media_player."):
+            raise ValueError("must be a media_player entity id, like media_player.spotify")
+        return value
 
     @field_validator("url")
     @classmethod

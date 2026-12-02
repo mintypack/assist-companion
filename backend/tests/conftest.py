@@ -15,6 +15,7 @@ import uvicorn
 import yaml
 from fastapi.testclient import TestClient
 from fixtures import http_server, models_server, oauth_server, speech_server
+from fixtures.ha_ws_server import FakeHaServer
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 from starlette.testclient import WebSocketTestSession
@@ -195,6 +196,16 @@ def ha_mcp() -> Iterator[HomeAssistantMcp]:
     seen: list[str] = []
     with serve_http_mcp(port, seen, prefix="/api"):
         yield HomeAssistantMcp(f"http://127.0.0.1:{port}", seen)
+
+
+@pytest.fixture
+def ha_ws() -> Iterator[FakeHaServer]:
+    server = FakeHaServer(free_port())
+    server.start()
+    try:
+        yield server
+    finally:
+        server.stop()
 
 
 @dataclass
