@@ -11,6 +11,14 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from companion.builtin_tools import utc_now
 from companion.delivery import Attempt, ReminderDelivery
 from companion.phone import PhonePolicy
+from companion.quiet import (
+    HeldKind,
+    QuietError,
+    QuietState,
+    QuietStore,
+    describe_held,
+    quiet_message,
+)
 from companion.reminders import Reminder, ReminderError, ReminderStore, reminder_json
 
 if TYPE_CHECKING:
@@ -27,11 +35,14 @@ TRY_INTERVAL = timedelta(minutes=5)
 
 WAITING = ("pending", "snoozed")
 # The user messages the reminder system adds to a session start with one of these
-NOTE_PREFIXES = ("[Reminder due", "[Reminders due", "[Timer done")
+NOTE_PREFIXES = ("[Reminder due", "[Reminders due", "[Timer done", "[Quiet mode ended")
+QUIET_END_NOTE = "[Quiet mode ended] While quiet mode was on, these went to the owner's phone:"
 
 
 class ProactiveTurns(Protocol):
     async def announce(self, line: str, note: str) -> "ProactiveOutcome | None": ...
+
+    async def run_proactive(self, text: str, grace_s: float) -> "ProactiveOutcome | None": ...
 
     async def broadcast(self, message: dict[str, Any]) -> None: ...
 
@@ -81,6 +92,9 @@ class ReminderScheduler:
     missed tries; an important one rings once told. A ringing item stops by
     itself after RING_TIMEOUT and goes to the phone. A hand edit of the file is
     noticed on the next wake-up.
+
+    While quiet mode is on, tries are silent and timers get no line; what goes to
+    the phone meanwhile is summed up in one turn after quiet mode ends.
     """
 
     def __init__(
@@ -91,6 +105,7 @@ class ReminderScheduler:
         phone: PhonePolicy,
         now: Callable[[], datetime] = utc_now,
         *,
+        quiet: QuietStore | None = None,
         retry_s: float = 5,
         try_interval_s: float = TRY_INTERVAL.total_seconds(),
         grace_s: float = 20,
@@ -100,6 +115,7 @@ class ReminderScheduler:
         self._turns = turns
         self._delivery = delivery
         self._phone = phone
+        self._quiet_store = quiet
         self._now = now
         self._retry_s = retry_s
         self._try_interval_s = try_interval_s
@@ -132,6 +148,9 @@ class ReminderScheduler:
         self._delivering: set[tuple[str, datetime]] = set()
         # Set when the owner confirms the running delivery
         self._confirmed: asyncio.Event | None = None
+        # The quiet mode (on, until) last broadcast, None before the first
+        self._quiet_sent: tuple[bool, datetime | None] | None = None
+        self._summary_task: asyncio.Task[None] | None = None
 
     def changed(self) -> None:
         self._dirty = True
@@ -152,8 +171,9 @@ class ReminderScheduler:
                     await asyncio.wait_for(self._wake.wait(), delay)
         finally:
             tasks = [*self._announcers.values(), *self._phone_tasks]
-            if self._delivery_task is not None:
-                tasks.append(self._delivery_task)
+            for task in (self._delivery_task, self._summary_task):
+                if task is not None:
+                    tasks.append(task)
             for task in tasks:
                 task.cancel()
             if tasks:
@@ -196,6 +216,87 @@ class ReminderScheduler:
                 self._store.add_time(reminder_id, minutes)
         except ReminderError as exc:
             logger.info("Reminder action %s on %s ignored: %s", action, reminder_id, exc)
+
+    def quiet_message(self) -> dict[str, Any] | None:
+        """The quiet mode message for clients; None without quiet mode."""
+        if self._quiet_store is None:
+            return None
+        return quiet_message(self._quiet_store.state(), self._quiet_store.tz)
+
+    def set_quiet(self, on: bool, minutes: int | None = None) -> None:
+        """A stage switch: quiet mode on for minutes (None: until turned off), or off."""
+        if self._quiet_store is None:
+            return
+        try:
+            if not on:
+                self._quiet_store.turn_off()
+            elif minutes is None:
+                self._quiet_store.turn_on(None)
+            else:
+                self._quiet_store.turn_on(self._now() + timedelta(minutes=minutes))
+        except QuietError as exc:
+            logger.warning("Cannot change quiet mode: %s", exc)
+
+    def _quiet_state(self) -> QuietState | None:
+        return self._quiet_store.state() if self._quiet_store is not None else None
+
+    def _is_quiet(self) -> bool:
+        state = self._quiet_state()
+        return state is not None and state.on
+
+    def _hold(self, kind: HeldKind, text: str) -> None:
+        """Record a phone send for the summary after quiet mode."""
+        if self._quiet_store is None:
+            return
+        try:
+            self._quiet_store.hold(kind, text)
+        except QuietError as exc:
+            logger.warning("Cannot record a phone send for quiet mode: %s", exc)
+
+    async def _follow_quiet(self, now: datetime) -> float | None:
+        """End quiet mode at its time, tell the clients about changes, start the summary.
+
+        Returns how long until quiet mode ends by itself, or None.
+        """
+        store = self._quiet_store
+        if store is None:
+            return None
+        state = store.state()
+        if state.on and state.until is not None and state.until <= now:
+            try:
+                state = store.turn_off()
+            except QuietError as exc:
+                logger.warning("Cannot end quiet mode: %s", exc)
+                return self._retry_s
+        sent = (state.on, state.until)
+        if sent != self._quiet_sent:
+            self._quiet_sent = sent
+            await self._turns.broadcast(quiet_message(state, store.tz))
+        running = self._summary_task is not None and not self._summary_task.done()
+        if not state.on and state.held and not running:
+            note = f"{QUIET_END_NOTE}\n{describe_held(state.held)}"
+            self._summary_task = asyncio.create_task(self._summarise(note), name="quiet-summary")
+            self._summary_task.add_done_callback(_log_failure)
+        if state.on and state.until is not None:
+            return (state.until - now).total_seconds()
+        return None
+
+    async def _summarise(self, note: str) -> None:
+        """Have Nova sum up what went to the phone, once a turn can start; then forget it."""
+        while True:
+            try:
+                outcome = await self._turns.run_proactive(note, self._grace_s)
+            except Exception:
+                logger.exception("Quiet mode summary failed")
+                outcome = None
+            if outcome is not None:
+                break
+            await asyncio.sleep(self._retry_s)
+        if self._quiet_store is not None:
+            try:
+                self._quiet_store.clear_held()
+            except QuietError as exc:
+                logger.warning("Cannot clear the quiet mode summary: %s", exc)
 
     def _confirm(self) -> None:
         if self._confirmed is not None:
@@ -264,14 +365,17 @@ class ReminderScheduler:
         if self._dirty:
             self._dirty = False
             await self._turns.broadcast(self._list_message(items))
+        now = self._now()
+        quiet_ends = await self._follow_quiet(now)
         if items is None:
             return self._max_sleep_s
-        now = self._now()
         live = {(item.id, item.due) for item in items}
         self._tries = {key: count for key, count in self._tries.items() if key in live}
         self._phone_warned &= live
         self._delivered = {key: phoned for key, phoned in self._delivered.items() if key in live}
         delays = [self._max_sleep_s]
+        if quiet_ends is not None:
+            delays.append(quiet_ends)
         for item in items:
             if (item.id, item.due) in self._delivered:
                 await self._settle_again(item, self._delivered[(item.id, item.due)])
@@ -329,7 +433,7 @@ class ReminderScheduler:
                 current = self._store.get(timer.id)
             except ReminderError:
                 current = timer
-            if current is None or current.status != "ringing":
+            if current is None or current.status != "ringing" or self._is_quiet():
                 return
             try:
                 outcome = await self._turns.announce(line, note)
@@ -360,6 +464,8 @@ class ReminderScheduler:
         title = "Timer" if timer else "Reminder"
         if not await self._phone.notify("timer" if timer else "important", title, item.text):
             logger.warning("Ring of %s timed out and could not go to the phone", item.id)
+            return
+        self._hold("ring", item.text)
 
     def _due_reminders(self) -> list[Reminder]:
         items = self._read() or []
@@ -412,7 +518,11 @@ class ReminderScheduler:
         """One delivery try; a failing one counts as missed."""
         try:
             return await self._delivery.attempt(
-                _note(batch), _fallback_line(batch), self._grace_s, confirmed
+                _note(batch),
+                _fallback_line(batch),
+                self._grace_s,
+                confirmed,
+                silent=self._is_quiet(),
             )
         except Exception:
             logger.exception("Reminder try failed")
@@ -443,6 +553,7 @@ class ReminderScheduler:
             return
         self._tries.pop(key, None)
         self._phone_warned.discard(key)
+        self._hold("reminder", item.text)
         for current in self._unchanged([item]):
             try:
                 await self._settle(current, phoned=True)

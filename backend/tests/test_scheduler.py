@@ -16,9 +16,10 @@ from fakes import FakeClient
 from companion import reminders
 from companion.delivery import Attempt, ReminderDelivery
 from companion.phone import PhoneKind, PhonePolicy
+from companion.quiet import Held, QuietStore
 from companion.reminders import ReminderStore, Repeat
 from companion.runtime import ProactiveOutcome
-from companion.scheduler import ReminderScheduler
+from companion.scheduler import ReminderScheduler, is_reminder_note
 
 TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 STAGE = FakeClient()
@@ -53,6 +54,12 @@ class FakeTurns:
         self.accepts: list[ProactiveOutcome | Exception | None] = []
         self.announced: list[tuple[str, str]] = []
         self.messages: list[dict[str, Any]] = []
+        self.proactive: list[str] = []
+        self.proactive_answers: list[ProactiveOutcome | None] = []
+
+    async def run_proactive(self, text: str, grace_s: float) -> ProactiveOutcome | None:
+        self.proactive.append(text)
+        return self.proactive_answers.pop(0) if self.proactive_answers else HEARD
 
     async def announce(self, line: str, note: str) -> ProactiveOutcome | None:
         self.announced.append((line, note))
@@ -129,17 +136,20 @@ class Setup:
         self.turns = FakeTurns()
         self.delivery = FakeDelivery(self.clock)
         self.phone = FakePhone()
+        self.quiet = QuietStore(tmp_path / "quiet.json", TZ, self.clock)
         self.scheduler = ReminderScheduler(
             self.store,
             self.turns,
             self.delivery,
             self.phone,
             self.clock,
+            quiet=self.quiet,
             retry_s=0.01,
             grace_s=20,
             max_sleep_s=0.01,
         )
         self.store.add_listener(self.scheduler.changed)
+        self.quiet.add_listener(self.scheduler.changed)
 
     @contextlib.asynccontextmanager
     async def running(self) -> AsyncIterator[None]:
@@ -838,3 +848,128 @@ async def test_unwritable_file_rings_important_reminder_once_written(
     assert len(s.delivery.tries) == 1
     after = s.store.get(item.id)
     assert after is not None and after.status == "ringing"
+
+
+def quiet_messages(s: Setup) -> list[dict[str, Any]]:
+    return [m for m in s.turns.messages if m["type"] == "quiet"]
+
+
+@pytest.mark.anyio
+async def test_quiet_broadcast_on_start_and_change(s: Setup) -> None:
+    async with s.running():
+        await wait_for(lambda: len(quiet_messages(s)) == 1)
+        s.scheduler.set_quiet(True, 60)
+        await wait_for(lambda: len(quiet_messages(s)) == 2)
+        await settle()
+    assert quiet_messages(s) == [
+        {"type": "quiet", "on": False, "until": None},
+        {"type": "quiet", "on": True, "until": "2026-12-01T11:00:00+07:00"},
+    ]
+
+
+@pytest.mark.anyio
+async def test_try_is_silent_while_quiet(s: Setup) -> None:
+    s.store.create("call mom", in_minutes=5)
+    s.clock.advance(minutes=5)
+    s.quiet.turn_on(None)
+    s.delivery.results = ["missed", "missed"]
+    async with s.running():
+        await wait_for(lambda: len(s.delivery.tries) == 1)
+        s.scheduler.set_quiet(False)
+        s.clock.advance(minutes=5)
+        await wait_for(lambda: len(s.delivery.tries) == 2)
+    assert s.delivery.silents == [True, False]
+
+
+@pytest.mark.anyio
+async def test_quiet_keeps_phone_schedule(s: Setup) -> None:
+    s.store.create("call mom", in_minutes=5)
+    s.clock.advance(minutes=5)
+    start = s.clock.now
+    s.quiet.turn_on(None)
+    async with s.running():
+        await miss_until_phone(s)
+        await wait_for(lambda: len(s.phone.sent) == 1)
+    times = [at - start for _, _, at in s.delivery.tries]
+    assert times == [timedelta(minutes=m) for m in (0, 5, 10, 15)]
+    assert s.delivery.silents == [True] * 4
+
+
+@pytest.mark.anyio
+async def test_timer_line_skipped_while_quiet(s: Setup) -> None:
+    timer = s.store.create("stove", in_minutes=5, kind="timer")
+    s.clock.advance(minutes=5)
+    s.quiet.turn_on(None)
+    async with s.running():
+        await wait_for(lambda: {"type": "alarm", "id": timer.id} in s.turns.messages)
+        await settle()
+    assert s.store.get(timer.id).status == "ringing"  # type: ignore[union-attr]
+    assert s.turns.announced == []
+
+
+@pytest.mark.anyio
+async def test_phone_send_is_held_and_summarised_at_end(s: Setup) -> None:
+    s.store.create("call mom", in_minutes=5)
+    s.clock.advance(minutes=5)
+    s.quiet.turn_on(None)
+    async with s.running():
+        await miss_until_phone(s)
+        await wait_for(lambda: len(s.phone.sent) == 1)
+        assert s.quiet.state().held == (Held("reminder", "call mom"),)
+        assert s.turns.proactive == []
+        s.scheduler.set_quiet(False)
+        await wait_for(lambda: s.quiet.state().held == ())
+    assert len(s.turns.proactive) == 1
+    assert s.turns.proactive[0].startswith("[Quiet mode ended]")
+    assert '"call mom"' in s.turns.proactive[0]
+
+
+@pytest.mark.anyio
+async def test_ring_timeout_is_held(s: Setup) -> None:
+    important = s.store.create("leave", in_minutes=3, important=True)
+    s.store.ring(important.id)
+    s.quiet.turn_on(None)
+    async with s.running():
+        s.clock.advance(minutes=10)
+        await wait_for(lambda: len(s.phone.sent) == 1)
+        await settle()
+    assert s.quiet.state().held == (Held("ring", "leave"),)
+
+
+@pytest.mark.anyio
+async def test_quiet_ends_at_until(s: Setup) -> None:
+    async with s.running():
+        await wait_for(lambda: len(quiet_messages(s)) == 1)
+        s.scheduler.set_quiet(True, 30)
+        await wait_for(lambda: len(quiet_messages(s)) == 2)
+        s.clock.advance(minutes=30)
+        await wait_for(lambda: len(quiet_messages(s)) == 3)
+    assert s.quiet.state().on is False
+    assert quiet_messages(s)[-1] == {"type": "quiet", "on": False, "until": None}
+
+
+@pytest.mark.anyio
+async def test_summary_waits_while_busy(s: Setup) -> None:
+    s.quiet.turn_on(None)
+    s.quiet.hold("reminder", "call mom")
+    s.quiet.turn_off()
+    s.turns.proactive_answers = [None, None]
+    async with s.running():
+        await wait_for(lambda: s.quiet.state().held == ())
+    assert len(s.turns.proactive) == 3
+
+
+@pytest.mark.anyio
+async def test_no_summary_when_nothing_held(s: Setup) -> None:
+    async with s.running():
+        await wait_for(lambda: len(quiet_messages(s)) == 1)
+        s.scheduler.set_quiet(True)
+        await wait_for(lambda: len(quiet_messages(s)) == 2)
+        s.scheduler.set_quiet(False)
+        await wait_for(lambda: len(quiet_messages(s)) == 3)
+        await settle()
+    assert s.turns.proactive == []
+
+
+def test_is_reminder_note_quiet_end() -> None:
+    assert is_reminder_note("[Quiet mode ended] While quiet mode was on")
