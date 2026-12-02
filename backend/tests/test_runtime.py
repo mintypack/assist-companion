@@ -1201,10 +1201,10 @@ async def test_runtime_without_home_assistant_has_no_media(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_runtime_missing_ha_token_is_a_startup_error(tmp_path):
+async def test_runtime_missing_ha_token_skips_media_only(tmp_path):
     text = f"{VALID}home_assistant:\n  url: http://ha.invalid:8123\n"
     rt = await Runtime.start(
         write_paths(tmp_path, config_text=text), llm_factory=lambda c, s: FakeLLM([])
     )
-    assert rt.error is not None and "HA_TOKEN" in rt.error and rt.media is None
+    assert rt.error is None and rt.turns is not None and rt.media is None
     await rt.stop()

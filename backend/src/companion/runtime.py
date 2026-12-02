@@ -668,13 +668,17 @@ class Runtime:
             media = None
             if config.home_assistant is not None:
                 ha_url = config.home_assistant.url
-                ha_token = secrets.resolve(f"${{{HA_TOKEN_SECRET}}}")
-                media = MediaService(
-                    lambda change, connection: HaClient(ha_url, ha_token, change, connection),
-                    config.home_assistant.media_player,
-                    ha_url,
-                    ha_token,
-                )
+                try:
+                    ha_token = secrets.resolve(f"${{{HA_TOKEN_SECRET}}}")
+                except MissingSecretError:
+                    logger.warning("%s is not set, so the music widget is off", HA_TOKEN_SECRET)
+                else:
+                    media = MediaService(
+                        lambda change, connection: HaClient(ha_url, ha_token, change, connection),
+                        config.home_assistant.media_player,
+                        ha_url,
+                        ha_token,
+                    )
             sessions = SessionManager(
                 config,
                 llm,

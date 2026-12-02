@@ -823,7 +823,70 @@ def test_media_action_bad_level_rejected(tmp_path):
 def test_no_home_assistant_no_media(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
         assert ws.receive_json() == IDLE
+        assert ws.receive_json() == {"type": "media", "state": "none"}
         ws.send_json({"type": "media_action", "action": "next"})
         ws.send_json({"type": "bogus"})
         assert ws.receive_json() == {"type": "error", "message": "bad message"}
         assert client.get("/media/art/x").status_code == 404
+
+
+@pytest.mark.media_frames
+def test_reload_without_media_sends_state_none(tmp_path, ha_ws):
+    ha_ws.set_state("media_player.spotify", "playing", SPOTIFY, time.time())
+    text = f"{VALID}home_assistant:\n  url: {ha_ws.base_url}\n"
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]), text, {"HA_TOKEN": ha_ws.token})
+    with client, client.websocket_connect(WS_URL) as ws:
+        holder = client.app.state.holder  # type: ignore[attr-defined]
+        assert client.portal is not None
+        paths.config.write_text(VALID)
+        client.portal.call(holder.reload)
+        message = ws.receive_json()
+        while message["type"] != "media":
+            message = ws.receive_json()
+        assert message == {"type": "media", "state": "none"}
+
+        paths.config.write_text("llm: {}\n")
+        client.portal.call(holder.reload)
+        message = ws.receive_json()
+        while message["type"] != "media":
+            message = ws.receive_json()
+        assert message == {"type": "media", "state": "none"}
+
+
+def test_slow_media_action_does_not_block_the_connection(tmp_path, ha_ws):
+    with ha_client(tmp_path, ha_ws) as client, client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json() == IDLE
+        holder = client.app.state.holder  # type: ignore[attr-defined]
+        deadline = time.monotonic() + 3
+        while holder.current.media.shown is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        ha_ws.silent = True
+        ws.send_json({"type": "media_action", "action": "next"})
+        wait_for_service(ha_ws, "media_next_track")
+        ws.send_json({"type": "bogus"})
+        assert ws.receive_json() == {"type": "error", "message": "bad message"}
+
+
+@pytest.mark.anyio
+async def test_volume_actions_coalesce_to_the_latest_level():
+    release = asyncio.Event()
+    calls: list[tuple[str, float | None]] = []
+
+    class SlowMedia:
+        async def action(self, action: str, level: float | None = None) -> None:
+            calls.append((action, level))
+            await release.wait()
+
+    class FakeRuntime:
+        media = SlowMedia()
+
+    connection = gateway.Connection(cast(WebSocket, None))
+    connection._runtime = cast(runtime.Runtime, FakeRuntime())
+    connection._queue_media_action("volume", 0.1)
+    await asyncio.sleep(0)
+    for level in (0.2, 0.3, 0.4):
+        connection._queue_media_action("volume", level)
+    connection._queue_media_action("next", None)
+    release.set()
+    await asyncio.wait(connection._pending)
+    assert calls == [("volume", 0.1), ("volume", 0.4), ("next", None)]
