@@ -202,7 +202,7 @@ class TurnRunner:
         # When the last turn or utterance ended, by self._clock; for a spoken reply, when
         # its audio should finish playing on the device
         self._last_activity = float("-inf")
-        # Events set when the registered device sends audio_start or cancel
+        # Events set when the registered device sends cancel or an utterance with words
         self._confirms: dict[Client, asyncio.Event] = {}
 
     def subscribe(self, client: Client) -> Callable[[], None]:
@@ -231,7 +231,6 @@ class TurnRunner:
 
     async def start_utterance(self, device: Client) -> bool:
         """Make device the listener, or tell it why not; return whether it may stream audio."""
-        self._confirm(device)
         async with self._submit_lock:
             if self._closed:
                 await self._broadcast(RESTARTING)
@@ -348,6 +347,7 @@ class TurnRunner:
             self._last_activity = self._clock()
             await self._send_to_device(IDLE, device)
             return
+        self._confirm(device)
         await self._run(text, device, started_at, stt_ms, device_thinking=True)
 
     async def _run(
@@ -461,9 +461,9 @@ class TurnRunner:
         from the end of the last activity, which for a spoken reply is when its
         audio should finish playing.
 
-        confirm is set when the chosen device sends audio_start or cancel, from
-        before the turn starts until end_confirmation(outcome.device), also after
-        the turn has ended.
+        confirm is set when the chosen device sends cancel or an utterance whose
+        transcript is not empty, from before the turn starts until
+        end_confirmation(outcome.device), also after the turn has ended.
         """
         async with self._submit_lock:
             if not self._quiet() or self._clock() - self._last_activity < grace_s:

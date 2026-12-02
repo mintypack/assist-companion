@@ -1220,39 +1220,76 @@ async def device_confirm(runner: TurnRunner, device: FakeClient) -> asyncio.Even
     return confirm
 
 
+async def say(runner: TurnRunner, device: FakeClient) -> None:
+    """Send an utterance from device and wait until its turn has ended."""
+    assert await runner.start_utterance(device) is True
+    await runner.submit_utterance(device, b"\x00\x00")
+    # The device got thinking from submit_utterance, so the next idle ends this turn
+    seen = len(device.messages)
+    await wait_for(lambda: IDLE in device.messages[seen:])
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("how", ["wake", "cancel"])
-async def test_confirmation_by_wake_cancel(tmp_path, how):
-    runner, _ = runner_with(tmp_path, hello_replies(1), transcriber=FakeTranscriber("hi"))
+async def test_confirmation_by_words(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(2), transcriber=FakeTranscriber("hi"))
     device = FakeClient()
     runner.subscribe(device)
     confirm = await device_confirm(runner, device)
     assert not confirm.is_set()
-    if how == "wake":
-        await runner.start_utterance(device)
-    else:
-        await runner.cancel(by=device)
+    await say(runner, device)
     assert confirm.is_set()
 
 
 @pytest.mark.anyio
-async def test_confirmation_set_when_wake_is_refused(tmp_path):
+async def test_confirmation_by_cancel(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(1), transcriber=FakeTranscriber("hi"))
+    device = FakeClient()
+    runner.subscribe(device)
+    confirm = await device_confirm(runner, device)
+    await runner.cancel(by=device)
+    assert confirm.is_set()
+
+
+@pytest.mark.anyio
+async def test_audio_start_alone_does_not_confirm(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(1), transcriber=FakeTranscriber("hi"))
+    device = FakeClient()
+    runner.subscribe(device)
+    confirm = await device_confirm(runner, device)
+    assert await runner.start_utterance(device) is True
+    await runner.drop_utterance(device)
+    assert not confirm.is_set()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("result", ["", SpeechError("HTTP 500: boom")])
+async def test_no_words_do_not_confirm(tmp_path, result):
+    runner, _ = runner_with(tmp_path, hello_replies(1), transcriber=FakeTranscriber(result))
+    device = FakeClient()
+    runner.subscribe(device)
+    confirm = await device_confirm(runner, device)
+    await say(runner, device)
+    assert not confirm.is_set()
+
+
+@pytest.mark.anyio
+async def test_refused_wake_does_not_confirm(tmp_path):
     runner, _ = runner_with(tmp_path, hello_replies(1))
     device = FakeClient()
     runner.subscribe(device)
     confirm = await device_confirm(runner, device)
     assert await runner.start_utterance(device) is False
-    assert confirm.is_set()
+    assert not confirm.is_set()
 
 
 @pytest.mark.anyio
 async def test_confirmation_ignores_other_device(tmp_path):
-    runner, _ = runner_with(tmp_path, hello_replies(1), transcriber=FakeTranscriber("hi"))
+    runner, _ = runner_with(tmp_path, hello_replies(2), transcriber=FakeTranscriber("hi"))
     speaking, other = FakeClient(), FakeClient()
     runner.subscribe(other)
     runner.subscribe(speaking)
     confirm = await device_confirm(runner, speaking)
-    await runner.start_utterance(other)
+    await say(runner, other)
     await runner.cancel(by=other)
     await runner.cancel()
     assert not confirm.is_set()
@@ -1260,7 +1297,7 @@ async def test_confirmation_ignores_other_device(tmp_path):
 
 @pytest.mark.anyio
 async def test_confirmation_kept_after_turn_until_end(tmp_path):
-    runner, _ = runner_with(tmp_path, hello_replies(1), transcriber=FakeTranscriber("hi"))
+    runner, _ = runner_with(tmp_path, hello_replies(2), transcriber=FakeTranscriber("hi"))
     device = FakeClient()
     runner.subscribe(device)
     confirm = await device_confirm(runner, device)
@@ -1269,7 +1306,7 @@ async def test_confirmation_kept_after_turn_until_end(tmp_path):
     confirm.clear()
     runner.end_confirmation(device)
     await runner.cancel(by=device)
-    await runner.start_utterance(device)
+    await say(runner, device)
     assert not confirm.is_set()
 
 
@@ -1345,7 +1382,7 @@ async def test_confirmation_dropped_when_device_unsubscribes(tmp_path):
 @pytest.mark.anyio
 async def test_confirmation_live_while_turn_runs(tmp_path):
     gate = asyncio.Event()
-    llm = FakeLLM([[TextDelta("Wait"), Pause(gate)]])
+    llm = FakeLLM([[TextDelta("Wait"), Pause(gate)], [TextDelta("Hi."), Completion("Hi.", [])]])
     runner, _ = runner_with(tmp_path, llm, transcriber=FakeTranscriber("hi"))
     device = FakeClient()
     runner.subscribe(device)
@@ -1353,6 +1390,6 @@ async def test_confirmation_live_while_turn_runs(tmp_path):
     proactive = asyncio.create_task(runner.run_proactive("Remind me", NOTIFY, 0, confirm))
     await wait_for(lambda: {"type": "reply_text", "delta": "Wait"} in device.messages)
     assert not confirm.is_set()
-    await runner.start_utterance(device)
+    await say(runner, device)
     assert confirm.is_set()
     await proactive
