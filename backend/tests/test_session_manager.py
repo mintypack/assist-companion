@@ -13,6 +13,7 @@ from companion.config import Config, LLMConfig, McpServerConfig
 from companion.mcp_manager import McpTool, ServerStatus, ToolInfo
 from companion.media import MediaService
 from companion.memory import MemoryStore
+from companion.quiet import QuietStore
 from companion.reminders import ReminderStore
 from companion.scheduler import is_reminder_note
 from companion.session_manager import SUMMARY_FAILED, SessionManager, transcript_text
@@ -80,6 +81,7 @@ def manager(
     summary_timeout: float = 30,
     reminders: ReminderStore | None = None,
     media: MediaService | None = None,
+    quiet: QuietStore | None = None,
 ) -> SessionManager:
     data = tmp_path / "data"
     config = Config(
@@ -98,6 +100,7 @@ def manager(
         summary_timeout=summary_timeout,
         reminders=reminders,
         media=media,
+        quiet=quiet,
     )
 
 
@@ -204,6 +207,15 @@ def test_reminder_tools_are_always_loaded_when_store_given(tmp_path):
     assert "reminder_create" in registered
     plain = {e["name"] for e in manager(tmp_path, FakeLLM([])).tool_states()}
     assert "reminder_create" not in plain
+
+
+def test_quiet_tools_are_loaded_when_store_given(tmp_path):
+    store = QuietStore(tmp_path / "quiet.json", ZoneInfo("UTC"))
+    m = manager(tmp_path, FakeLLM([]), quiet=store)
+    registered = {spec.name for spec in m.current().registry.loaded_specs()}
+    assert {"quiet_on", "quiet_off", "quiet_status"} <= registered
+    plain = {e["name"] for e in manager(tmp_path, FakeLLM([])).tool_states()}
+    assert "quiet_on" not in plain
 
 
 def test_tool_states_include_builtins_and_disabled(tmp_path):
