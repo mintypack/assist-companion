@@ -88,7 +88,11 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
         return Response(
             data,
             media_type=content_type,
-            headers={"Cache-Control": "max-age=86400", "X-Content-Type-Options": "nosniff"},
+            headers={
+                "Cache-Control": "max-age=86400",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            },
         )
 
     @router.get("/api/stage/alarm-media")

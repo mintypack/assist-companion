@@ -793,6 +793,8 @@ def test_media_action_calls_service(tmp_path, ha_ws):
         {"action": "volume", "level": True},
         {"action": "volume", "level": "0.5"},
         {"action": "volume", "level": float("nan")},
+        {"action": "volume", "level": 10**400},
+        {"action": "volume", "level": -(10**400)},
         {"action": "stop"},
         {},
     ],

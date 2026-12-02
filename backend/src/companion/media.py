@@ -106,7 +106,7 @@ class MediaService:
         self._token = token
         self._now = now
         self._owns_http = http is None
-        self._http = http if http is not None else httpx.AsyncClient(timeout=ART_TIMEOUT)
+        self._http: httpx.AsyncClient | None = http
         self._states: dict[str, EntityState] = {}
         self._connected = False
         self._dirty = asyncio.Event()
@@ -140,7 +140,7 @@ class MediaService:
                 self._expiry.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await client_task
-            if self._owns_http:
+            if self._owns_http and self._http is not None:
                 await self._http.aclose()
 
     async def action(self, action: str, level: float | None = None) -> None:
@@ -184,6 +184,8 @@ class MediaService:
         else:
             return None
         try:
+            if self._http is None:
+                self._http = httpx.AsyncClient(timeout=ART_TIMEOUT)
             response = await self._http.get(url, headers=headers, follow_redirects=False)
             response.raise_for_status()
         except httpx.HTTPError as exc:

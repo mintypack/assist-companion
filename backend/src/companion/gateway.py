@@ -4,7 +4,6 @@ import hmac
 import ipaddress
 import json
 import logging
-import math
 import os
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -165,10 +164,7 @@ def parse_message(raw: str) -> dict[str, Any] | None:
         if action == "volume":
             level = message.get("level")
             valid = (
-                isinstance(level, int | float)
-                and not isinstance(level, bool)
-                and math.isfinite(level)
-                and 0 <= level <= 1
+                isinstance(level, int | float) and not isinstance(level, bool) and 0 <= level <= 1
             )
             return message if valid else None
         return message if action in ("play_pause", "next", "previous") else None

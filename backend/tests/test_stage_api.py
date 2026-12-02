@@ -266,6 +266,7 @@ def test_art_route_serves_current_picture(tmp_path: Path, ha_ws: FakeHaServer) -
         assert response.headers["content-type"] == "image/png"
         assert response.headers["cache-control"] == "max-age=86400"
         assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["content-security-policy"] == "default-src 'none'; sandbox"
 
 
 def test_art_route_unknown_key_404(tmp_path: Path, ha_ws: FakeHaServer) -> None:
