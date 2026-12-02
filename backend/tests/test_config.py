@@ -524,3 +524,27 @@ def test_home_assistant_media_player_is_trimmed():
     cfg = parse_config(minimal(extra={"home_assistant": section}))
     assert cfg.home_assistant is not None
     assert cfg.home_assistant.media_player == "media_player.spotify"
+
+
+def test_phone_notify_must_be_notify_service():
+    section = {"url": "http://ha:8123", "phone_notify": "light.desk"}
+    with pytest.raises(
+        ConfigError, match=r"must be a notify service, like notify\.mobile_app_phone"
+    ):
+        parse_config(minimal(extra={"home_assistant": section}))
+    section = {"url": "http://ha:8123", "phone_notify": " notify.mobile_app_test_phone "}
+    cfg = parse_config(minimal(extra={"home_assistant": section}))
+    assert cfg.home_assistant is not None
+    assert cfg.home_assistant.phone_notify == "notify.mobile_app_test_phone"
+
+
+def test_phone_notify_high_default_and_values():
+    assert HomeAssistantConfig(url="http://ha:8123").phone_notify is None
+    assert HomeAssistantConfig(url="http://ha:8123").phone_notify_high == ["important", "timer"]
+    section = {"url": "http://ha:8123", "phone_notify_high": ["pager"]}
+    with pytest.raises(ConfigError):
+        parse_config(minimal(extra={"home_assistant": section}))
+    section = {"url": "http://ha:8123", "phone_notify_high": ["timer", "timer"]}
+    cfg = parse_config(minimal(extra={"home_assistant": section}))
+    assert cfg.home_assistant is not None
+    assert cfg.home_assistant.phone_notify_high == ["timer"]

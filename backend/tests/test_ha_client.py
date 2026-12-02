@@ -129,6 +129,41 @@ async def test_call_service_sends_target(ha_ws: FakeHaServer):
     ]
 
 
+async def test_call_service_without_target(ha_ws: FakeHaServer):
+    client = make_client(ha_ws, Recorder())
+    async with running(client):
+        await wait_for(lambda: client.connected)
+        await client.call_service("notify", "mobile_app_test_phone", None, {"message": "Hi"})
+    assert ha_ws.commands == [
+        {
+            "type": "call_service",
+            "domain": "notify",
+            "service": "mobile_app_test_phone",
+            "service_data": {"message": "Hi"},
+        }
+    ]
+
+
+async def test_notify_services_lists_notify_domain(ha_ws: FakeHaServer):
+    ha_ws.services = {
+        "notify": {"mobile_app_b": {}, "mobile_app_a": {}},
+        "light": {"turn_on": {}},
+    }
+    client = make_client(ha_ws, Recorder())
+    async with running(client):
+        await wait_for(lambda: client.connected)
+        assert await client.notify_services() == [
+            "notify.mobile_app_a",
+            "notify.mobile_app_b",
+        ]
+
+
+async def test_notify_services_when_disconnected_raises():
+    client = HaClient("http://127.0.0.1:1", "token", lambda entity_id, state: None)
+    with pytest.raises(HaError, match="not connected"):
+        await client.notify_services()
+
+
 async def test_browse_media_returns_the_result(ha_ws: FakeHaServer):
     ha_ws.browse_results[("media_player.spotify", None)] = {"title": "Library", "children": []}
     ha_ws.browse_results[("media_player.spotify", "playlists")] = {"title": "Playlists"}

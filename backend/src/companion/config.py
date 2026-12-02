@@ -305,6 +305,29 @@ class HomeAssistantConfig(_Strict):
         default=None,
         description="Entity id of the media player shown in the now-playing widget.",
     )
+    phone_notify: str | None = Field(
+        default=None,
+        description="Notify service that gets unconfirmed reminders, like notify.mobile_app_phone.",
+    )
+    phone_notify_high: list[Literal["important", "timer", "reminder"]] = Field(
+        default_factory=lambda: ["important", "timer"],
+        description="Kinds sent to the phone as high priority notifications.",
+    )
+
+    @field_validator("phone_notify")
+    @classmethod
+    def _check_phone_notify(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value.startswith("notify."):
+            raise ValueError("must be a notify service, like notify.mobile_app_phone")
+        return value
+
+    @field_validator("phone_notify_high")
+    @classmethod
+    def _dedupe_phone_notify_high(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
 
     @field_validator("media_player")
     @classmethod

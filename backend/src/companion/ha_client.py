@@ -96,17 +96,25 @@ class HaClient:
         self._outcome = outcome
 
     async def call_service(
-        self, domain: str, service: str, entity_id: str, data: dict[str, Any] | None = None
+        self, domain: str, service: str, entity_id: str | None, data: dict[str, Any] | None = None
     ) -> None:
         command: dict[str, Any] = {
             "type": "call_service",
             "domain": domain,
             "service": service,
-            "target": {"entity_id": entity_id},
         }
+        if entity_id is not None:
+            command["target"] = {"entity_id": entity_id}
         if data:
             command["service_data"] = data
         await self._command(command)
+
+    async def notify_services(self) -> list[str]:
+        result = await self._command({"type": "get_services"})
+        if not isinstance(result, dict):
+            raise HaError("unexpected get_services answer")
+        names = result.get("notify", {})
+        return sorted(f"notify.{name}" for name in names)
 
     async def browse_media(
         self, entity_id: str, content_id: str | None = None, content_type: str | None = None

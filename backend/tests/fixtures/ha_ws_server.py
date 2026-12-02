@@ -23,6 +23,8 @@ class FakeHaServer:
         self.commands: list[dict[str, Any]] = []
         # media_player/browse_media results by (entity_id, media_content_id)
         self.browse_results: dict[tuple[str, str | None], dict[str, Any]] = {}
+        # get_services result: services by domain
+        self.services: dict[str, dict[str, Any]] = {}
         # When set, call_service and browse_media answer success false with this message
         self.error_message: str | None = None
         # When true, commands are recorded but never answered
@@ -177,6 +179,8 @@ class FakeHaServer:
             if key not in self.browse_results:
                 return _error(message_id, f"nothing to browse for {key}")
             return _result(message_id, self.browse_results[key])
+        if message["type"] == "get_services":
+            return _result(message_id, self.services)
         return _result(message_id, {"context": {"id": "ctx"}})
 
 
