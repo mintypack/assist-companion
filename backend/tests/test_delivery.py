@@ -30,6 +30,7 @@ class FakeTurns:
         # Runs with the confirmation event while the turn runs, like a wake word would
         self.during_turn: Callable[[asyncio.Event], None] | None = None
         self.registered: asyncio.Event | None = None
+        self.error: Exception | None = None
 
     async def run_proactive(
         self,
@@ -40,6 +41,8 @@ class FakeTurns:
     ) -> ProactiveOutcome | None:
         self.proactive.append((text, notify, grace_s))
         self.registered = confirm
+        if self.error is not None:
+            raise self.error
         if self.during_turn is not None and confirm is not None:
             self.during_turn(confirm)
         return self.outcome
@@ -72,7 +75,8 @@ async def test_confirmed_during_window_is_told() -> None:
     confirmed.set()
     assert await task == "told"
     assert turns.proactive == [(NOTE, NOTIFY, 20)]
-    assert turns.registered is confirmed
+    # The turn gets its own event, so no registration outlives the try
+    assert turns.registered is not None and turns.registered is not confirmed
     assert turns.ended == [STAGE]
 
 
@@ -146,3 +150,17 @@ async def test_already_confirmed_is_told_without_speaking() -> None:
     assert await attempt(delivery, confirmed) == "told"
     assert turns.proactive == []
     assert turns.announced == []
+
+
+@pytest.mark.anyio
+async def test_wake_after_a_failing_try_does_not_confirm() -> None:
+    turns = FakeTurns()
+    turns.error = RuntimeError("turn broke")
+    delivery = ReminderDelivery(turns, confirm_s=5)
+    confirmed = asyncio.Event()
+    with pytest.raises(RuntimeError):
+        await attempt(delivery, confirmed)
+    assert turns.registered is not None
+    # A wake on that stage later sets the leftover registration
+    turns.registered.set()
+    assert not confirmed.is_set()

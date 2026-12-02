@@ -1,7 +1,6 @@
 """One try at telling due reminders, counted as told only when the owner confirms."""
 
 import asyncio
-import contextlib
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from companion.voice import Client
@@ -56,19 +55,35 @@ class ReminderDelivery:
             return "told"
         if not self._turns.has_stage():
             return "missed"
-        outcome = await self._turns.run_proactive(note, notify, grace_s, confirm=confirmed)
+        # The stage confirms through an event of this try only, so a registration left
+        # behind by a failing turn cannot confirm the reminders later
+        woke = asyncio.Event()
+        outcome = await self._turns.run_proactive(note, notify, grace_s, confirm=woke)
         if outcome is None:
             return "busy"
         devices = [outcome.device]
         try:
             if outcome.failed:
-                spoken = await self._turns.announce(line, note, confirm=confirmed)
+                spoken = await self._turns.announce(line, note, confirm=woke)
                 if spoken is None:
-                    return "told" if confirmed.is_set() else "missed"
+                    return _result(woke, confirmed)
                 devices.append(spoken.device)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(confirmed.wait(), self._confirm_s)
-            return "told" if confirmed.is_set() else "missed"
+            await _wait_any(woke, confirmed, self._confirm_s)
+            return _result(woke, confirmed)
         finally:
             for device in dict.fromkeys(devices):
                 self._turns.end_confirmation(device)
+
+
+def _result(woke: asyncio.Event, confirmed: asyncio.Event) -> Attempt:
+    return "told" if woke.is_set() or confirmed.is_set() else "missed"
+
+
+async def _wait_any(first: asyncio.Event, second: asyncio.Event, seconds: float) -> None:
+    """Wait until either event is set, at most the given seconds."""
+    waits = [asyncio.create_task(event.wait()) for event in (first, second)]
+    try:
+        await asyncio.wait(waits, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for wait in waits:
+            wait.cancel()

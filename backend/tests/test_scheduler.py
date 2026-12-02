@@ -71,6 +71,8 @@ class FakeDelivery(ReminderDelivery):
         # When set, a try waits for the confirmation like the real window does
         self.window = False
         self.during_try: Callable[[], object] | None = None
+        # How far the clock moves while a try runs, like a turn and its window would
+        self.duration = timedelta()
 
     async def attempt(
         self,
@@ -91,6 +93,7 @@ class FakeDelivery(ReminderDelivery):
         if self.window:
             await confirmed.wait()
             return "told"
+        self.clock.now += self.duration
         result = self.results.pop(0) if self.results else "busy"
         if isinstance(result, Exception):
             raise result
@@ -368,6 +371,27 @@ async def test_four_misses_then_phone(s: Setup) -> None:
     times = [at - start for _, _, _, at in s.delivery.tries]
     assert times == [timedelta(minutes=m) for m in (0, 5, 10, 15)]
     assert s.phone.sent == [("reminder", "Reminder", "call mom")]
+    assert s.store.get(item.id) is not None
+
+
+@pytest.mark.anyio
+async def test_tries_are_spaced_from_their_start(s: Setup) -> None:
+    item = s.store.create("call mom", in_minutes=5)
+    s.clock.advance(minutes=5)
+    start = s.clock.now
+    s.delivery.duration = timedelta(minutes=2, seconds=30)
+    s.phone.results = [False] * 10
+    s.delivery.results = ["missed"] * 4
+    async with s.running():
+        for count in (1, 2, 3):
+            await wait_for(lambda count=count: len(s.delivery.tries) == count)
+            await settle()
+            assert s.phone.sent == []
+            # The try took 2.5 minutes; the next one starts 5 minutes after this one started
+            s.clock.advance(minutes=2, seconds=30)
+        await wait_for(lambda: len(s.phone.sent) == 1)
+    times = [at - start for _, _, _, at in s.delivery.tries]
+    assert times == [timedelta(minutes=m) for m in (0, 5, 10, 15)]
     assert s.store.get(item.id) is not None
 
 

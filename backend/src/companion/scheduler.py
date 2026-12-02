@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -120,6 +120,7 @@ class ReminderScheduler:
         self._last_items: list[Reminder] = []
         self._delivery_task: asyncio.Task[None] | None = None
         self._announcers: dict[str, asyncio.Task[None]] = {}
+        self._phone_tasks: set[asyncio.Task[None]] = set()
         # Missed tries per (id, due time); a restart starts them over
         self._tries: dict[tuple[str, datetime], int] = {}
         # (id, due) of reminders whose phone notification failed and was logged
@@ -150,7 +151,7 @@ class ReminderScheduler:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._wake.wait(), delay)
         finally:
-            tasks = [*self._announcers.values()]
+            tasks = [*self._announcers.values(), *self._phone_tasks]
             if self._delivery_task is not None:
                 tasks.append(self._delivery_task)
             for task in tasks:
@@ -281,7 +282,7 @@ class ReminderScheduler:
                 ends = item.rang_at + RING_TIMEOUT
                 if ends <= now:
                     if self._advance(item.id):
-                        await self._ring_timed_out(item)
+                        self._start_phone_task(self._ring_timed_out(item))
                 else:
                     delays.append((ends - now).total_seconds())
             elif item.status in WAITING and item.due > now:
@@ -349,6 +350,13 @@ class ReminderScheduler:
             return False
         return True
 
+    def _start_phone_task(self, call: Coroutine[Any, Any, None]) -> None:
+        """Run a phone call in the background, so a slow one does not hold up the loop."""
+        task = asyncio.create_task(call, name="phone-notify")
+        self._phone_tasks.add(task)
+        task.add_done_callback(_log_failure)
+        task.add_done_callback(self._phone_tasks.discard)
+
     async def _ring_timed_out(self, item: Reminder) -> None:
         """Send a ring nobody stopped to the phone, once."""
         timer = item.kind == "timer"
@@ -385,6 +393,7 @@ class ReminderScheduler:
                     if left > 0:
                         await self._pause(min(left, self._max_sleep_s))
                         continue
+                started = self._now()
                 result = await self._try(batch, confirmed)
                 if result == "told":
                     await self._finish(batch)
@@ -393,7 +402,7 @@ class ReminderScheduler:
                     await self._pause(self._retry_s)
                     continue
                 await self._missed(batch)
-                next_try = self._now() + timedelta(seconds=self._try_interval_s)
+                next_try = started + timedelta(seconds=self._try_interval_s)
         except Exception:
             logger.exception("Reminder delivery failed")
             # The loop starts a new delivery when this one ends, so wait before that
