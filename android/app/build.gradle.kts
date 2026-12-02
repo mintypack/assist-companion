@@ -2,6 +2,11 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
+// The release workflow passes the version from the git tag and the signing key from repo secrets
+val appVersionName = providers.gradleProperty("appVersionName").getOrElse("0.1.0")
+val appVersionCode = providers.gradleProperty("appVersionCode").map(String::toInt).getOrElse(1)
+val releaseKeystore = providers.environmentVariable("RELEASE_KEYSTORE").orNull
+
 android {
     namespace = "io.github.mintypack.companion"
     compileSdk = 37
@@ -10,12 +15,30 @@ android {
         applicationId = "io.github.mintypack.companion"
         minSdk = 34
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         // Package native libraries for 64-bit ARM only, the CPU of current tablets and phones
         ndk {
             abiFilters += "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = providers.environmentVariable("RELEASE_KEYSTORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("RELEASE_KEY_ALIAS").get()
+                keyPassword = providers.environmentVariable("RELEASE_KEY_PASSWORD").get()
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // Without a key (a local build) the release APK is unsigned
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
