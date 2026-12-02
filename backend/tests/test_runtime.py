@@ -1179,3 +1179,32 @@ TTS_SECTION = "tts:\n  base_url: http://tts.invalid/v1\n  model: tts-1\n  voice:
 def test_voice_notice_names_what_is_missing(sections, message):
     notice = voice_notice(parse_config(VALID + sections))
     assert notice == (None if message is None else {"type": "notice", "message": message})
+
+
+@pytest.mark.anyio
+async def test_runtime_stop_stops_media(tmp_path, ha_ws):
+    text = f"{VALID}home_assistant:\n  url: {ha_ws.base_url}\n"
+    paths = write_paths(tmp_path, config_text=text, secrets={"HA_TOKEN": ha_ws.token})
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.media is not None
+    task = rt._media_task
+    assert task is not None and not task.done()
+    await rt.stop()
+    assert task.done()
+
+
+@pytest.mark.anyio
+async def test_runtime_without_home_assistant_has_no_media(tmp_path):
+    rt = await Runtime.start(write_paths(tmp_path), llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.media is None and rt._media_task is None
+    await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_runtime_missing_ha_token_is_a_startup_error(tmp_path):
+    text = f"{VALID}home_assistant:\n  url: http://ha.invalid:8123\n"
+    rt = await Runtime.start(
+        write_paths(tmp_path, config_text=text), llm_factory=lambda c, s: FakeLLM([])
+    )
+    assert rt.error is not None and "HA_TOKEN" in rt.error and rt.media is None
+    await rt.stop()

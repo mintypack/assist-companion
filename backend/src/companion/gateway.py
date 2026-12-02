@@ -4,6 +4,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -159,6 +160,18 @@ def parse_message(raw: str) -> dict[str, Any] | None:
             valid = type(minutes) is int and 1 <= minutes <= MAX_ADD_MINUTES
             return message if valid else None
         return message if action in ("done", "snooze", "cancel") else None
+    if kind == "media_action":
+        action = message.get("action")
+        if action == "volume":
+            level = message.get("level")
+            valid = (
+                isinstance(level, int | float)
+                and not isinstance(level, bool)
+                and math.isfinite(level)
+                and 0 <= level <= 1
+            )
+            return message if valid else None
+        return message if action in ("play_pause", "next", "previous") else None
     if kind in ("cancel", "audio_end"):
         return message
     return None
@@ -216,6 +229,8 @@ class Connection:
             self._unsubscribe = runtime.turns.subscribe(self)
             if runtime.scheduler is not None:
                 self._send_soon(runtime.scheduler.list_message())
+            if runtime.media is not None:
+                self._send_soon(runtime.media.message())
             notice = self._voice_notice()
             if notice is not None:
                 self._send_soon(notice)
@@ -261,6 +276,11 @@ class Connection:
             scheduler = self._runtime.scheduler if self._runtime is not None else None
             if scheduler is not None:
                 await scheduler.action(message["id"], message["action"], message.get("minutes", 0))
+            return
+        if message["type"] == "media_action":
+            media = self._runtime.media if self._runtime is not None else None
+            if media is not None:
+                await media.action(message["action"], message.get("level"))
             return
         if message["type"] == "audio_start":
             await self._start_utterance()

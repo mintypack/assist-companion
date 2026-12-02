@@ -78,6 +78,19 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
         response.headers["Cache-Control"] = REVALIDATE
         return response
 
+    @router.get("/media/art/{key}")
+    async def media_art(key: str) -> Response:
+        media = holder.current.media
+        art = await media.art(key) if media is not None else None
+        if art is None:
+            return PlainTextResponse("Not found", 404)
+        data, content_type = art
+        return Response(
+            data,
+            media_type=content_type,
+            headers={"Cache-Control": "max-age=86400", "X-Content-Type-Options": "nosniff"},
+        )
+
     @router.get("/api/stage/alarm-media")
     async def alarm_media_list() -> dict[str, list[str]]:
         names = [item.name for item in list_media(holder.paths.data)]
