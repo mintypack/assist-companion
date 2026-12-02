@@ -5,6 +5,7 @@ import { SegmentPlayer } from "./player";
 import type {
   CharacterInfo,
   MediaAction,
+  QuietSet,
   ReminderAction,
   Segment,
   ServerMessage,
@@ -17,13 +18,15 @@ import { Captions } from "./ui/captions";
 import { CardHost } from "./ui/cards";
 import { Effects } from "./ui/effects";
 import { MusicPanel } from "./ui/music";
+import { QuietPanel } from "./ui/quiet";
 import { ReminderBoard } from "./ui/reminders";
 import type { DeviceSettings } from "./ui/settings";
 import { visualState } from "./visual-state";
 
 export interface StageOptions {
-  // Sends a client message, for the alarm card's Done and Snooze and the music widget.
-  send?: (message: ReminderAction | MediaAction) => void;
+  // Sends a client message, for the alarm card's Done and Snooze, the music widget and the
+  // quiet mode switch.
+  send?: (message: ReminderAction | MediaAction | QuietSet) => void;
 }
 
 const TICK_MS = 1000;
@@ -38,6 +41,7 @@ export class Stage {
   private readonly ring = new Ring(this.out);
   private readonly reminders: ReminderBoard;
   private readonly music: MusicPanel;
+  private readonly quiet: QuietPanel;
   private readonly characterHost = el("div", { class: "character" });
   private readonly overlay = el("div", { class: "overlay" });
   private readonly cardArea = el("div", { class: "card-area" });
@@ -71,6 +75,8 @@ export class Stage {
       ring: this.ring,
       onAlarmChange: () => this.resize(),
     });
+    this.quiet = new QuietPanel({ send: options.send ?? (() => {}) });
+    host.append(this.quiet.element);
     setInterval(() => {
       this.reminders.tick();
       this.music.tick();
@@ -158,6 +164,7 @@ export class Stage {
         break;
       case "quiet":
         this.ring.setQuiet(m.on);
+        this.quiet.update(m);
         break;
       case "stand_down":
         this.stopPlayer();
@@ -171,6 +178,7 @@ export class Stage {
   disconnected(): void {
     this.reminders.disconnected();
     this.music.disconnected();
+    this.quiet.disconnected();
     this.stopPlayback();
     this.server = "idle";
     this.updateVisual();

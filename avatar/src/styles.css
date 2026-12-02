@@ -1722,3 +1722,207 @@ button:disabled {
     animation: none;
   }
 }
+
+/* Quiet mode: the moon pill at the top center, the edge zone that opens the quick settings
+   sidebar, and the sidebar itself. */
+.quiet {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.quiet-moon {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: 4px -2px 0 0 #f2d58a;
+  transform: translate(-3px, 2px);
+}
+
+.quiet-pill {
+  position: absolute;
+  top: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 18px 8px 16px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  font: inherit;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+/* In portrait the music pill reaches past the middle, so the moon pill moves into the gap
+   between it and the timer chips while the music pill shows. */
+.portrait:has(.music-pill.shown) .quiet-pill {
+  left: 60%;
+}
+
+.quiet-pill[hidden],
+.quiet-handle[hidden],
+.quiet-sidebar[hidden] {
+  display: none;
+}
+
+.quiet-edge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 24px;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.quiet-handle {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 5px;
+  height: 56px;
+  margin-top: -28px;
+  border-radius: 3px;
+  background: var(--border);
+}
+
+.quiet-sidebar {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+}
+
+.quiet-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.quiet-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 270px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 28px 22px;
+  box-sizing: border-box;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  color: var(--fg);
+  touch-action: pan-y;
+  animation: quiet-panel-in 200ms ease-out;
+}
+
+.portrait .quiet-panel {
+  width: 240px;
+  padding: 24px 16px;
+}
+
+@keyframes quiet-panel-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+.quiet-heading {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.quiet-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quiet-label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 18px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.quiet-switch {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 15px;
+  background: var(--border);
+  cursor: pointer;
+}
+
+.quiet-switch[aria-checked="true"] {
+  background: var(--accent);
+}
+
+.quiet-knob {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: left 150ms ease;
+}
+
+.quiet-switch[aria-checked="true"] .quiet-knob {
+  left: 26px;
+}
+
+.quiet-state {
+  margin: -6px 0 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.quiet-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quiet-chip {
+  padding: 10px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.quiet-chip:active {
+  background: var(--highlight);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quiet-panel {
+    animation: none;
+  }
+}
