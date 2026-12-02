@@ -973,3 +973,40 @@ async def test_no_summary_when_nothing_held(s: Setup) -> None:
 
 def test_is_reminder_note_quiet_end() -> None:
     assert is_reminder_note("[Quiet mode ended] While quiet mode was on")
+
+
+@pytest.mark.anyio
+async def test_pending_summary_waits_while_quiet_again_and_keeps_new_items(s: Setup) -> None:
+    s.quiet.turn_on(None)
+    s.quiet.hold("reminder", "a")
+    s.quiet.turn_off()
+    s.turns.proactive_answers = [None] * 1000
+    async with s.running():
+        await wait_for(lambda: len(s.turns.proactive) >= 1)
+        s.quiet.turn_on(None)
+        s.quiet.hold("reminder", "b")
+        await settle()
+        calls = len(s.turns.proactive)
+        await settle()
+        assert len(s.turns.proactive) == calls
+        s.turns.proactive_answers = []
+        s.quiet.turn_off()
+        await wait_for(lambda: s.quiet.state().held == ())
+    notes = [note for note in s.turns.proactive if note.startswith("[Quiet mode ended]")]
+    assert '"a"' in notes[-2] and '"b"' not in notes[-2]
+    assert '"b"' in notes[-1]
+
+
+@pytest.mark.anyio
+async def test_pending_summary_stops_when_its_items_were_taken(s: Setup) -> None:
+    s.quiet.turn_on(None)
+    s.quiet.hold("reminder", "a")
+    s.quiet.turn_off()
+    s.turns.proactive_answers = [None] * 1000
+    async with s.running():
+        await wait_for(lambda: len(s.turns.proactive) >= 1)
+        assert s.quiet.take_held() == (Held("reminder", "a"),)
+        await settle()
+        calls = len(s.turns.proactive)
+        await settle()
+        assert len(s.turns.proactive) == calls

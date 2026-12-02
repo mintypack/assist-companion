@@ -125,7 +125,8 @@ class QuietStore:
             return _from_json(raw, self._tz)
         except FileNotFoundError:
             return OFF
-        except (OSError, ValueError, TypeError) as exc:
+        # OverflowError: a time near the end of the calendar, for example year 9999
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
             self._warn(exc)
             return OFF
 
@@ -169,6 +170,12 @@ class QuietStore:
         state = self.state()
         if state.held:
             self._save(replace(state, held=()))
+
+    def drop_held(self, items: tuple[Held, ...]) -> None:
+        """Forget items that were summed up, if the list still starts with them."""
+        state = self.state()
+        if items and state.held[: len(items)] == items:
+            self._save(replace(state, held=state.held[len(items) :]))
 
     def take_held(self) -> tuple[Held, ...]:
         """What went to the phone, cleared from the file."""

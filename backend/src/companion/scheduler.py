@@ -12,6 +12,7 @@ from companion.builtin_tools import utc_now
 from companion.delivery import Attempt, ReminderDelivery
 from companion.phone import PhonePolicy
 from companion.quiet import (
+    Held,
     HeldKind,
     QuietError,
     QuietState,
@@ -274,16 +275,31 @@ class ReminderScheduler:
             await self._turns.broadcast(quiet_message(state, store.tz))
         running = self._summary_task is not None and not self._summary_task.done()
         if not state.on and state.held and not running:
-            note = f"{QUIET_END_NOTE}\n{describe_held(state.held)}"
-            self._summary_task = asyncio.create_task(self._summarise(note), name="quiet-summary")
+            self._summary_task = asyncio.create_task(
+                self._summarise(state.held), name="quiet-summary"
+            )
             self._summary_task.add_done_callback(_log_failure)
         if state.on and state.until is not None:
             return (state.until - now).total_seconds()
         return None
 
-    async def _summarise(self, note: str) -> None:
-        """Have Nova sum up what went to the phone, once a turn can start; then forget it."""
+    async def _summarise(self, held: tuple[Held, ...]) -> None:
+        """Have Nova sum up what went to the phone, once a turn can start; then forget it.
+
+        It waits while quiet mode is on again, and gives up when the items were taken
+        meanwhile (Nova's quiet_off tool hands them to her itself).
+        """
+        store = self._quiet_store
+        if store is None:
+            return
+        note = f"{QUIET_END_NOTE}\n{describe_held(held)}"
         while True:
+            state = store.state()
+            if state.held[: len(held)] != held:
+                return
+            if state.on:
+                await asyncio.sleep(self._retry_s)
+                continue
             try:
                 outcome = await self._turns.run_proactive(note, self._grace_s)
             except Exception:
@@ -292,11 +308,10 @@ class ReminderScheduler:
             if outcome is not None:
                 break
             await asyncio.sleep(self._retry_s)
-        if self._quiet_store is not None:
-            try:
-                self._quiet_store.clear_held()
-            except QuietError as exc:
-                logger.warning("Cannot clear the quiet mode summary: %s", exc)
+        try:
+            store.drop_held(held)
+        except QuietError as exc:
+            logger.warning("Cannot clear the quiet mode summary: %s", exc)
 
     def _confirm(self) -> None:
         if self._confirmed is not None:

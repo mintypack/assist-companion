@@ -107,3 +107,19 @@ def test_describe_held() -> None:
     assert describe_held(held) == (
         '- reminder: "call mom"\n- timer or alarm that rang out: "say \\"hi\\""'
     )
+
+
+def test_far_future_until_reads_off(tmp_path: Path) -> None:
+    (tmp_path / "quiet.json").write_text('{"on": true, "until": "9999-12-31T23:00:00-05:00"}')
+    assert store(tmp_path).state() == QuietState(False, None, ())
+
+
+def test_drop_held_removes_only_the_given_start(tmp_path: Path) -> None:
+    quiet = store(tmp_path)
+    quiet.turn_on(None)
+    quiet.hold("reminder", "a")
+    quiet.hold("reminder", "b")
+    quiet.drop_held((Held("reminder", "a"),))
+    assert quiet.state().held == (Held("reminder", "b"),)
+    quiet.drop_held((Held("reminder", "x"),))
+    assert quiet.state().held == (Held("reminder", "b"),)
