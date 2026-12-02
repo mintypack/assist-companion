@@ -633,6 +633,57 @@ describe("ReminderBoard reminder card", () => {
     ]);
   });
 
+  it("got it closes the card at once until a list shows the ids not delivering", () => {
+    const changes: boolean[] = [];
+    board = new ReminderBoard(host, {
+      send: (m) => sent.push(m),
+      ring,
+      now: () => clock,
+      listMedia: () => Promise.resolve([]),
+      onAlarmChange: (shown) => changes.push(shown),
+    });
+    board.update(message([delivering("r1")]));
+    press(".alarm-done");
+    expect(reminderCard()).toBeNull();
+    expect(board.alarmShown).toBe(false);
+    expect(changes).toEqual([true, false]);
+    // A list sent before the backend handled the tap still shows it delivering
+    board.update(message([delivering("r1")]));
+    expect(reminderCard()).toBeNull();
+    board.update(message([item("r1", { kind: "reminder" })]));
+    board.update(message([delivering("r1")]));
+    expect(reminderCard()).not.toBeNull();
+  });
+
+  it("a tap on the card and snooze close it too", () => {
+    board.update(message([delivering("r1")]));
+    reminderCard()?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(reminderCard()).toBeNull();
+    board.update(message([delivering("r2")]));
+    press(".alarm-snooze");
+    expect(reminderCard()).toBeNull();
+    expect(sent.map((m) => [m.id, m.action])).toEqual([
+      ["r1", "seen"],
+      ["r2", "snooze"],
+    ]);
+  });
+
+  it("shows a reminder that joins after the tap on its own", () => {
+    board.update(message([delivering("r1")]));
+    press(".alarm-done");
+    board.update(message([delivering("r1"), delivering("r2", { text: "Bins" })]));
+    expect(reminderCard()?.querySelector("h2")?.textContent).toBe("Bins");
+    expect(reminderCard()?.querySelector(".alarm-snooze")?.textContent).toBe("Snooze 10 min");
+  });
+
+  it("shows the card again on the first list after a reconnect", () => {
+    board.update(message([delivering("r1")]));
+    press(".alarm-done");
+    board.disconnected();
+    board.update(message([delivering("r1")]));
+    expect(reminderCard()).not.toBeNull();
+  });
+
   it("two items show one card without media and Snooze both", async () => {
     mediaFiles = ["/m/a.png"];
     board.update(

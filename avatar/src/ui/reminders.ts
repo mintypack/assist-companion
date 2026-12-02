@@ -45,6 +45,9 @@ export class ReminderBoard {
   private items: ReminderItem[] = [];
   // Ringing items this stage stopped locally, until a list confirms or overrules it.
   private silenced = new Set<string>();
+  // Delivering reminders closed here by a tap, until a list shows them not delivering or a
+  // list arrives after a reconnect.
+  private dismissed = new Set<string>();
   // Pressed actions not sent yet, held while disconnected until the next list; the latest per id.
   private queue = new Map<string, AlarmAction>();
   // A list arrived since the last disconnect, so actions can be sent.
@@ -74,6 +77,8 @@ export class ReminderBoard {
   update(message: RemindersMessage): void {
     const serverNow = Date.parse(message.now);
     if (Number.isFinite(serverNow)) this.offset = serverNow - this.now();
+    // A tap sent before a disconnect may never have arrived, so the backend decides again.
+    if (!this.connected) this.dismissed.clear();
     this.connected = true;
     this.listAt = this.now();
     this.items = message.items;
@@ -87,6 +92,9 @@ export class ReminderBoard {
     // A queued action only applies to an item that still rings; anything else is stale.
     for (const id of this.queue.keys()) {
       if (byId.get(id)?.status !== "ringing") this.queue.delete(id);
+    }
+    for (const id of this.dismissed) {
+      if (byId.get(id)?.delivering !== true) this.dismissed.delete(id);
     }
     this.timers.update(message.items.filter(isRunningTimer));
     this.renderAlarm();
@@ -173,7 +181,10 @@ export class ReminderBoard {
       this.alarm !== null
         ? []
         : this.items
-            .filter((item) => item.delivering && item.status !== "ringing")
+            .filter(
+              (item) =>
+                item.delivering && item.status !== "ringing" && !this.dismissed.has(item.id),
+            )
             .sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
     if (items.length === 0) {
       if (this.delivery !== null) {
@@ -195,8 +206,13 @@ export class ReminderBoard {
     this.alarmArea.replaceChildren(card.element);
   }
 
+  // Send the action for every id and close the card here at once.
   private sendAll(ids: string[], action: "seen" | "snooze"): void {
-    for (const id of ids) this.opts.send({ type: "reminder_action", id, action });
+    for (const id of ids) {
+      this.dismissed.add(id);
+      this.opts.send({ type: "reminder_action", id, action });
+    }
+    this.renderAlarm();
   }
 
   private buildAlarm(item: ReminderItem, more: number, key: string, enter: boolean): Alarm {
