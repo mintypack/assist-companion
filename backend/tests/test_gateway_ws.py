@@ -708,6 +708,49 @@ def test_reminder_action_unknown_id_is_ignored(tmp_path):
         assert ws.receive_json() == BAD
 
 
+@pytest.mark.reminder_frames
+def test_reminder_action_seen_reaches_scheduler(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json() == IDLE
+        assert ws.receive_json()["type"] == "reminders"
+        scheduler = client.app.state.holder.current.scheduler  # type: ignore[attr-defined]
+        calls: list[tuple[str, str, int]] = []
+
+        async def record(reminder_id: str, action: str, minutes: int = 0) -> None:
+            calls.append((reminder_id, action, minutes))
+
+        scheduler.action = record
+        ws.send_json({"type": "reminder_action", "id": "r1", "action": "seen"})
+        ws.send_text("probe")
+        assert ws.receive_json() == BAD
+        assert calls == [("r1", "seen", 0)]
+
+
+def test_reminder_action_bad_action_still_rejected(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        ws.receive_json()
+        for action in ("saw", "SEEN", "", None, 1):
+            ws.send_json({"type": "reminder_action", "id": "r1", "action": action})
+            assert ws.receive_json() == BAD
+
+
+def test_cancel_passes_sender(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        ws.receive_json()
+        turns = client.app.state.holder.current.turns  # type: ignore[attr-defined]
+        senders: list[object] = []
+
+        async def record(by: object = None) -> None:
+            senders.append(by)
+
+        turns.cancel = record
+        ws.send_json({"type": "cancel"})
+        ws.send_text("probe")
+        assert ws.receive_json() == BAD
+        assert len(senders) == 1
+        assert senders[0] is not None
+
+
 def test_reminder_action_bad_fields_get_bad_message(tmp_path):
     with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
         ws.receive_json()

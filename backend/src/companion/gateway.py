@@ -160,7 +160,7 @@ def parse_message(raw: str) -> dict[str, Any] | None:
             minutes = message.get("minutes")
             valid = type(minutes) is int and 1 <= minutes <= MAX_ADD_MINUTES
             return message if valid else None
-        return message if action in ("done", "snooze", "cancel") else None
+        return message if action in ("done", "snooze", "cancel", "seen") else None
     if kind == "media_action":
         action = message.get("action")
         if action == "volume":
@@ -299,7 +299,7 @@ class Connection:
             else:
                 await turns.submit(message["text"], self if self.stage else None)
         elif turns is not None:
-            await turns.cancel()
+            await turns.cancel(self)
 
     async def _cancel_utterance(self) -> None:
         """End the streamed utterance without a turn; its later frames and audio_end are ignored."""
