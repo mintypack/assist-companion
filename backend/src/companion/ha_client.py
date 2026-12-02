@@ -10,13 +10,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed, WebSocketException
+from websockets.exceptions import ConnectionClosed
 
 log = logging.getLogger(__name__)
 
 BACKOFF_START = 1.0
 BACKOFF_MAX = 60.0
 COMMAND_TIMEOUT = 15.0
+MAX_MESSAGE_SIZE = 16 * 1024 * 1024
 MEDIA_PLAYER_PREFIX = "media_player."
 
 
@@ -78,8 +79,10 @@ class HaClient:
             except _AuthInvalid as exc:
                 token_rejected = True
                 self._log_outcome("auth_invalid", "Home Assistant rejected the token: %s", exc)
-            except (OSError, WebSocketException, HaError, TimeoutError) as exc:
-                self._log_outcome("unreachable", "Home Assistant connection failed: %r", exc)
+            except (
+                Exception
+            ) as exc:  # Any failure, including bad frames and callback errors, reconnects
+                self._log_outcome("failed", "Home Assistant connection failed: %r", exc)
             else:
                 self._log_outcome("closed", "Home Assistant connection closed")
             finally:
@@ -139,7 +142,7 @@ class HaClient:
             self._pending.pop(message_id, None)
 
     async def _session(self) -> None:
-        async with connect(self._socket_url, max_size=None) as ws:
+        async with connect(self._socket_url, max_size=MAX_MESSAGE_SIZE) as ws:
             await self._authenticate(ws)
             self._authenticated = True
             self._outcome = None

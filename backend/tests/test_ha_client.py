@@ -212,3 +212,44 @@ async def test_not_connected_raises():
         await client.call_service("media_player", "media_pause", "media_player.spotify")
     with pytest.raises(HaError, match="not connected"):
         await client.browse_media("media_player.spotify")
+
+
+async def test_malformed_event_triggers_a_reconnect(ha_ws: FakeHaServer):
+    ha_ws.set_state("media_player.spotify", "playing")
+    recorder = Recorder()
+    client = make_client(ha_ws, recorder)
+    async with running(client):
+        await wait_for(lambda: recorder.connection == [True])
+        ha_ws.push_event({"a": {"media_player.spotify": {}}})
+        await wait_for(lambda: recorder.connection == [True, False, True])
+        ha_ws.push_raw("not json")
+        await wait_for(lambda: recorder.connection == [True, False, True, False, True])
+        assert client.connected
+
+
+async def test_failing_callback_triggers_a_reconnect(ha_ws: FakeHaServer):
+    ha_ws.set_state("media_player.spotify", "playing")
+    recorder = Recorder()
+    calls: list[str] = []
+
+    def on_change(entity_id: str, state: EntityState | None) -> None:
+        calls.append(entity_id)
+        if len(calls) == 1:
+            raise RuntimeError("callback failed")
+        recorder.on_change(entity_id, state)
+
+    client = HaClient(ha_ws.base_url, ha_ws.token, on_change, recorder.on_connection)
+    async with running(client):
+        await wait_for(lambda: recorder.connection == [True])
+    assert len(calls) == 2
+    assert recorder.latest("media_player.spotify") is not None
+
+
+async def test_unanswered_command_times_out(ha_ws: FakeHaServer, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(ha_client, "COMMAND_TIMEOUT", 0.1)
+    ha_ws.silent = True
+    client = make_client(ha_ws, Recorder())
+    async with running(client):
+        await wait_for(lambda: client.connected)
+        with pytest.raises(HaError, match="did not answer"):
+            await client.call_service("media_player", "media_pause", "media_player.spotify")

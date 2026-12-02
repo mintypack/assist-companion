@@ -25,6 +25,8 @@ class FakeHaServer:
         self.browse_results: dict[tuple[str, str | None], dict[str, Any]] = {}
         # When set, call_service and browse_media answer success false with this message
         self.error_message: str | None = None
+        # When true, commands are recorded but never answered
+        self.silent = False
         self._subscribers: dict[ServerConnection, int] = {}
         self._connections: set[ServerConnection] = set()
         self._loop = asyncio.new_event_loop()
@@ -75,6 +77,19 @@ class FakeHaServer:
         if minus:
             diff["-"] = minus
         self._broadcast({"c": {entity_id: diff}})
+
+    def push_event(self, event: dict[str, Any]) -> None:
+        """Send an arbitrary subscribe_entities event, even a malformed one."""
+        self._broadcast(event)
+
+    def push_raw(self, text: str) -> None:
+        """Send text to subscribers as is."""
+
+        async def send_all() -> None:
+            for connection in list(self._subscribers):
+                await connection.send(text)
+
+        self._call(send_all())
 
     def push_removed(self, entity_id: str) -> None:
         self.states.pop(entity_id, None)
@@ -150,6 +165,8 @@ class FakeHaServer:
                 await _send(connection, {"id": message_id, "type": "event", "event": event})
                 continue
             self.commands.append(message)
+            if self.silent:
+                continue
             await _send(connection, self._answer(message_id, message))
 
     def _answer(self, message_id: int, message: dict[str, Any]) -> dict[str, Any]:
