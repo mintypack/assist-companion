@@ -372,6 +372,39 @@ describe("Stage reminders", () => {
     expect(sent).toEqual([{ type: "reminder_action", id: "t2", action: "done" }]);
   });
 
+  it("routes media to the music widget, shrinks it while busy, and hides it on disconnect", () => {
+    const music = () => host.querySelector<HTMLElement>(".music");
+    const shown = () => host.querySelector(".music-view.shown")?.classList.contains("music-card");
+    stage.handle({
+      type: "media",
+      state: "playing",
+      entity: "media_player.den",
+      title: "Song",
+      artist: null,
+      album: null,
+      art: null,
+      duration: null,
+      position: null,
+      position_at: null,
+      volume: null,
+      source: null,
+      can: { pause: true, next: true, previous: true, volume: true },
+    });
+    expect(music()?.hidden).toBe(false);
+    expect(shown()).toBe(true);
+    stage.handle({ type: "state", state: "thinking" });
+    expect(shown()).toBe(false);
+    stage.handle({ type: "state", state: "idle" });
+    stage.setMicLevel(0.3);
+    vi.advanceTimersByTime(3_000);
+    expect(shown()).toBe(false);
+    stage.setMicLevel(null);
+    vi.advanceTimersByTime(3_000);
+    expect(shown()).toBe(true);
+    stage.disconnected();
+    expect(music()?.hidden).toBe(true);
+  });
+
   it("shows a reminder toast unless this stage starts thinking", async () => {
     const notify: ServerMessage = {
       type: "notify",

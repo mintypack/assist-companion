@@ -11,6 +11,7 @@ from fakes import FakeLLM
 from companion.character import Character
 from companion.config import Config, LLMConfig, McpServerConfig
 from companion.mcp_manager import McpTool, ServerStatus, ToolInfo
+from companion.media import MediaService
 from companion.memory import MemoryStore
 from companion.reminders import ReminderStore
 from companion.scheduler import is_reminder_note
@@ -78,6 +79,7 @@ def manager(
     clock: Clock | None = None,
     summary_timeout: float = 30,
     reminders: ReminderStore | None = None,
+    media: MediaService | None = None,
 ) -> SessionManager:
     data = tmp_path / "data"
     config = Config(
@@ -95,6 +97,7 @@ def manager(
         clock=clock or Clock(NOW),
         summary_timeout=summary_timeout,
         reminders=reminders,
+        media=media,
     )
 
 

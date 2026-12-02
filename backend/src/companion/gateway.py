@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import socket
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from importlib.resources import files
 from typing import Any
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 SEND_TIMEOUT_SECONDS = 5
 # The stage offers +1 and +5 minutes; anything larger is a voice request for the agent.
 MAX_ADD_MINUTES = 60
+NO_MEDIA: dict[str, Any] = {"type": "media", "state": "none"}
 BAD_MESSAGE: dict[str, Any] = {"type": "error", "message": "bad message"}
 NOT_STAGE: dict[str, Any] = {"type": "error", "message": "audio_start needs hello with stage: true"}
 TOO_LONG: dict[str, Any] = {"type": "error", "message": "utterance too long"}
@@ -159,6 +161,15 @@ def parse_message(raw: str) -> dict[str, Any] | None:
             valid = type(minutes) is int and 1 <= minutes <= MAX_ADD_MINUTES
             return message if valid else None
         return message if action in ("done", "snooze", "cancel") else None
+    if kind == "media_action":
+        action = message.get("action")
+        if action == "volume":
+            level = message.get("level")
+            valid = (
+                isinstance(level, int | float) and not isinstance(level, bool) and 0 <= level <= 1
+            )
+            return message if valid else None
+        return message if action in ("play_pause", "next", "previous") else None
     if kind in ("cancel", "audio_end"):
         return message
     return None
@@ -181,6 +192,9 @@ class Connection:
         self._runtime: Runtime | None = None
         self._unsubscribe: Callable[[], None] | None = None
         self._pending: set[asyncio.Task[None]] = set()
+        # Media actions wait here in order; one worker task sends them to Home Assistant
+        self._media_queue: deque[tuple[str, float | None]] = deque()
+        self._media_worker: asyncio.Task[None] | None = None
         self._utterance: bytearray | None = None
         # Set when the backend refused or dropped the utterance; its audio is ignored
         self._discarding = False
@@ -216,10 +230,12 @@ class Connection:
             self._unsubscribe = runtime.turns.subscribe(self)
             if runtime.scheduler is not None:
                 self._send_soon(runtime.scheduler.list_message())
+            self._send_soon(runtime.media.message() if runtime.media is not None else NO_MEDIA)
             notice = self._voice_notice()
             if notice is not None:
                 self._send_soon(notice)
         elif runtime.error is not None:
+            self._send_soon(NO_MEDIA)
             self._send_soon(not_configured(runtime.error))
 
     def reattach(self, runtime: Runtime) -> None:
@@ -261,6 +277,9 @@ class Connection:
             scheduler = self._runtime.scheduler if self._runtime is not None else None
             if scheduler is not None:
                 await scheduler.action(message["id"], message["action"], message.get("minutes", 0))
+            return
+        if message["type"] == "media_action":
+            self._queue_media_action(message["action"], message.get("level"))
             return
         if message["type"] == "audio_start":
             await self._start_utterance()
@@ -341,6 +360,31 @@ class Connection:
             await self.send(IDLE)
         else:
             await turns.submit_utterance(self, bytes(pcm))
+
+    def _queue_media_action(self, action: str, level: float | None) -> None:
+        """Queue a media action for the worker; a waiting volume change takes the latest level."""
+        if action == "volume":
+            for index, (queued, _) in enumerate(self._media_queue):
+                if queued == "volume":
+                    self._media_queue[index] = (action, level)
+                    return
+        self._media_queue.append((action, level))
+        if self._media_worker is None or self._media_worker.done():
+            task = asyncio.get_running_loop().create_task(self._run_media_actions())
+            self._media_worker = task
+            self._pending.add(task)
+            task.add_done_callback(self._pending.discard)
+
+    async def _run_media_actions(self) -> None:
+        while self._media_queue:
+            action, level = self._media_queue.popleft()
+            media = self._runtime.media if self._runtime is not None else None
+            if media is None:
+                continue
+            try:
+                await media.action(action, level)
+            except Exception:
+                logger.warning("Media action %s failed", action, exc_info=True)
 
     def _send_soon(self, message: dict[str, Any]) -> None:
         task = asyncio.get_running_loop().create_task(self._send_quietly(message))

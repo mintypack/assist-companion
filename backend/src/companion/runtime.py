@@ -18,11 +18,13 @@ from companion.agent import (
 )
 from companion.cards import CardBoard, card_message
 from companion.character import Character, load_character
-from companion.config import Config, ConfigError, load_config
+from companion.config import HA_TOKEN_SECRET, Config, ConfigError, load_config
 from companion.cues import NEUTRAL, Chunk, Segment, SpeechChunker
 from companion.debug import DebugLog, make_redactor
+from companion.ha_client import HaClient
 from companion.llm import LLMClient, OpenAIChatClient
 from companion.mcp_manager import McpManager
+from companion.media import MediaService
 from companion.memory import MemoryStore
 from companion.oauth import OAuthLogins
 from companion.paths import Paths
@@ -612,6 +614,7 @@ class Runtime:
         config_loaded_at: datetime | None = None,
         reminders: ReminderStore | None = None,
         scheduler: ReminderScheduler | None = None,
+        media: MediaService | None = None,
     ) -> None:
         self.error = error
         self.config = config
@@ -623,6 +626,8 @@ class Runtime:
         self.logins = logins
         self.reminders = reminders
         self.scheduler = scheduler
+        self.media = media
+        self._media_task: asyncio.Task[None] | None = None
         self._idle_task: asyncio.Task[None] | None = None
         self._reminder_task: asyncio.Task[None] | None = None
         self._stopped = False
@@ -660,8 +665,31 @@ class Runtime:
             await mcp.start()
             cards = CardBoard()
             reminders = ReminderStore(paths.data / "reminders.json", ZoneInfo(config.timezone))
+            media = None
+            if config.home_assistant is not None:
+                ha_url = config.home_assistant.url
+                try:
+                    ha_token = secrets.resolve(f"${{{HA_TOKEN_SECRET}}}")
+                except MissingSecretError:
+                    logger.warning("%s is not set, so the music widget is off", HA_TOKEN_SECRET)
+                else:
+                    media = MediaService(
+                        lambda change, connection: HaClient(ha_url, ha_token, change, connection),
+                        config.home_assistant.media_player,
+                        ha_url,
+                        ha_token,
+                    )
             sessions = SessionManager(
-                config, llm, character, mcp, store, usage, memory, cards=cards, reminders=reminders
+                config,
+                llm,
+                character,
+                mcp,
+                store,
+                usage,
+                memory,
+                cards=cards,
+                reminders=reminders,
+                media=media,
             )
             await sessions.recover()
             agent = Agent(llm, budget_tokens=config.session.context_budget_tokens)
@@ -700,9 +728,12 @@ class Runtime:
             config_loaded_at=loaded_at,
             reminders=reminders,
             scheduler=scheduler,
+            media=media,
         )
         runtime._idle_task = asyncio.create_task(sessions.run_idle_watch(), name="idle-watch")
         runtime._reminder_task = asyncio.create_task(scheduler.run(), name="reminders")
+        if media is not None:
+            runtime._media_task = asyncio.create_task(media.run(turns.broadcast), name="media")
         return runtime
 
     async def stop(self) -> None:
@@ -715,6 +746,9 @@ class Runtime:
         if self._reminder_task is not None:
             self._reminder_task.cancel()
             await asyncio.wait([self._reminder_task])
+        if self._media_task is not None:
+            self._media_task.cancel()
+            await asyncio.wait([self._media_task])
         if self.turns is not None:
             self.turns.close()
             await self.turns.cancel()

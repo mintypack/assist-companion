@@ -498,3 +498,29 @@ def test_mcp_entry_named_home_assistant_conflicts_with_the_section():
 def test_servers_without_section_is_the_mcp_servers():
     cfg = parse_config(minimal(mcp={"fetch": {"type": "stdio", "command": "uvx"}}))
     assert cfg.servers() == cfg.mcp_servers
+
+
+def test_home_assistant_media_player_defaults_to_none():
+    assert HomeAssistantConfig(url="http://ha:8123").media_player is None
+
+
+def test_home_assistant_media_player_is_accepted():
+    section = {"url": "http://ha:8123", "media_player": "media_player.spotify"}
+    cfg = parse_config(minimal(extra={"home_assistant": section}))
+    assert cfg.home_assistant is not None
+    assert cfg.home_assistant.media_player == "media_player.spotify"
+
+
+def test_home_assistant_media_player_must_be_a_media_player():
+    section = {"url": "http://ha:8123", "media_player": "light.x"}
+    with pytest.raises(
+        ConfigError, match=r"must be a media_player entity id, like media_player\.spotify"
+    ):
+        parse_config(minimal(extra={"home_assistant": section}))
+
+
+def test_home_assistant_media_player_is_trimmed():
+    section = {"url": "http://ha:8123", "media_player": "  media_player.spotify \n"}
+    cfg = parse_config(minimal(extra={"home_assistant": section}))
+    assert cfg.home_assistant is not None
+    assert cfg.home_assistant.media_player == "media_player.spotify"

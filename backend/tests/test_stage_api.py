@@ -1,11 +1,15 @@
+import time
 from pathlib import Path
 
 import pytest
 import yaml
-from conftest import VALID, app_client_with_paths
+from conftest import VALID, app_client_with_paths, free_port, serve_app
 from fakes import FakeLLM
+from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
+from fixtures.ha_ws_server import FakeHaServer
 
+from companion.media import art_key
 from companion.paths import Paths
 
 
@@ -223,3 +227,51 @@ def test_alarm_media_listing_encodes_names_and_skips_outside_links(tmp_path: Pat
         served = client.get("/alarm-media/a%20b%231.mp3")
     assert listed == {"files": ["/alarm-media/a%20b%231.mp3"]}
     assert served.content == b"x"
+
+
+def art_server_app() -> FastAPI:
+    app = FastAPI()
+
+    @app.get("/cover.png")
+    async def cover() -> Response:
+        return Response(b"image-bytes", headers={"content-type": "image/png"})
+
+    return app
+
+
+def wait_for_media(client: TestClient) -> None:
+    holder = client.app.state.holder  # type: ignore[attr-defined]
+    deadline = time.monotonic() + 3
+    while holder.current.media.shown is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert holder.current.media.shown is not None
+
+
+def media_client(tmp_path: Path, ha_ws: FakeHaServer, picture: str) -> TestClient:
+    attributes = {"media_title": "Hyperion", "entity_picture": picture}
+    ha_ws.set_state("media_player.spotify", "playing", attributes, time.time())
+    text = f"{VALID}home_assistant:\n  url: {ha_ws.base_url}\n"
+    client, _ = app_client_with_paths(tmp_path, FakeLLM([]), text, {"HA_TOKEN": ha_ws.token})
+    return client
+
+
+def test_art_route_serves_current_picture(tmp_path: Path, ha_ws: FakeHaServer) -> None:
+    port = free_port()
+    picture = f"http://127.0.0.1:{port}/cover.png"
+    with serve_app(art_server_app(), port), media_client(tmp_path, ha_ws, picture) as client:
+        wait_for_media(client)
+        response = client.get(f"/media/art/{art_key(picture)}")
+        assert response.status_code == 200
+        assert response.content == b"image-bytes"
+        assert response.headers["content-type"] == "image/png"
+        assert response.headers["cache-control"] == "max-age=86400"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["content-security-policy"] == "default-src 'none'; sandbox"
+
+
+def test_art_route_unknown_key_404(tmp_path: Path, ha_ws: FakeHaServer) -> None:
+    port = free_port()
+    picture = f"http://127.0.0.1:{port}/cover.png"
+    with serve_app(art_server_app(), port), media_client(tmp_path, ha_ws, picture) as client:
+        wait_for_media(client)
+        assert client.get("/media/art/0000000000000000").status_code == 404

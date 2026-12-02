@@ -76,6 +76,8 @@ allowed_hosts: []
 #   # Optional. Tools hidden from the model. A tool cannot be in both always and disabled.
 #   # disabled:
 #   #   - HassBroadcast
+#   # Optional. Pins the now-playing widget to one player. Omit to follow whichever player is playing.
+#   # media_player: media_player.spotify
 
 # MCP servers, in the same shape as Claude Code's mcpServers. Tools are exposed
 # to the model as <server id>__<tool>. Server ids match [a-z0-9_-]{1,20}.

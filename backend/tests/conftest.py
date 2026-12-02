@@ -15,6 +15,7 @@ import uvicorn
 import yaml
 from fastapi.testclient import TestClient
 from fixtures import http_server, models_server, oauth_server, speech_server
+from fixtures.ha_ws_server import FakeHaServer
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 from starlette.testclient import WebSocketTestSession
@@ -36,8 +37,13 @@ def clear_access_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def skip_reminder_frames(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hide the reminders list a socket gets on connect, unless the test is marked to see it."""
-    if request.node.get_closest_marker("reminder_frames") is not None:
+    """Hide the reminders and media frames a socket gets on connect, unless the test is marked."""
+    hidden: set[str] = set()
+    if request.node.get_closest_marker("reminder_frames") is None:
+        hidden.add("reminders")
+    if request.node.get_closest_marker("media_frames") is None:
+        hidden.add("media")
+    if not hidden:
         return
     receive = WebSocketTestSession.receive
 
@@ -45,7 +51,7 @@ def skip_reminder_frames(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
         while True:
             frame = receive(self)
             text = frame.get("text")
-            if text is None or json.loads(text).get("type") != "reminders":
+            if text is None or json.loads(text).get("type") not in hidden:
                 return frame
 
     monkeypatch.setattr(WebSocketTestSession, "receive", receive_other_frames)
@@ -195,6 +201,16 @@ def ha_mcp() -> Iterator[HomeAssistantMcp]:
     seen: list[str] = []
     with serve_http_mcp(port, seen, prefix="/api"):
         yield HomeAssistantMcp(f"http://127.0.0.1:{port}", seen)
+
+
+@pytest.fixture
+def ha_ws() -> Iterator[FakeHaServer]:
+    server = FakeHaServer(free_port())
+    server.start()
+    try:
+        yield server
+    finally:
+        server.stop()
 
 
 @dataclass

@@ -35,7 +35,19 @@ export type ReminderAction =
   | { type: "reminder_action"; id: string; action: "done" | "snooze" | "cancel" }
   | { type: "reminder_action"; id: string; action: "add_time"; minutes: number };
 
-export type ClientMessage = Hello | TextMessage | Cancel | AudioStart | AudioEnd | ReminderAction;
+// A touch on the music widget, for the player of the last media message.
+export type MediaAction =
+  | { type: "media_action"; action: "play_pause" | "next" | "previous" }
+  | { type: "media_action"; action: "volume"; level: number };
+
+export type ClientMessage =
+  | Hello
+  | TextMessage
+  | Cancel
+  | AudioStart
+  | AudioEnd
+  | ReminderAction
+  | MediaAction;
 
 export interface StateMessage {
   type: "state";
@@ -176,6 +188,40 @@ export interface CharacterMessage {
   id: string;
 }
 
+export interface MediaCan {
+  pause: boolean;
+  next: boolean;
+  previous: boolean;
+  volume: boolean;
+}
+
+// The now-playing state of the shown Home Assistant media player.
+export interface MediaPlayer {
+  type: "media";
+  state: "playing" | "paused";
+  entity: string;
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  art: string | null;
+  duration: number | null;
+  position: number | null;
+  position_at: string | null;
+  volume: number | null;
+  source: string | null;
+  // Only when paused.
+  paused_since?: string;
+  can: MediaCan;
+}
+
+// Nothing to show; no other fields.
+export interface MediaNone {
+  type: "media";
+  state: "none";
+}
+
+export type MediaMessage = MediaPlayer | MediaNone;
+
 export type ServerMessage =
   | StateMessage
   | ReplyText
@@ -192,7 +238,8 @@ export type ServerMessage =
   | RemindersMessage
   | AlarmMessage
   | NotifyMessage
-  | CharacterMessage;
+  | CharacterMessage
+  | MediaMessage;
 
 export interface Framing {
   landscape: FramingName;
