@@ -1,7 +1,8 @@
 """One try at telling due reminders, counted as told only when the owner confirms."""
 
 import asyncio
-from typing import TYPE_CHECKING, Literal, Protocol
+import contextlib
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from companion.voice import Client
 
@@ -30,6 +31,8 @@ class DeliveryTurns(Protocol):
 
     def has_stage(self) -> bool: ...
 
+    async def broadcast(self, message: dict[str, Any]) -> None: ...
+
 
 class ReminderDelivery:
     def __init__(self, turns: DeliveryTurns, confirm_s: float = CONFIRM_S) -> None:
@@ -42,17 +45,24 @@ class ReminderDelivery:
         line: str,
         grace_s: float,
         confirmed: asyncio.Event,
+        silent: bool = False,
     ) -> Attempt:
         """Speak the reminders once and wait for a confirmation.
 
         busy: not a good moment, nothing was spoken. told: confirmed (also before
         or during the turn). missed: no stage, or no confirmation in the window.
-        A failed turn falls back to the fixed line.
+        A failed turn falls back to the fixed line. A silent try (quiet mode) speaks
+        nothing: it brings the stages up for the card and waits, so it is never busy.
         """
         if confirmed.is_set():
             return "told"
         if not self._turns.has_stage():
             return "missed"
+        if silent:
+            await self._turns.broadcast({"type": "show_stage"})
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(confirmed.wait(), self._confirm_s)
+            return "told" if confirmed.is_set() else "missed"
         # The stage confirms through an event of this try only, so a registration left
         # behind by a failing turn cannot confirm the reminders later
         woke = asyncio.Event()

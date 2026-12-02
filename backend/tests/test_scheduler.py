@@ -72,6 +72,8 @@ class FakeDelivery(ReminderDelivery):
         self.clock = clock
         self.results: list[Attempt | Exception] = []
         self.tries: list[tuple[str, str, datetime]] = []
+        # Whether each try in tries was silent
+        self.silents: list[bool] = []
         # While set and not yet released, a try waits on it
         self.hold: asyncio.Event | None = None
         # When set, a try waits for the confirmation like the real window does
@@ -86,10 +88,12 @@ class FakeDelivery(ReminderDelivery):
         line: str,
         grace_s: float,
         confirmed: asyncio.Event,
+        silent: bool = False,
     ) -> Attempt:
         if confirmed.is_set():
             return "told"
         self.tries.append((note, line, self.clock.now))
+        self.silents.append(silent)
         if self.during_try is not None:
             action, self.during_try = self.during_try, None
             action()

@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 from fakes import FakeClient
@@ -29,6 +30,7 @@ class FakeTurns:
         self.during_turn: Callable[[asyncio.Event], None] | None = None
         self.registered: asyncio.Event | None = None
         self.error: Exception | None = None
+        self.messages: list[dict[str, Any]] = []
 
     async def run_proactive(
         self,
@@ -55,6 +57,9 @@ class FakeTurns:
 
     def has_stage(self) -> bool:
         return self.stage
+
+    async def broadcast(self, message: dict[str, Any]) -> None:
+        self.messages.append(message)
 
 
 async def attempt(delivery: ReminderDelivery, confirmed: asyncio.Event) -> str:
@@ -161,3 +166,38 @@ async def test_voice_after_a_failing_try_does_not_confirm() -> None:
     # A spoken reply on that stage later sets the leftover registration
     turns.registered.set()
     assert not confirmed.is_set()
+
+
+@pytest.mark.anyio
+async def test_silent_try_speaks_nothing_and_shows_stage() -> None:
+    turns = FakeTurns()
+    delivery = ReminderDelivery(turns, confirm_s=5)
+    confirmed = asyncio.Event()
+    task = asyncio.create_task(delivery.attempt(NOTE, LINE, 20, confirmed, silent=True))
+    await asyncio.sleep(0.01)
+    confirmed.set()
+    assert await task == "told"
+    assert turns.proactive == []
+    assert turns.announced == []
+    assert turns.messages == [{"type": "show_stage"}]
+
+
+@pytest.mark.anyio
+async def test_silent_try_without_confirmation_is_missed() -> None:
+    turns = FakeTurns()
+    delivery = ReminderDelivery(turns, confirm_s=0.05)
+    result = await delivery.attempt(NOTE, LINE, 20, asyncio.Event(), silent=True)
+    assert result == "missed"
+    assert turns.proactive == []
+
+
+@pytest.mark.anyio
+async def test_silent_try_without_stage_is_missed() -> None:
+    turns = FakeTurns()
+    turns.stage = False
+    delivery = ReminderDelivery(turns, confirm_s=5)
+    result = await asyncio.wait_for(
+        delivery.attempt(NOTE, LINE, 20, asyncio.Event(), silent=True), 1
+    )
+    assert result == "missed"
+    assert turns.messages == []
