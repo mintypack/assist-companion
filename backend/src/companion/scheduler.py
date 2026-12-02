@@ -503,6 +503,13 @@ class ReminderScheduler:
                 if confirmed.is_set():
                     # A confirmation covers only the reminders the card showed
                     batch = [item for item in batch if (item.id, item.due) in self._delivering]
+                if self._is_quiet():
+                    # In quiet mode an important reminder rings (one chime) at once instead of
+                    # first showing a silent reminder card; Done or Snooze confirms it
+                    important = [item for item in batch if item.important]
+                    if important:
+                        await self._finish(important)
+                        batch = [item for item in batch if not item.important]
                 self._mark_delivering({(item.id, item.due) for item in batch})
                 if not batch:
                     return

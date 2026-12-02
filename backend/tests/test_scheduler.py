@@ -1010,3 +1010,19 @@ async def test_pending_summary_stops_when_its_items_were_taken(s: Setup) -> None
         calls = len(s.turns.proactive)
         await settle()
         assert len(s.turns.proactive) == calls
+
+
+@pytest.mark.anyio
+async def test_important_reminder_rings_at_once_while_quiet(s: Setup) -> None:
+    important = s.store.create("leave", in_minutes=5, important=True)
+    normal = s.store.create("water plants", in_minutes=5)
+    s.clock.advance(minutes=5)
+    s.quiet.turn_on(None)
+    s.delivery.results = ["missed"]
+    async with s.running():
+        await wait_for(lambda: {"type": "alarm", "id": important.id} in s.turns.messages)
+        await wait_for(lambda: len(s.delivery.tries) == 1)
+        await settle()
+    assert s.store.get(important.id).status == "ringing"  # type: ignore[union-attr]
+    assert note_ids(s.delivery.tries[0][0]) == [normal.id]
+    assert s.delivery.silents == [True]
