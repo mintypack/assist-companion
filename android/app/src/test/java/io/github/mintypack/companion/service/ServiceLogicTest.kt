@@ -29,6 +29,7 @@ class ServiceLogicTest {
     @Test
     fun standDownAndStopMap() {
         assertEquals(LoopEvent.StandDown, serverLoopEvent("""{"type":"stand_down"}"""))
+        assertEquals(LoopEvent.Alarm, serverLoopEvent("""{"type":"show_stage"}"""))
         assertEquals(LoopEvent.ServerStop, serverLoopEvent("""{"type":"stop"}"""))
     }
 

@@ -25,6 +25,8 @@ fun serverLoopEvent(json: String): LoopEvent? {
         "stand_down" -> LoopEvent.StandDown
         "stop" -> LoopEvent.ServerStop
         "alarm" -> LoopEvent.Alarm
+        // A reminder card shown without speech (quiet mode) needs the stage up and the screen on too
+        "show_stage" -> LoopEvent.Alarm
         // Raised for every segment, also one without audio, so a caption-only reply is spoken like any other
         "segment" -> LoopEvent.ReplyArrived
         else -> null
