@@ -88,3 +88,9 @@ async def test_policy_without_sender_returns_false() -> None:
 async def test_policy_returns_false_on_phone_error() -> None:
     policy = PhonePolicy(FakeSender(PhoneError("no")), frozenset())
     assert await policy.notify("timer", "Timer", "x") is False
+
+
+@pytest.mark.anyio
+async def test_policy_returns_false_on_unexpected_error() -> None:
+    policy = PhonePolicy(FakeSender(RuntimeError("boom")), frozenset())
+    assert await policy.notify("timer", "Timer", "x") is False

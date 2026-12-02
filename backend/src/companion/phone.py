@@ -57,4 +57,7 @@ class PhonePolicy:
         except PhoneError as exc:
             log.warning("phone notification failed (%s): %s", kind, exc)
             return False
+        except Exception:
+            log.exception("unexpected phone notification error (%s)", kind)
+            return False
         return True
