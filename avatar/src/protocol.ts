@@ -41,7 +41,15 @@ export type MediaAction =
   | { type: "media_action"; action: "play_pause" | "next" | "previous" }
   | { type: "media_action"; action: "volume"; level: number };
 
+// The quick settings switch: quiet mode on for minutes (absent: until turned off), or off.
+export interface QuietSet {
+  type: "quiet_set";
+  on: boolean;
+  minutes?: number;
+}
+
 export type ClientMessage =
+  | QuietSet
   | Hello
   | TextMessage
   | Cancel
@@ -218,6 +226,18 @@ export interface MediaNone {
 
 export type MediaMessage = MediaPlayer | MediaNone;
 
+// Quiet mode: Nova does not speak up on her own. until is null without an end time.
+export interface QuietMessage {
+  type: "quiet";
+  on: boolean;
+  until: string | null;
+}
+
+// A reminder card is shown without speech; only the Android app acts on it.
+export interface ShowStageMessage {
+  type: "show_stage";
+}
+
 export type ServerMessage =
   | StateMessage
   | ReplyText
@@ -234,7 +254,9 @@ export type ServerMessage =
   | RemindersMessage
   | AlarmMessage
   | CharacterMessage
-  | MediaMessage;
+  | MediaMessage
+  | QuietMessage
+  | ShowStageMessage;
 
 export interface Framing {
   landscape: FramingName;

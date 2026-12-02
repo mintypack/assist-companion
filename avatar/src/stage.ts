@@ -156,6 +156,9 @@ export class Stage {
       case "media":
         this.music.update(m);
         break;
+      case "quiet":
+        this.ring.setQuiet(m.on);
+        break;
       case "stand_down":
         this.stopPlayer();
         this.server = "idle";

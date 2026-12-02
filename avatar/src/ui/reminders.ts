@@ -54,6 +54,9 @@ export class ReminderBoard {
   private connected = false;
   // Local time of the latest list.
   private listAt = 0;
+  // Whether a ring that starts now is new: false while handling the first list after a
+  // connect, which may only show an item that was already ringing.
+  private freshRing = true;
 
   constructor(
     host: HTMLElement,
@@ -79,6 +82,7 @@ export class ReminderBoard {
     if (Number.isFinite(serverNow)) this.offset = serverNow - this.now();
     // A tap sent before a disconnect may never have arrived, so the backend decides again.
     if (!this.connected) this.dismissed.clear();
+    this.freshRing = this.connected;
     this.connected = true;
     this.listAt = this.now();
     this.items = message.items;
@@ -98,6 +102,7 @@ export class ReminderBoard {
     }
     this.timers.update(message.items.filter(isRunningTimer));
     this.renderAlarm();
+    this.freshRing = true;
     this.flush();
     this.tick();
   }
@@ -171,7 +176,7 @@ export class ReminderBoard {
     this.alarmArea.replaceChildren(this.alarm.card);
     if (!wasRinging) {
       this.timers.close();
-      this.opts.ring.start();
+      this.opts.ring.start(this.freshRing);
     }
   }
 

@@ -9,9 +9,14 @@ const LOCAL = Date.parse("2026-12-01T14:00:00Z");
 
 class FakeRing implements RingControl {
   calls: string[] = [];
+  chimes: boolean[] = [];
   video: HTMLVideoElement | null = null;
-  start(): void {
+  start(chime = false): void {
     this.calls.push("start");
+    this.chimes.push(chime);
+  }
+  setQuiet(quiet: boolean): void {
+    this.calls.push(quiet ? "quiet" : "loud");
   }
   stop(): void {
     this.calls.push("stop");
@@ -772,5 +777,25 @@ describe("ReminderBoard reminder card", () => {
     await Promise.resolve();
     reminderCard()?.querySelector("img")?.dispatchEvent(new Event("error"));
     expect(reminderCard()?.querySelector(".alarm-media")?.childElementCount).toBe(0);
+  });
+});
+
+describe("ReminderBoard quiet chime", () => {
+  it("first list after connect starts the ring without chime", () => {
+    board.update(message([item("stove", { status: "ringing" })]));
+    expect(ring.chimes).toEqual([false]);
+  });
+
+  it("a later list starts it with chime", () => {
+    board.update(message([item("stove", { due: iso(LOCAL + 60_000) })]));
+    board.update(message([item("stove", { status: "ringing" })]));
+    expect(ring.chimes).toEqual([true]);
+  });
+
+  it("the first list after a reconnect does not chime", () => {
+    board.update(message([]));
+    board.disconnected();
+    board.update(message([item("stove", { status: "ringing" })]));
+    expect(ring.chimes).toEqual([false]);
   });
 });
