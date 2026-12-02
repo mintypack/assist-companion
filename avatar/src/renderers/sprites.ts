@@ -141,10 +141,9 @@ export class SpriteRenderer implements Renderer {
       width: this.area.width * dpr,
       height: this.area.height * dpr,
     };
-    const pose = placement(area, this.framing, avatar.framing, { width: first.w, height: first.h });
-    const scale = snapScale(pose.scale);
-    // Centre again with the snapped scale.
-    return { x: area.x + (area.width - first.w * scale) / 2, y: pose.y, scale, clip: area };
+    const size = { width: first.w, height: first.h };
+    const pose = placement(area, this.framing, avatar.framing, size, undefined, snapScale);
+    return { ...pose, clip: area };
   }
 
   private currentPose(now: number): Pose {

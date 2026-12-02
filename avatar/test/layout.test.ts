@@ -85,6 +85,28 @@ describe("placement", () => {
     expect(p.scale).toBeCloseTo(4.8);
   });
 
+  it("centres a full body vertically when the width limits the scale", () => {
+    const portrait = { x: 0, y: 100, width: 600, height: 1000 };
+    const p = placement(portrait, "full", cuts, { width: 100, height: 100 });
+    expect(p.scale).toBeCloseTo(5.76);
+    // The spare height is split evenly above and below the padded body
+    expect(p.y).toBeCloseTo(100 + 40 + (1000 - 40 - 30 - 100 * p.scale) / 2);
+  });
+
+  it("keeps a bust hanging from the top when the width limits the scale", () => {
+    const portrait = { x: 0, y: 0, width: 600, height: 1000 };
+    const p = placement(portrait, "bust", cuts, { width: 100, height: 100 });
+    expect(p.y).toBeCloseTo(40);
+  });
+
+  it("places with the snapped scale", () => {
+    const portrait = { x: 0, y: 0, width: 600, height: 1000 };
+    const p = placement(portrait, "full", cuts, { width: 100, height: 100 }, undefined, Math.floor);
+    expect(p.scale).toBe(5);
+    expect(p.x).toBeCloseTo((600 - 500) / 2);
+    expect(p.y).toBeCloseTo(40 + (1000 - 40 - 30 - 500) / 2);
+  });
+
   it("centres the drawn content in the area", () => {
     const p = placement(area, "full", cuts, { width: 100, height: 200 }, { left: 0.1, right: 0.5 });
     const contentCentre = p.x + 0.3 * 100 * p.scale;

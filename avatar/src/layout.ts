@@ -35,26 +35,30 @@ export interface Span {
 const FULL_SPAN: Span = { left: 0, right: 1 };
 
 // Hang the model from just below the top of the area, with the framing's cut point at the bottom.
-// The drawn content, not the whole model canvas, must fit the width and is centred.
+// The drawn content, not the whole model canvas, must fit the width and is centred. A full body
+// that the width keeps from filling the height is centred vertically instead. snap adjusts the
+// scale (sprites keep whole-number scales) before the position is worked out.
 export function placement(
   area: Area,
   framing: Framing,
   cuts: { knees: number; bust: number },
   model: Size,
   content: Span = FULL_SPAN,
+  snap: (scale: number) => number = (scale) => scale,
 ): { x: number; y: number; scale: number } {
   const top = 0.04 * area.height;
   const visible = framing === "full" ? 1 : cuts[framing];
   const bottomPad = framing === "full" ? 0.03 * area.height : 0;
   const contentWidth = (content.right - content.left) * model.width;
-  const scale = Math.min(
-    (area.height - top - bottomPad) / (model.height * visible),
-    (0.96 * area.width) / contentWidth,
+  const available = area.height - top - bottomPad;
+  const scale = snap(
+    Math.min(available / (model.height * visible), (0.96 * area.width) / contentWidth),
   );
   const contentCentre = ((content.left + content.right) / 2) * model.width;
+  const spare = framing === "full" ? Math.max(0, available - model.height * scale) : 0;
   return {
     x: area.x + area.width / 2 - contentCentre * scale,
-    y: area.y + top,
+    y: area.y + top + spare / 2,
     scale,
   };
 }
