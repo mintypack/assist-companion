@@ -636,6 +636,7 @@ class TurnRunner:
             self._last_stage = None
         if self._last_wake is not None and self._last_wake[0] is client:
             self._last_wake = None
+        self._confirms.pop(client, None)
         for index, existing in enumerate(self._clients):
             if existing is client:
                 del self._clients[index]

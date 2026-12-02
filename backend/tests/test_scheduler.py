@@ -44,7 +44,7 @@ class FakeTurns:
 
     def __init__(self) -> None:
         self.outcomes: list[ProactiveOutcome | Exception | None] = []
-        self.accepts: list[bool | Exception] = []
+        self.accepts: list[ProactiveOutcome | Exception | None] = []
         # While set and not yet released, run_proactive waits on it
         self.hold: asyncio.Event | None = None
         self.proactive: list[tuple[str, dict[str, Any]]] = []
@@ -68,10 +68,10 @@ class FakeTurns:
 
     async def announce(self, line: str, note: str) -> ProactiveOutcome | None:
         self.announced.append((line, note))
-        accept = self.accepts.pop(0) if self.accepts else True
+        accept = self.accepts.pop(0) if self.accepts else HEARD
         if isinstance(accept, Exception):
             raise accept
-        return HEARD if accept else None
+        return accept
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         self.messages.append(message)
@@ -133,11 +133,22 @@ async def test_timer_rings_and_announces_at_once(s: Setup) -> None:
 async def test_timer_line_retries_until_announce_accepts(s: Setup) -> None:
     s.store.create("tea", in_minutes=1, kind="timer")
     s.clock.advance(minutes=1)
-    s.turns.accepts = [False, False, True]
+    s.turns.accepts = [None, None, HEARD]
     async with s.running():
         await wait_for(lambda: len(s.turns.announced) == 3)
         await settle()
     assert len(s.turns.announced) == 3
+
+
+@pytest.mark.anyio
+async def test_timer_line_retried_when_not_heard(s: Setup) -> None:
+    s.store.create("tea", in_minutes=1, kind="timer")
+    s.clock.advance(minutes=1)
+    s.turns.accepts = [UNHEARD, HEARD]
+    async with s.running():
+        await wait_for(lambda: len(s.turns.announced) == 2)
+        await settle()
+    assert len(s.turns.announced) == 2
 
 
 @pytest.mark.anyio
@@ -252,7 +263,7 @@ async def test_failed_turn_falls_back_to_fixed_line(s: Setup) -> None:
     item = s.store.create("call mom", in_minutes=5)
     s.clock.advance(minutes=5)
     s.turns.outcomes = [FAILED]
-    s.turns.accepts = [False, True]
+    s.turns.accepts = [None, HEARD]
     async with s.running():
         await wait_for(lambda: s.store.get(item.id) is None)
         await settle()
@@ -447,7 +458,7 @@ async def test_failing_turns_do_not_stop_the_loop(s: Setup) -> None:
     first = s.store.create("tea", in_minutes=5, kind="timer")
     s.clock.advance(minutes=5)
     s.turns.outcomes = [RuntimeError("llm down"), FAILED]
-    s.turns.accepts = [RuntimeError("tts down"), RuntimeError("tts down"), True, True]
+    s.turns.accepts = [RuntimeError("tts down"), RuntimeError("tts down"), HEARD, HEARD]
     async with s.running():
         await wait_for(lambda: s.store.get(reminder.id) is None)
         await wait_for(

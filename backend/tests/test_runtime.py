@@ -1330,3 +1330,29 @@ def test_has_stage(tmp_path):
     assert runner.has_stage() is True
     unsubscribe()
     assert runner.has_stage() is False
+
+
+@pytest.mark.anyio
+async def test_confirmation_dropped_when_device_unsubscribes(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(1), transcriber=FakeTranscriber("hi"))
+    device = FakeClient()
+    unsubscribe = runner.subscribe(device)
+    await device_confirm(runner, device)
+    unsubscribe()
+    assert device not in runner._confirms
+
+
+@pytest.mark.anyio
+async def test_confirmation_live_while_turn_runs(tmp_path):
+    gate = asyncio.Event()
+    llm = FakeLLM([[TextDelta("Wait"), Pause(gate)]])
+    runner, _ = runner_with(tmp_path, llm, transcriber=FakeTranscriber("hi"))
+    device = FakeClient()
+    runner.subscribe(device)
+    confirm = asyncio.Event()
+    proactive = asyncio.create_task(runner.run_proactive("Remind me", NOTIFY, 0, confirm))
+    await wait_for(lambda: {"type": "reply_text", "delta": "Wait"} in device.messages)
+    assert not confirm.is_set()
+    await runner.start_utterance(device)
+    assert confirm.is_set()
+    await proactive
