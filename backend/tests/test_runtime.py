@@ -483,7 +483,7 @@ async def test_run_proactive_speaks_on_last_used_stage_only(tmp_path):
     await wait_for(lambda: IDLE in b.messages)
     finished_a, finished_b = len(a.messages), len(b.messages)
     outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
-    assert outcome == ProactiveOutcome(heard=True, failed=False)
+    assert outcome == ProactiveOutcome(heard=True, failed=False, device=b)
     assert NOTIFY in text_msgs and NOTIFY in a.messages and NOTIFY in b.messages
     assert b.messages[finished_b:][:2] == [NOTIFY, STOP]
     assert segment_texts(b) == ["Hello.", "Hello."]
@@ -497,7 +497,7 @@ async def test_run_proactive_falls_back_to_any_stage(tmp_path):
     device = FakeClient()
     runner.subscribe(device)
     outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
-    assert outcome == ProactiveOutcome(heard=True, failed=False)
+    assert outcome == ProactiveOutcome(heard=True, failed=False, device=device)
     assert device.messages[:2] == [NOTIFY, THINKING]
     assert segment_texts(device) == ["Hello."]
 
@@ -562,7 +562,7 @@ async def test_run_proactive_cancelled_before_any_segment_is_not_heard(tmp_path)
     proactive = asyncio.create_task(runner.run_proactive("Remind me", NOTIFY, grace_s=0))
     await wait_for(lambda: THINKING in device.messages)
     assert await runner.start_utterance(device) is True
-    assert await proactive == ProactiveOutcome(heard=False, failed=False)
+    assert await proactive == ProactiveOutcome(heard=False, failed=False, device=device)
     assert device.messages[-3:] == [STOP, IDLE, LISTENING]
 
 
@@ -576,7 +576,7 @@ async def test_run_proactive_cancelled_after_a_segment_is_heard(tmp_path):
     proactive = asyncio.create_task(runner.run_proactive("Remind me", NOTIFY, grace_s=0))
     await wait_for(lambda: segment_texts(device) == ["Hello there."])
     assert await runner.start_utterance(device) is True
-    assert await proactive == ProactiveOutcome(heard=True, failed=False)
+    assert await proactive == ProactiveOutcome(heard=True, failed=False, device=device)
     assert device.messages.count(STOP) == 1
 
 
@@ -587,7 +587,7 @@ async def test_run_proactive_llm_error_is_failed_and_not_heard(tmp_path):
     device = FakeClient()
     runner.subscribe(device)
     outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
-    assert outcome == ProactiveOutcome(heard=False, failed=True)
+    assert outcome == ProactiveOutcome(heard=False, failed=True, device=device)
     assert {"type": "error", "message": "LLM down"} in text_msgs
 
 
@@ -605,7 +605,7 @@ async def test_run_proactive_device_gone_mid_turn_is_not_heard(tmp_path):
     device = DroppingClient()
     runner.subscribe(device)
     outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
-    assert outcome == ProactiveOutcome(heard=False, failed=False)
+    assert outcome == ProactiveOutcome(heard=False, failed=False, device=device)
     assert segment_texts(device) == ["Hello there."]
 
 
@@ -615,7 +615,7 @@ async def test_announce_speaks_fixed_line_without_llm(tmp_path):
     runner, text_msgs = runner_with(tmp_path, llm, FakeSynthesizer())
     device = FakeClient()
     runner.subscribe(device)
-    assert await runner.announce("Stove timer is done.", NOTE) is True
+    assert await runner.announce("Stove timer is done.", NOTE) is not None
     await wait_for(lambda: IDLE in device.messages)
     kinds = [kind if kind == "bytes" else msg["type"] for kind, msg in device.entries]
     assert kinds == ["state", "reply_text", "segment", "bytes", "segment_end", "state"]
@@ -643,17 +643,17 @@ async def test_announce_refuses_while_turn_running(tmp_path):
     gate = asyncio.Event()
     llm = FakeLLM([[TextDelta("Wait"), Pause(gate)]])
     runner, text_msgs = runner_with(tmp_path, llm, transcriber=FakeTranscriber("hi"))
-    assert await runner.announce("Stove timer is done.", NOTE) is False
+    assert await runner.announce("Stove timer is done.", NOTE) is None
     device = FakeClient()
     runner.subscribe(device)
     await runner.submit("hi", device)
     await wait_for(lambda: {"type": "reply_text", "delta": "Wait"} in device.messages)
-    assert await runner.announce("Stove timer is done.", NOTE) is False
+    assert await runner.announce("Stove timer is done.", NOTE) is None
     await runner.cancel()
     assert await runner.start_utterance(device) is True
-    assert await runner.announce("Stove timer is done.", NOTE) is False
+    assert await runner.announce("Stove timer is done.", NOTE) is None
     runner.close()
-    assert await runner.announce("Stove timer is done.", NOTE) is False
+    assert await runner.announce("Stove timer is done.", NOTE) is None
     assert all("Stove" not in str(msg) for msg in text_msgs + device.messages)
 
 
@@ -663,10 +663,12 @@ async def test_cancelled_announcement_gets_one_stop_then_idle(tmp_path):
     runner, _ = runner_with(tmp_path, FakeLLM([]), synthesizer)
     device = FakeClient()
     runner.subscribe(device)
-    assert await runner.announce("Stove timer is done.", NOTE) is True
+    announcing = asyncio.create_task(runner.announce("Stove timer is done.", NOTE))
     await wait_for(lambda: synthesizer.calls == ["Stove timer is done."])
     await runner.cancel()
     await runner.cancel()
+    outcome = await announcing
+    assert outcome is not None and outcome.heard is False
     assert device.messages[-2:] == [STOP, IDLE]
     assert device.messages.count(STOP) == 1
     assert runner._sessions.current().history == []
@@ -680,7 +682,7 @@ async def test_run_proactive_skips_stage_whose_notify_failed(tmp_path):
     runner.subscribe(healthy)
     runner.subscribe(broken)
     outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0)
-    assert outcome == ProactiveOutcome(heard=True, failed=False)
+    assert outcome == ProactiveOutcome(heard=True, failed=False, device=healthy)
     assert segment_texts(healthy) == ["Hello."]
     assert NOTIFY in text_msgs
 
@@ -705,7 +707,7 @@ async def test_failed_announcement_reports_error_and_ends_idle(tmp_path, monkeyp
         raise OSError("disk full")
 
     monkeypatch.setattr(runner._sessions, "current", broken)
-    assert await runner.announce("Stove timer is done.", NOTE) is True
+    assert await runner.announce("Stove timer is done.", NOTE) is not None
     await wait_for(lambda: IDLE in device.messages)
     assert {"type": "error", "message": "disk full"} in text_msgs
     assert text_msgs[-1] == IDLE
@@ -767,7 +769,7 @@ async def test_run_proactive_grace_counts_from_estimated_playback_end(tmp_path):
     assert STOP not in device.messages
     clock.now = 32.0
     outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=20)
-    assert outcome == ProactiveOutcome(heard=True, failed=False)
+    assert outcome == ProactiveOutcome(heard=True, failed=False, device=device)
 
 
 @pytest.mark.anyio
@@ -775,10 +777,10 @@ async def test_announce_waits_for_estimated_playback_end(tmp_path):
     clock = ManualClock()
     runner, device = await finished_long_reply(tmp_path, clock)
     clock.now = 11.9
-    assert await runner.announce("Stove timer is done.", NOTE) is False
+    assert await runner.announce("Stove timer is done.", NOTE) is None
     assert STOP not in device.messages
     clock.now = 12.0
-    assert await runner.announce("Stove timer is done.", NOTE) is True
+    assert await runner.announce("Stove timer is done.", NOTE) is not None
     await wait_for(lambda: device.messages[-1] == IDLE and "Stove" in str(device.messages))
 
 
@@ -794,7 +796,7 @@ async def test_cancelled_reply_leaves_no_playback_to_wait_for(tmp_path):
     await runner.submit("hi", device)
     await wait_for(lambda: segment_texts(device) == ["Hello there."])
     await runner.cancel()
-    assert await runner.announce("Stove timer is done.", NOTE) is True
+    assert await runner.announce("Stove timer is done.", NOTE) is not None
 
 
 @pytest.mark.anyio
@@ -1208,3 +1210,123 @@ async def test_runtime_missing_ha_token_skips_media_only(tmp_path):
     )
     assert rt.error is None and rt.turns is not None and rt.media is None
     await rt.stop()
+
+
+async def device_confirm(runner: TurnRunner, device: FakeClient) -> asyncio.Event:
+    """Run a proactive turn on device with a confirm event; return the event."""
+    confirm = asyncio.Event()
+    outcome = await runner.run_proactive("Remind me", NOTIFY, grace_s=0, confirm=confirm)
+    assert outcome is not None and outcome.device is device
+    return confirm
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how", ["wake", "cancel"])
+async def test_confirmation_by_wake_cancel(tmp_path, how):
+    runner, _ = runner_with(tmp_path, hello_replies(1), transcriber=FakeTranscriber("hi"))
+    device = FakeClient()
+    runner.subscribe(device)
+    confirm = await device_confirm(runner, device)
+    assert not confirm.is_set()
+    if how == "wake":
+        await runner.start_utterance(device)
+    else:
+        await runner.cancel(by=device)
+    assert confirm.is_set()
+
+
+@pytest.mark.anyio
+async def test_confirmation_set_when_wake_is_refused(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(1))
+    device = FakeClient()
+    runner.subscribe(device)
+    confirm = await device_confirm(runner, device)
+    assert await runner.start_utterance(device) is False
+    assert confirm.is_set()
+
+
+@pytest.mark.anyio
+async def test_confirmation_ignores_other_device(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(1), transcriber=FakeTranscriber("hi"))
+    speaking, other = FakeClient(), FakeClient()
+    runner.subscribe(other)
+    runner.subscribe(speaking)
+    confirm = await device_confirm(runner, speaking)
+    await runner.start_utterance(other)
+    await runner.cancel(by=other)
+    await runner.cancel()
+    assert not confirm.is_set()
+
+
+@pytest.mark.anyio
+async def test_confirmation_kept_after_turn_until_end(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(1), transcriber=FakeTranscriber("hi"))
+    device = FakeClient()
+    runner.subscribe(device)
+    confirm = await device_confirm(runner, device)
+    await runner.cancel(by=device)
+    assert confirm.is_set()
+    confirm.clear()
+    runner.end_confirmation(device)
+    await runner.cancel(by=device)
+    await runner.start_utterance(device)
+    assert not confirm.is_set()
+
+
+@pytest.mark.anyio
+async def test_new_confirmation_replaces_old_for_same_device(tmp_path):
+    runner, _ = runner_with(tmp_path, hello_replies(2), transcriber=FakeTranscriber("hi"))
+    device = FakeClient()
+    runner.subscribe(device)
+    first = await device_confirm(runner, device)
+    second = await device_confirm(runner, device)
+    await runner.cancel(by=device)
+    assert second.is_set() and not first.is_set()
+
+
+@pytest.mark.anyio
+async def test_outcome_names_device(tmp_path):
+    runner, _ = runner_with(tmp_path, FakeLLM([]), FakeSynthesizer())
+    device = FakeClient()
+    runner.subscribe(device)
+    outcome = await runner.announce("Stove timer is done.", NOTE)
+    assert outcome == ProactiveOutcome(heard=True, failed=False, device=device)
+
+
+@pytest.mark.anyio
+async def test_announce_waits_and_reports_heard(tmp_path):
+    synthesizer = FakeSynthesizer(delays={"Stove timer is done.": 0.2})
+    runner, _ = runner_with(tmp_path, FakeLLM([]), synthesizer)
+    device = FakeClient()
+    runner.subscribe(device)
+    announcing = asyncio.create_task(runner.announce("Stove timer is done.", NOTE))
+    await wait_for(lambda: synthesizer.calls == ["Stove timer is done."])
+    assert not announcing.done()
+    outcome = await announcing
+    assert outcome is not None and outcome.heard is True
+    assert IDLE in device.messages
+
+
+@pytest.mark.anyio
+async def test_announce_not_heard_when_device_drops(tmp_path):
+    runner, _ = runner_with(tmp_path, FakeLLM([]), FakeSynthesizer())
+
+    class DroppingClient(FakeClient):
+        async def send(self, message: dict[str, Any]) -> None:
+            if message["type"] == "segment":
+                self.fail = True
+            await super().send(message)
+
+    device = DroppingClient()
+    runner.subscribe(device)
+    outcome = await runner.announce("Stove timer is done.", NOTE)
+    assert outcome is not None and outcome.heard is False
+
+
+def test_has_stage(tmp_path):
+    runner, _ = runner_with(tmp_path, FakeLLM([]))
+    assert runner.has_stage() is False
+    unsubscribe = runner.subscribe(FakeClient(stage=True))
+    assert runner.has_stage() is True
+    unsubscribe()
+    assert runner.has_stage() is False

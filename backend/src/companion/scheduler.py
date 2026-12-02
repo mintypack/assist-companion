@@ -32,7 +32,7 @@ class ProactiveTurns(Protocol):
         self, text: str, notify: dict[str, Any], grace_s: float
     ) -> "ProactiveOutcome | None": ...
 
-    async def announce(self, line: str, note: str) -> bool: ...
+    async def announce(self, line: str, note: str) -> "ProactiveOutcome | None": ...
 
     async def broadcast(self, message: dict[str, Any]) -> None: ...
 
@@ -281,7 +281,8 @@ class ReminderScheduler:
             if current is None or current.status != "ringing":
                 return
             try:
-                if await self._turns.announce(line, note):
+                outcome = await self._turns.announce(line, note)
+                if outcome is not None and outcome.heard:
                     return
             except Exception:
                 logger.exception("Timer line failed")
@@ -353,7 +354,7 @@ class ReminderScheduler:
         note = _note(batch)
         while self._unchanged(batch):
             try:
-                if await self._turns.announce(line, note):
+                if await self._turns.announce(line, note) is not None:
                     return
             except Exception:
                 logger.exception("Reminder line failed")

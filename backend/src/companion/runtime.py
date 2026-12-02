@@ -128,11 +128,13 @@ class ProactiveOutcome:
     """How a turn the backend started went.
 
     heard: at least one segment reached the device and it was still connected
-    when the turn ended. failed: the turn ended with an error.
+    when the turn ended. failed: the turn ended with an error. device: the stage
+    the turn ran on.
     """
 
     heard: bool
     failed: bool
+    device: Client
 
 
 @dataclass
@@ -198,6 +200,8 @@ class TurnRunner:
         # When the last turn or utterance ended, by self._clock; for a spoken reply, when
         # its audio should finish playing on the device
         self._last_activity = float("-inf")
+        # Events set when the registered device sends audio_start or cancel
+        self._confirms: dict[Client, asyncio.Event] = {}
 
     def subscribe(self, client: Client) -> Callable[[], None]:
         self._clients.append(client)
@@ -225,6 +229,7 @@ class TurnRunner:
 
     async def start_utterance(self, device: Client) -> bool:
         """Make device the listener, or tell it why not; return whether it may stream audio."""
+        self._confirm(device)
         async with self._submit_lock:
             if self._closed:
                 await self._broadcast(RESTARTING)
@@ -284,7 +289,10 @@ class TurnRunner:
             self._listener = None
             await self._send_to_device(IDLE, listener)
 
-    async def cancel(self) -> None:
+    async def cancel(self, by: Client | None = None) -> None:
+        """Cancel the running turn and stop playback; by is the client that asked, if any."""
+        if by is not None:
+            self._confirm(by)
         await self._cancel_task()
         spoken = self._spoken
         if spoken is not None:
@@ -425,8 +433,24 @@ class TurnRunner:
             self._end_activity(speech, stopped)
             await self._send_state(IDLE, device)
 
+    def _confirm(self, device: Client) -> None:
+        event = self._confirms.get(device)
+        if event is not None:
+            event.set()
+
+    def end_confirmation(self, device: Client) -> None:
+        """Stop setting the event registered for device."""
+        self._confirms.pop(device, None)
+
+    def has_stage(self) -> bool:
+        return any(client.stage for client in self._clients)
+
     async def run_proactive(
-        self, text: str, notify: dict[str, Any], grace_s: float
+        self,
+        text: str,
+        notify: dict[str, Any],
+        grace_s: float,
+        confirm: asyncio.Event | None = None,
     ) -> ProactiveOutcome | None:
         """Run a turn the backend starts on one stage; None when it is not a good moment.
 
@@ -434,6 +458,10 @@ class TurnRunner:
         wake word or a new message cancels it like any other turn. grace_s counts
         from the end of the last activity, which for a spoken reply is when its
         audio should finish playing.
+
+        confirm is set when the chosen device sends audio_start or cancel, from
+        before the turn starts until end_confirmation(outcome.device), also after
+        the turn has ended.
         """
         async with self._submit_lock:
             if not self._quiet() or self._clock() - self._last_activity < grace_s:
@@ -447,34 +475,51 @@ class TurnRunner:
             if device is None:
                 return None
             self._device = device
+            if confirm is not None:
+                self._confirms[device] = confirm
             result = _TurnResult()
             task = asyncio.create_task(self._run(text, device, result=result), name="turn")
             self._task = task
         await asyncio.wait([task])
+        return self._outcome(device, result)
+
+    def _outcome(self, device: Client, result: _TurnResult) -> ProactiveOutcome:
         # A device dropped mid-turn is unsubscribed when a message to it fails
         connected = not result.gone and device in self._clients
-        return ProactiveOutcome(heard=result.announced > 0 and connected, failed=result.failed)
+        return ProactiveOutcome(
+            heard=result.announced > 0 and connected, failed=result.failed, device=device
+        )
 
-    async def announce(self, line: str, note: str) -> bool:
-        """Speak a fixed line on one stage without the agent; return whether it started.
+    async def announce(
+        self, line: str, note: str, confirm: asyncio.Event | None = None
+    ) -> ProactiveOutcome | None:
+        """Speak a fixed line on one stage without the agent; None when it did not start.
 
         note is the reminder system's user message that the line answers in the session.
-        The line does not start while the last reply should still be playing.
+        The line does not start while the last reply should still be playing. The outcome
+        comes after the line has finished; confirm works as for run_proactive.
         """
         async with self._submit_lock:
             if not self._quiet() or self._clock() < self._last_activity:
-                return False
+                return None
             device = self._proactive_device()
             if device is None:
-                return False
+                return None
             await self.cancel()
             self._device = device
-            self._task = asyncio.create_task(
-                self._run_announcement(line, note, device), name="turn"
+            if confirm is not None:
+                self._confirms[device] = confirm
+            result = _TurnResult()
+            task = asyncio.create_task(
+                self._run_announcement(line, note, device, result), name="turn"
             )
-            return True
+            self._task = task
+        await asyncio.wait([task])
+        return self._outcome(device, result)
 
-    async def _run_announcement(self, line: str, note: str, device: Client) -> None:
+    async def _run_announcement(
+        self, line: str, note: str, device: Client, result: _TurnResult
+    ) -> None:
         """Speak line as one neutral segment; once it reached the device, record note and line."""
         self._started = asyncio.current_task()
         self._cards.reset()
@@ -498,12 +543,15 @@ class TurnRunner:
             raise
         except Exception as exc:
             logger.exception("Announcement failed")
+            result.failed = True
             await self._broadcast({"type": "error", "message": str(exc) or type(exc).__name__})
         finally:
             self._finishing = asyncio.current_task()
             await speech.aclose()
             if not stopped:
                 self._spoken = device
+            result.announced = speech.announced
+            result.gone = speech.gone
             self._end_activity(speech, stopped)
             await self._send_state(IDLE, device)
 

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from conftest import wait_for
+from fakes import FakeClient
 
 from companion import reminders
 from companion.reminders import ReminderStore, Repeat
@@ -17,9 +18,10 @@ from companion.runtime import ProactiveOutcome
 from companion.scheduler import ReminderScheduler
 
 TZ = ZoneInfo("Asia/Ho_Chi_Minh")
-HEARD = ProactiveOutcome(heard=True, failed=False)
-UNHEARD = ProactiveOutcome(heard=False, failed=False)
-FAILED = ProactiveOutcome(heard=False, failed=True)
+STAGE = FakeClient()
+HEARD = ProactiveOutcome(heard=True, failed=False, device=STAGE)
+UNHEARD = ProactiveOutcome(heard=False, failed=False, device=STAGE)
+FAILED = ProactiveOutcome(heard=False, failed=True, device=STAGE)
 
 
 def local(y, mo, d, h, mi):
@@ -64,12 +66,12 @@ class FakeTurns:
             raise outcome
         return outcome
 
-    async def announce(self, line: str, note: str) -> bool:
+    async def announce(self, line: str, note: str) -> ProactiveOutcome | None:
         self.announced.append((line, note))
         accept = self.accepts.pop(0) if self.accepts else True
         if isinstance(accept, Exception):
             raise accept
-        return accept
+        return HEARD if accept else None
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         self.messages.append(message)
