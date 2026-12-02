@@ -30,6 +30,7 @@ from companion.memory import MemoryStore
 from companion.oauth import OAuthLogins
 from companion.paths import Paths
 from companion.phone import HaPhone, PhonePolicy
+from companion.quiet import QuietStore
 from companion.reminders import ReminderStore
 from companion.scheduler import ReminderScheduler
 from companion.secret_store import MissingSecretError, SecretStore
@@ -713,6 +714,7 @@ class Runtime:
             await mcp.start()
             cards = CardBoard()
             reminders = ReminderStore(paths.data / "reminders.json", ZoneInfo(config.timezone))
+            quiet = QuietStore(paths.data / "quiet.json", ZoneInfo(config.timezone))
             media = None
             if config.home_assistant is not None:
                 ha_url = config.home_assistant.url
@@ -738,6 +740,7 @@ class Runtime:
                 cards=cards,
                 reminders=reminders,
                 media=media,
+                quiet=quiet,
             )
             await sessions.recover()
             agent = Agent(llm, budget_tokens=config.session.context_budget_tokens)
@@ -771,8 +774,9 @@ class Runtime:
         phone = PhonePolicy(
             sender, frozenset(ha.phone_notify_high) if ha is not None else frozenset()
         )
-        scheduler = ReminderScheduler(reminders, turns, ReminderDelivery(turns), phone)
+        scheduler = ReminderScheduler(reminders, turns, ReminderDelivery(turns), phone, quiet=quiet)
         reminders.add_listener(scheduler.changed)
+        quiet.add_listener(scheduler.changed)
         runtime = cls(
             secrets,
             config=config,

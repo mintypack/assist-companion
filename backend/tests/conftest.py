@@ -37,12 +37,14 @@ def clear_access_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def skip_reminder_frames(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hide the reminders and media frames a socket gets on connect, unless the test is marked."""
+    """Hide the reminders, media and quiet frames a socket gets, unless the test is marked."""
     hidden: set[str] = set()
     if request.node.get_closest_marker("reminder_frames") is None:
         hidden.add("reminders")
     if request.node.get_closest_marker("media_frames") is None:
         hidden.add("media")
+    if request.node.get_closest_marker("quiet_frames") is None:
+        hidden.add("quiet")
     if not hidden:
         return
     receive = WebSocketTestSession.receive

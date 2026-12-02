@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 SEND_TIMEOUT_SECONDS = 5
 # The stage offers +1 and +5 minutes; anything larger is a voice request for the agent.
 MAX_ADD_MINUTES = 60
+MAX_QUIET_MINUTES = 24 * 60
 NO_MEDIA: dict[str, Any] = {"type": "media", "state": "none"}
 BAD_MESSAGE: dict[str, Any] = {"type": "error", "message": "bad message"}
 NOT_STAGE: dict[str, Any] = {"type": "error", "message": "audio_start needs hello with stage: true"}
@@ -170,6 +171,15 @@ def parse_message(raw: str) -> dict[str, Any] | None:
             )
             return message if valid else None
         return message if action in ("play_pause", "next", "previous") else None
+    if kind == "quiet_set":
+        on = message.get("on")
+        if not isinstance(on, bool):
+            return None
+        if "minutes" not in message:
+            return message
+        minutes = message["minutes"]
+        valid = on and type(minutes) is int and 1 <= minutes <= MAX_QUIET_MINUTES
+        return message if valid else None
     if kind in ("cancel", "audio_end"):
         return message
     return None
@@ -231,6 +241,9 @@ class Connection:
             if runtime.scheduler is not None:
                 self._send_soon(runtime.scheduler.list_message())
             self._send_soon(runtime.media.message() if runtime.media is not None else NO_MEDIA)
+            quiet = runtime.scheduler.quiet_message() if runtime.scheduler is not None else None
+            if quiet is not None:
+                self._send_soon(quiet)
             notice = self._voice_notice()
             if notice is not None:
                 self._send_soon(notice)
@@ -277,6 +290,11 @@ class Connection:
             scheduler = self._runtime.scheduler if self._runtime is not None else None
             if scheduler is not None:
                 await scheduler.action(message["id"], message["action"], message.get("minutes", 0))
+            return
+        if message["type"] == "quiet_set":
+            scheduler = self._runtime.scheduler if self._runtime is not None else None
+            if scheduler is not None:
+                scheduler.set_quiet(message["on"], message.get("minutes"))
             return
         if message["type"] == "media_action":
             self._queue_media_action(message["action"], message.get("level"))

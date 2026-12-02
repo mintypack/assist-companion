@@ -46,5 +46,6 @@ markers = [
     "live: needs a real LLM endpoint",
     "reminder_frames: the test sees the reminders frames of its sockets",
     "media_frames: the test sees the media frames of its sockets",
+    "quiet_frames: the test sees the quiet mode frames of its sockets",
 ]
 addopts = "-m 'not live'"

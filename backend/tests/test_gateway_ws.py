@@ -933,3 +933,39 @@ async def test_volume_actions_coalesce_to_the_latest_level():
     release.set()
     await asyncio.wait(connection._pending)
     assert calls == [("volume", 0.1), ("volume", 0.4), ("next", None)]
+
+
+@pytest.mark.quiet_frames
+def test_quiet_sent_on_connect_and_set_from_a_client(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client, client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json() == IDLE
+        assert ws.receive_json() == {"type": "quiet", "on": False, "until": None}
+        ws.send_json({"type": "quiet_set", "on": True})
+        assert ws.receive_json() == {"type": "quiet", "on": True, "until": None}
+        ws.send_json({"type": "quiet_set", "on": True, "minutes": 30})
+        message = ws.receive_json()
+        assert message["on"] is True and isinstance(message["until"], str)
+        ws.send_json({"type": "quiet_set", "on": False})
+        assert ws.receive_json() == {"type": "quiet", "on": False, "until": None}
+    assert (tmp_path / "data" / "quiet.json").exists()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"on": "yes"},
+        {},
+        {"on": True, "minutes": 0},
+        {"on": True, "minutes": 1441},
+        {"on": True, "minutes": 5.5},
+        {"on": True, "minutes": True},
+        {"on": False, "minutes": 30},
+    ],
+)
+def test_quiet_set_bad_message_rejected(extra):
+    assert parse_message(json.dumps({"type": "quiet_set", **extra})) is None
+
+
+def test_quiet_set_valid_messages_accepted():
+    for extra in ({"on": True}, {"on": False}, {"on": True, "minutes": 1440}):
+        assert parse_message(json.dumps({"type": "quiet_set", **extra})) is not None
