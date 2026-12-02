@@ -1,0 +1,74 @@
+"""One try at telling due reminders, counted as told only when the owner confirms."""
+
+import asyncio
+import contextlib
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+from companion.voice import Client
+
+if TYPE_CHECKING:
+    from companion.runtime import ProactiveOutcome
+
+Attempt = Literal["busy", "told", "missed"]
+
+# How long after a reminder turn ends the owner can still confirm it
+CONFIRM_S = 120.0
+
+
+class DeliveryTurns(Protocol):
+    async def run_proactive(
+        self,
+        text: str,
+        notify: dict[str, Any],
+        grace_s: float,
+        confirm: asyncio.Event | None = None,
+    ) -> "ProactiveOutcome | None": ...
+
+    async def announce(
+        self, line: str, note: str, confirm: asyncio.Event | None = None
+    ) -> "ProactiveOutcome | None": ...
+
+    def end_confirmation(self, device: Client) -> None: ...
+
+    def has_stage(self) -> bool: ...
+
+
+class ReminderDelivery:
+    def __init__(self, turns: DeliveryTurns, confirm_s: float = CONFIRM_S) -> None:
+        self._turns = turns
+        self._confirm_s = confirm_s
+
+    async def attempt(
+        self,
+        note: str,
+        notify: dict[str, Any],
+        line: str,
+        grace_s: float,
+        confirmed: asyncio.Event,
+    ) -> Attempt:
+        """Speak the reminders once and wait for a confirmation.
+
+        busy: not a good moment, nothing was spoken. told: confirmed (also before
+        or during the turn). missed: no stage, or no confirmation in the window.
+        A failed turn falls back to the fixed line.
+        """
+        if confirmed.is_set():
+            return "told"
+        if not self._turns.has_stage():
+            return "missed"
+        outcome = await self._turns.run_proactive(note, notify, grace_s, confirm=confirmed)
+        if outcome is None:
+            return "busy"
+        devices = [outcome.device]
+        try:
+            if outcome.failed:
+                spoken = await self._turns.announce(line, note, confirm=confirmed)
+                if spoken is None:
+                    return "told" if confirmed.is_set() else "missed"
+                devices.append(spoken.device)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(confirmed.wait(), self._confirm_s)
+            return "told" if confirmed.is_set() else "missed"
+        finally:
+            for device in dict.fromkeys(devices):
+                self._turns.end_confirmation(device)

@@ -21,6 +21,7 @@ from companion.character import Character, load_character
 from companion.config import HA_TOKEN_SECRET, Config, ConfigError, load_config
 from companion.cues import NEUTRAL, Chunk, Segment, SpeechChunker
 from companion.debug import DebugLog, make_redactor
+from companion.delivery import ReminderDelivery
 from companion.ha_client import HaClient
 from companion.llm import LLMClient, OpenAIChatClient
 from companion.mcp_manager import McpManager
@@ -28,6 +29,7 @@ from companion.media import MediaService
 from companion.memory import MemoryStore
 from companion.oauth import OAuthLogins
 from companion.paths import Paths
+from companion.phone import HaPhone, PhonePolicy
 from companion.reminders import ReminderStore
 from companion.scheduler import ReminderScheduler
 from companion.secret_store import MissingSecretError, SecretStore
@@ -765,7 +767,14 @@ class Runtime:
             synthesizer=synthesizer,
             transcriber=transcriber,
         )
-        scheduler = ReminderScheduler(reminders, turns)
+        ha = config.home_assistant
+        sender = None
+        if media is not None and ha is not None and ha.phone_notify:
+            sender = HaPhone(media.client, ha.phone_notify)
+        phone = PhonePolicy(
+            sender, frozenset(ha.phone_notify_high) if ha is not None else frozenset()
+        )
+        scheduler = ReminderScheduler(reminders, turns, ReminderDelivery(turns), phone)
         reminders.add_listener(scheduler.changed)
         runtime = cls(
             secrets,
