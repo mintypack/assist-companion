@@ -4,6 +4,7 @@ import { characterArea, effectiveFraming, orientation } from "./layout";
 import { SegmentPlayer } from "./player";
 import type {
   CharacterInfo,
+  MediaAction,
   ReminderAction,
   Segment,
   ServerMessage,
@@ -15,14 +16,15 @@ import { Ring } from "./ring";
 import { Captions } from "./ui/captions";
 import { CardHost } from "./ui/cards";
 import { Effects } from "./ui/effects";
+import { MusicPanel } from "./ui/music";
 import { ReminderToast } from "./ui/reminder-toast";
 import { ReminderBoard } from "./ui/reminders";
 import type { DeviceSettings } from "./ui/settings";
 import { visualState } from "./visual-state";
 
 export interface StageOptions {
-  // Sends a client message, for the alarm card's Done and Snooze.
-  send?: (message: ReminderAction) => void;
+  // Sends a client message, for the alarm card's Done and Snooze and the music widget.
+  send?: (message: ReminderAction | MediaAction) => void;
 }
 
 const TICK_MS = 1000;
@@ -37,6 +39,7 @@ export class Stage {
   private readonly ring = new Ring(this.out);
   private readonly reminders: ReminderBoard;
   private readonly toast: ReminderToast;
+  private readonly music: MusicPanel;
   private readonly characterHost = el("div", { class: "character" });
   private readonly overlay = el("div", { class: "overlay" });
   private readonly cardArea = el("div", { class: "card-area" });
@@ -63,14 +66,18 @@ export class Stage {
     this.cards = new CardHost(this.cardArea, () => this.resize());
     host.classList.add("stage");
     this.overlay.append(this.effects.element, this.captions.element);
-    host.append(this.characterHost, this.overlay, this.cardArea);
+    this.music = new MusicPanel({ send: options.send ?? (() => {}) });
+    host.append(this.characterHost, this.overlay, this.music.element, this.cardArea);
     this.reminders = new ReminderBoard(host, {
       send: options.send ?? (() => {}),
       ring: this.ring,
       onAlarmChange: () => this.resize(),
     });
     this.toast = new ReminderToast(host);
-    setInterval(() => this.reminders.tick(), TICK_MS);
+    setInterval(() => {
+      this.reminders.tick();
+      this.music.tick();
+    }, TICK_MS);
     new ResizeObserver(() => this.resize()).observe(host);
     this.updateVisual();
     void this.loadRenderer(info);
@@ -111,6 +118,7 @@ export class Stage {
   setMicLevel(level: number | null): void {
     this.micLevelShown = level !== null;
     this.effects.setMicLevel(level);
+    this.syncMusic();
   }
 
   handle(m: ServerMessage): void {
@@ -149,6 +157,9 @@ export class Stage {
       case "reminders":
         this.reminders.update(m);
         break;
+      case "media":
+        this.music.update(m);
+        break;
       case "notify":
         this.toast.notify(m);
         break;
@@ -163,6 +174,7 @@ export class Stage {
   // The socket dropped: no segment_end or idle will arrive for the current turn.
   disconnected(): void {
     this.reminders.disconnected();
+    this.music.disconnected();
     this.stopPlayback();
     this.server = "idle";
     this.updateVisual();
@@ -286,9 +298,16 @@ export class Stage {
     const state = visualState(this.server, this.player.playing);
     this.renderer?.setState(state);
     this.effects.setState(state);
+    this.syncMusic();
     if (this.player.playing && this.lipSyncFrame === 0) {
       this.lipSyncFrame = requestAnimationFrame(this.lipSync);
     }
+  }
+
+  // The music widget shrinks to its pill while the stage is not idle or the mic level shows.
+  private syncMusic(): void {
+    const state = visualState(this.server, this.player.playing);
+    this.music.setBusy(state !== "idle" || this.micLevelShown);
   }
 
   // Drive the mouth from the output level every frame while reply audio plays.

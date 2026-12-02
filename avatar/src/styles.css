@@ -1190,3 +1190,507 @@ button:disabled {
   margin-right: 0.5em;
   color: var(--muted);
 }
+
+/* Music widget: a full card while idle, a pill at the top-left while busy */
+
+.music {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.music-view {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 300ms ease,
+    visibility 0s linear 300ms;
+}
+
+.music-view.shown {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 300ms ease;
+}
+
+.music-slot {
+  position: relative;
+  border-radius: 20px;
+  overflow: hidden;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  pointer-events: auto;
+}
+
+.music-hint {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.music-hint.next {
+  right: 20px;
+}
+
+.music-hint.previous {
+  left: 20px;
+  flex-direction: row-reverse;
+}
+
+.music-hint.next::after,
+.music-hint.previous::after {
+  content: "";
+  width: 0;
+  height: 0;
+  border-top: 9px solid transparent;
+  border-bottom: 9px solid transparent;
+}
+
+.music-hint.next::after {
+  border-left: 12px solid var(--accent);
+}
+
+.music-hint.previous::after {
+  border-right: 12px solid var(--accent);
+}
+
+.music-face {
+  position: relative;
+  display: flex;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  border-radius: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 200ms ease-out,
+    opacity 200ms ease;
+}
+
+.music-cover {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--accent) 35%, var(--surface));
+}
+
+.music-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.music-art[hidden] {
+  display: none;
+}
+
+.music-pause-mark {
+  position: relative;
+  display: none;
+  gap: 6px;
+}
+
+.music-pause-mark > span {
+  width: 7px;
+  height: 24px;
+  border-radius: 2px;
+  background: var(--fg);
+}
+
+.music-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.music-title-box {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.music-title {
+  display: inline-block;
+}
+
+.music-artist,
+.music-album {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+.music-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.music-bar {
+  flex: 1;
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.music-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 1s linear;
+}
+
+.music-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 11, 15, 0.45);
+  pointer-events: auto;
+  animation: media-in 200ms ease-out;
+}
+
+.music-volume {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 340px;
+  box-sizing: border-box;
+  padding: 18px 18px 20px;
+  border-radius: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+}
+
+.music-volume-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.music-volume-label {
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.music-volume-value {
+  font-size: 28px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.music-volume-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.music-volume-down,
+.music-volume-up {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 26px;
+  cursor: pointer;
+}
+
+.music-slider {
+  flex: 1;
+  position: relative;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.music-slider-track {
+  display: block;
+  width: 100%;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.music-slider-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.music-slider-thumb {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin-left: -14px;
+  border-radius: 14px;
+  background: var(--fg);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.music-volume-source {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* Full card: a column at the bottom-right in landscape */
+
+.music-card {
+  right: 32px;
+  bottom: 110px;
+  width: 300px;
+  align-items: flex-end;
+}
+
+.music-card .music-slot {
+  width: 100%;
+}
+
+.music-card .music-face {
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+}
+
+.music-card .music-cover {
+  width: 100%;
+  height: 200px;
+  border-radius: 12px;
+}
+
+.music-card .music-title-box {
+  font-size: 20px;
+}
+
+.music-card .music-artist {
+  font-size: 15px;
+}
+
+.music-card .music-album {
+  display: none;
+  font-size: 15px;
+}
+
+.music-card .music-progress {
+  font-size: 13px;
+}
+
+.music-card .music-volume {
+  order: -1;
+}
+
+/* Pill: small, at the top-left */
+
+.music-pill {
+  left: 32px;
+  top: 32px;
+  width: 300px;
+}
+
+.music-pill .music-slot {
+  border-radius: 14px;
+}
+
+.music-pill .music-face {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px 8px 8px;
+  opacity: 0.85;
+}
+
+.music-pill .music-cover {
+  width: 52px;
+  height: 52px;
+  border-radius: 9px;
+}
+
+.music-pill .music-pause-mark {
+  gap: 4px;
+}
+
+.music-pill .music-pause-mark > span {
+  width: 5px;
+  height: 16px;
+}
+
+.music-pill .music-text {
+  flex: 1;
+  gap: 3px;
+}
+
+.music-pill .music-title-box {
+  font-size: 16px;
+}
+
+.music-pill .music-artist {
+  font-size: 14px;
+}
+
+.music-pill .music-progress {
+  margin-top: 3px;
+}
+
+.music-pill .music-bar {
+  height: 3px;
+}
+
+/* Swiping, adjusting the volume, and paused */
+
+.music-slot.swiping {
+  background: var(--highlight);
+}
+
+.music-slot.swiping .music-face {
+  transition: none;
+}
+
+.music-view.adjusting .music-face {
+  border-color: var(--accent);
+}
+
+.music.paused .music-pause-mark {
+  display: flex;
+}
+
+.music.paused .music-face {
+  opacity: 0.55;
+}
+
+.music.paused .music-fill {
+  background: var(--muted);
+}
+
+.music-title-box.scrolling .music-title {
+  animation: label-scroll 7s ease-in-out infinite alternate;
+}
+
+/* Portrait: the card is a row across the bottom, with the album */
+
+.portrait .music-card {
+  left: 40px;
+  right: 40px;
+  bottom: 48px;
+  width: auto;
+}
+
+.portrait .music-card .music-slot {
+  border-radius: 22px;
+}
+
+.portrait .music-card .music-face {
+  flex-direction: row;
+  align-items: center;
+  gap: 20px;
+  padding: 16px;
+}
+
+.portrait .music-card .music-cover {
+  width: 150px;
+  height: 150px;
+  border-radius: 14px;
+}
+
+.portrait .music-card .music-text {
+  flex: 1;
+  gap: 6px;
+}
+
+.portrait .music-card .music-title-box {
+  font-size: 26px;
+}
+
+.portrait .music-card .music-artist {
+  font-size: 18px;
+}
+
+.portrait .music-card .music-album {
+  display: block;
+}
+
+.portrait .music-card .music-progress {
+  margin-top: 8px;
+  font-size: 14px;
+}
+
+.portrait .music-card .music-bar {
+  height: 5px;
+  border-radius: 3px;
+}
+
+.portrait .music-pill {
+  left: 28px;
+  top: 28px;
+}
+
+.portrait .music-pill .music-face {
+  gap: 14px;
+  padding: 8px 16px 8px 8px;
+}
+
+.portrait .music-pill .music-cover {
+  width: 56px;
+  height: 56px;
+}
+
+.portrait .music-pill .music-title-box {
+  font-size: 17px;
+}
+
+/* The captions leave room for the full card while it shows. */
+
+.landscape:not(.with-card):has(.music:not([hidden]) .music-card.shown) .captions {
+  right: 360px;
+}
+
+.portrait:not(.with-card):has(.music:not([hidden]) .music-card.shown) .captions {
+  bottom: 250px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .music-view,
+  .music-view.shown,
+  .music-face,
+  .music-fill,
+  .music-scrim {
+    transition: none;
+    animation: none;
+  }
+}

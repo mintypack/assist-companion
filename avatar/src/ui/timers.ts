@@ -285,7 +285,7 @@ function stopEvent(event: Event): void {
 }
 
 // A label wider than its chip scrolls sideways by the overflow.
-function fitLabel(box: HTMLElement): void {
+export function fitLabel(box: HTMLElement): void {
   const label = box.firstElementChild as HTMLElement | null;
   if (label === null) return;
   const overflow = label.scrollWidth - box.clientWidth;
