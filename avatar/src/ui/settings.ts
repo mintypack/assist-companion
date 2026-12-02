@@ -121,7 +121,8 @@ export function settingsForm(
   );
 }
 
-// A sheet over the stage holding the settings form, opened by a long press anywhere on root.
+// A sheet over the stage holding the settings form, opened by a long press anywhere on root and
+// closed with Done or a tap on the backdrop.
 // A press released before LONG_PRESS_MS without a drag calls onShortTap.
 export function attachSettingsSheet(
   root: HTMLElement,
@@ -142,6 +143,16 @@ export function attachSettingsSheet(
   const close = () => {
     sheet.hidden = true;
   };
+  // A tap on the dimmed backdrop closes the sheet. It must start there too: the long press that
+  // opened the sheet can end over the backdrop, and that must not close it again.
+  let pressOnBackdrop = false;
+  sheet.addEventListener("pointerdown", (event) => {
+    pressOnBackdrop = event.target === sheet;
+  });
+  sheet.addEventListener("click", (event) => {
+    if (event.target === sheet && pressOnBackdrop) close();
+    pressOnBackdrop = false;
+  });
   root.append(sheet);
 
   let timer: ReturnType<typeof setTimeout> | null = null;

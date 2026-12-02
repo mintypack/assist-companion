@@ -57,3 +57,40 @@ describe("attachSettingsSheet short tap", () => {
     expect(taps).toBe(0);
   });
 });
+
+describe("attachSettingsSheet closing", () => {
+  function open(): HTMLElement {
+    pointer("pointerdown", 5, 5);
+    vi.advanceTimersByTime(1000);
+    pointer("pointerup", 5, 5);
+    const sheet = root.querySelector<HTMLElement>(".sheet");
+    if (sheet === null) throw new Error("no sheet");
+    return sheet;
+  }
+
+  function tap(target: Element): void {
+    target.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    target.dispatchEvent(new Event("click", { bubbles: true }));
+  }
+
+  it("closes on a tap on the backdrop", () => {
+    const sheet = open();
+    tap(sheet);
+    expect(sheet.hidden).toBe(true);
+  });
+
+  it("stays open on a tap inside the panel", () => {
+    const sheet = open();
+    const body = sheet.querySelector(".sheet-body");
+    if (body === null) throw new Error("no body");
+    tap(body);
+    expect(sheet.hidden).toBe(false);
+  });
+
+  it("stays open when the long press that opened it ends over the backdrop", () => {
+    const sheet = open();
+    // The press started on the stage, so its click does not count as a backdrop tap
+    sheet.dispatchEvent(new Event("click", { bubbles: true }));
+    expect(sheet.hidden).toBe(false);
+  });
+});
