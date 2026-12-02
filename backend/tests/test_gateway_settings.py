@@ -3,6 +3,7 @@ import logging
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -1220,3 +1221,102 @@ def test_home_assistant_always_list_sets_tool_state(tmp_path, ha_mcp):
         tools = client.get("/api/settings").json()["tools"]
         [echo] = [t for t in tools if t["name"] == "home_assistant__echo"]
         assert echo["state"] == "deferred"
+
+
+class FakeNotifyClient:
+    def __init__(self, connected: bool = True, services: list[str] | None = None) -> None:
+        self.connected = connected
+        self.services = services or []
+        self.calls: list[tuple[str, str, str | None, dict | None]] = []
+
+    async def notify_services(self) -> list[str]:
+        return self.services
+
+    async def call_service(
+        self, domain: str, service: str, entity_id: str | None, data: dict | None = None
+    ) -> None:
+        self.calls.append((domain, service, entity_id, data))
+
+
+def use_notify_client(client: TestClient, fake: FakeNotifyClient) -> None:
+    current(client).media = SimpleNamespace(client=fake)  # type: ignore[assignment]
+
+
+def test_notify_services_without_ha(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        r = client.get("/api/settings/home-assistant/notify-services")
+        assert r.status_code == 200
+        assert r.json() == {"connected": False, "services": []}
+
+
+def test_notify_services_while_disconnected(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        use_notify_client(client, FakeNotifyClient(connected=False))
+        r = client.get("/api/settings/home-assistant/notify-services")
+        assert r.json() == {"connected": False, "services": []}
+
+
+def test_notify_services_lists_from_client(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        services = ["notify.mobile_app_test_phone", "notify.notify"]
+        use_notify_client(client, FakeNotifyClient(services=services))
+        r = client.get("/api/settings/home-assistant/notify-services")
+        assert r.json() == {"connected": True, "services": services}
+
+
+def test_notify_test_sends_normal_then_high(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        fake = FakeNotifyClient()
+        use_notify_client(client, fake)
+        r = client.post(
+            "/api/settings/home-assistant/notify-test",
+            json={"service": "notify.mobile_app_test_phone"},
+        )
+        assert r.status_code == 200
+        assert r.json() == {"ok": True}
+        assert [(c[0], c[1]) for c in fake.calls] == [("notify", "mobile_app_test_phone")] * 2
+        normal, high = (c[3] for c in fake.calls)
+        assert normal == {"title": "Test", "message": "Normal priority test from Nova"}
+        assert high is not None
+        assert high["message"] == "High priority test from Nova"
+        assert high["data"]["priority"] == "high"
+
+
+def test_notify_test_rejects_non_notify_service(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        fake = FakeNotifyClient()
+        use_notify_client(client, fake)
+        r = client.post(
+            "/api/settings/home-assistant/notify-test", json={"service": "light.turn_on"}
+        )
+        assert r.status_code == 400
+        assert "notify." in r.json()["error"]
+        assert fake.calls == []
+
+
+def test_notify_test_without_ha_is_400(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        r = client.post(
+            "/api/settings/home-assistant/notify-test",
+            json={"service": "notify.mobile_app_test_phone"},
+        )
+        assert r.status_code == 400
+        assert r.json()["error"]
+
+
+def test_settings_page_has_phone_notification_controls(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        page = client.get("/settings").text
+        for text in (
+            "/api/settings/home-assistant/notify-services",
+            "/api/settings/home-assistant/notify-test",
+            "Phone notification",
+            "Sound through Do Not Disturb (high priority) for",
+            "Important reminders",
+            "Timers left ringing",
+            "Other reminders",
+            "Send test notification",
+            "no longer exists in Home Assistant",
+            "Phone notification needs Home Assistant.",
+        ):
+            assert text in page

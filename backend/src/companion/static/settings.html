@@ -586,7 +586,8 @@ const state = {
   // picked holds the tools ticked for a bulk action on one server's tool list.
   mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, cancelling: new Set(), tests: {}, oauthOpen: {}, picked: { server: "", names: new Set(), anchor: "" } },
   // Token form and confirm dialogs of the Home Assistant section.
-  homeAssistant: { tokenOpen: false, tokenValue: "", tokenError: "", confirmToken: false, confirmRemove: false },
+  // phone holds the notify services Home Assistant offers and the state of the test button.
+  homeAssistant: { tokenOpen: false, tokenValue: "", tokenError: "", confirmToken: false, confirmRemove: false, phone: { connected: false, services: [], testing: false, testNote: null } },
   tools: { q: "", server: "all", state: "all" },
   // busy: "" | upload | remove. The chime itself comes from state.data.chime.
   chime: { busy: "", error: "" },
@@ -1027,7 +1028,11 @@ function mediaCard(key) {
         picker,
         button(busy === "upload" ? "Uploading..." : "Upload", () => picker.click(), { id: key + "-media-upload", class: "btn sm", disabled: busy !== "" })),
       error ? errMsg(error) : null),
-    el("div", { class: "card-note", text: cfg.note }));
+    el("div", { class: "card-note", text: cfg.note }),
+    key === "reminder" && state.draft && !isObject(state.draft.home_assistant)
+      ? el("div", { class: "card-note" }, "Phone notification needs Home Assistant. ",
+          el("button", { type: "button", class: "link", text: "Set up Home Assistant", onclick: () => go(HA_ID) }))
+      : null);
 }
 
 async function loadMedia(key) {
@@ -1184,6 +1189,7 @@ async function load(resetDraft) {
     loadReminders();
     loadMedia("alarm");
     loadMedia("reminder");
+    if (state.section === HA_ID) loadNotifyServices();
   } catch (exc) {
     if (state.data === null) {
       state.loadError = "Could not load settings: " + exc.message;
@@ -1219,6 +1225,7 @@ function go(section) {
     stopLogStream();
   }
   if (section === "general") autoLoadModels();
+  if (section === HA_ID) loadNotifyServices();
   render();
   window.scrollTo(0, 0);
 }
@@ -3495,6 +3502,91 @@ async function testHomeAssistant() {
   render();
 }
 
+const PHONE_KINDS = [
+  ["important", "Important reminders"],
+  ["timer", "Timers left ringing"],
+  ["reminder", "Other reminders"],
+];
+const PHONE_HIGH_DEFAULT = ["important", "timer"];
+
+async function loadNotifyServices() {
+  const phone = state.homeAssistant.phone;
+  try {
+    const result = await api("GET", "/api/settings/home-assistant/notify-services");
+    if (result.ok) {
+      phone.connected = Boolean(result.body.connected);
+      phone.services = listOf(result.body.services);
+    }
+  } catch (exc) {
+    phone.connected = false;
+    phone.services = [];
+  }
+  render();
+}
+
+// Sends a normal and a high priority notification through the service picked in the dropdown, saved or not.
+async function sendPhoneTest(service) {
+  const phone = state.homeAssistant.phone;
+  phone.testing = true;
+  phone.testNote = null;
+  render();
+  try {
+    const result = await api("POST", "/api/settings/home-assistant/notify-test", { service });
+    phone.testNote = result.ok
+      ? { cls: "muted", msg: "Two test notifications sent." }
+      : { cls: "errbox", msg: "Test failed: " + apiError(result) };
+  } catch (exc) {
+    phone.testNote = { cls: "errbox", msg: "Test failed: " + exc.message };
+  }
+  phone.testing = false;
+  render();
+}
+
+// Phone notification dropdown, priority switches and test button of the Home Assistant section.
+function phoneRows(section) {
+  const phone = state.homeAssistant.phone;
+  const notifyPath = HA_ID + ".phone_notify";
+  const highPath = HA_ID + ".phone_notify_high";
+  const current = typeof section.phone_notify === "string" ? section.phone_notify : "";
+  const missing = phone.connected && current !== "" && !phone.services.includes(current);
+  const options = [el("option", { value: "", text: "(none)" })];
+  for (const name of phone.services) options.push(el("option", { value: name, text: name }));
+  if (current !== "" && !phone.services.includes(current)) options.push(el("option", { value: current, text: current }));
+  const high = Array.isArray(section.phone_notify_high) ? section.phone_notify_high : PHONE_HIGH_DEFAULT;
+  const savedHigh = getAt(state.saved, highPath);
+  const toggle = (kind, on) => {
+    const next = PHONE_KINDS.map((k) => k[0]).filter((k) => (k === kind ? on : high.includes(k)));
+    editDraft(highPath, next);
+  };
+  return [
+    fieldRow({
+      id: "ha-phone",
+      label: "Phone notification",
+      desc: phone.connected
+        ? "Where reminders go when you do not confirm them, and when a timer or important reminder rings out."
+        : "Connect Home Assistant to list its notify services.",
+      changed: !same(section.phone_notify, getAt(state.saved, notifyPath)),
+      error: missing ? current + " no longer exists in Home Assistant" : "",
+      control: el("select", {
+        id: "ha-phone", class: "select mono", style: "max-width: 420px", value: current,
+        onchange: (e) => editDraft(notifyPath, e.target.value === "" ? undefined : e.target.value),
+      }, options),
+    }),
+    fieldRow({
+      id: "ha-phone-high",
+      label: "Sound through Do Not Disturb (high priority) for",
+      changed: !same(high, Array.isArray(savedHigh) ? savedHigh : PHONE_HIGH_DEFAULT),
+      control: el("div", { class: "actions", style: "flex-direction: column; align-items: flex-start" },
+        PHONE_KINDS.map(([kind, label]) => toolSwitch("ha-phone-high-" + kind, label, high.includes(kind), false, (on) => toggle(kind, on)))),
+    }),
+    el("div", { class: "card-body" },
+      el("div", { class: "actions" },
+        button(phone.testing ? "Sending..." : "Send test notification", () => sendPhoneTest(current),
+          { id: "ha-phone-test", class: "btn sm", disabled: current === "" || phone.testing })),
+      phone.testNote ? el("p", { class: phone.testNote.cls, text: phone.testNote.msg }) : null),
+  ];
+}
+
 // Token row: its source, and the form to set, change or remove it. Changes apply at once, not staged.
 function haTokenRow(errors) {
   const h = state.homeAssistant;
@@ -3618,7 +3710,8 @@ function renderHomeAssistant() {
   // Errors on tool lists or other keys this card has no field for
   const playerPath = HA_ID + ".media_player";
   const playerError = errors.filter((e) => ownsPath(playerPath, e.path)).map((e) => e.message).join("; ");
-  const other = errors.filter((e) => e.path !== HA_ID && !ownsPath(urlPath, e.path) && !ownsPath(playerPath, e.path));
+  const other = errors.filter((e) => e.path !== HA_ID && !ownsPath(urlPath, e.path) && !ownsPath(playerPath, e.path)
+    && !ownsPath(HA_ID + ".phone_notify", e.path) && !ownsPath(HA_ID + ".phone_notify_high", e.path));
   nodes.push(testNote(HA_ID), el("section", { class: "card" },
     cardHead("Connection", "The token saves right away"),
     fieldRow({
@@ -3647,6 +3740,7 @@ function renderHomeAssistant() {
         oninput: (e) => editDraft(playerPath, e.target.value.trim() === "" ? undefined : e.target.value),
       }),
     }),
+    phoneRows(section),
     haTokenRow(errors.filter((e) => e.path === HA_ID)),
     el("div", { class: "card-body" },
       other.length ? el("ul", { class: "errlist" }, other.map((e) => el("li", null,

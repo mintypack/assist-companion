@@ -63,9 +63,11 @@ from companion.config import (
     write_config_text,
 )
 from companion.debug import MIN_REDACT_LEN, Redact
+from companion.ha_client import HaError
 from companion.llm import list_models
 from companion.mcp_manager import ServerStatus, auth_kind, describe_error
 from companion.oauth import FileTokenStorage, OAuthLoginError, TokenFileError, has_auth_header
+from companion.phone import HaPhone, PhoneError
 from companion.reminders import ReminderError, describe, reminder_json
 from companion.runtime import Runtime, RuntimeHolder
 from companion.secret_store import MissingSecretError, SecretStore
@@ -101,6 +103,10 @@ class ServerTestBody(BaseModel):
 
 class HomeAssistantTestBody(BaseModel):
     url: str
+
+
+class NotifyTestBody(BaseModel):
+    service: str
 
 
 class ModelsBody(BaseModel):
@@ -504,6 +510,31 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
             holder.paths.data / "oauth",
         )
         return dataclasses.asdict(result)
+
+    @router.get("/api/settings/home-assistant/notify-services")
+    async def notify_services() -> dict[str, Any]:
+        media = holder.current.media
+        if media is None or not media.client.connected:
+            return {"connected": False, "services": []}
+        try:
+            return {"connected": True, "services": await media.client.notify_services()}
+        except HaError:
+            return {"connected": False, "services": []}
+
+    @router.post("/api/settings/home-assistant/notify-test", response_model=None)
+    async def notify_test(body: NotifyTestBody) -> dict[str, Any] | JSONResponse:
+        if not body.service.startswith("notify."):
+            return error("The service must start with notify.", 400)
+        media = holder.current.media
+        if media is None:
+            return error("Home Assistant is not connected.", 400)
+        phone = HaPhone(media.client, body.service)
+        try:
+            await phone.send("Test", "Normal priority test from Nova", False)
+            await phone.send("Test", "High priority test from Nova", True)
+        except PhoneError as exc:
+            return error(str(exc), 400)
+        return {"ok": True}
 
     @router.post("/api/settings/mcp/{server_id}/reconnect")
     async def reconnect(server_id: str) -> Response:
