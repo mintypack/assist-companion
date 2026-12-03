@@ -981,30 +981,33 @@ class RuntimeHolder:
 
     def _switch_soon(self, character_id: str) -> None:
         """Start a switch to character_id outside the turn, which the reload cancels."""
-        task = asyncio.create_task(self._switch_after_reply(character_id), name="character-switch")
+        task = asyncio.create_task(
+            self._switch_after_reply(character_id, self.current), name="character-switch"
+        )
         self._switches.add(task)
         task.add_done_callback(self._switches.discard)
 
-    async def _switch_after_reply(self, character_id: str) -> None:
-        turns = self.current.turns
+    async def _switch_after_reply(self, character_id: str, runtime: Runtime) -> None:
+        turns = runtime.turns
         if turns is not None:
             # The reply that announced the switch plays to its end first
             await asyncio.sleep(turns.playback_left())
         try:
-            await self.switch_character(character_id)
+            await self.switch_character(character_id, runtime)
         except Exception:
             logger.exception("Switching to character %s failed", character_id)
 
-    async def switch_character(self, character_id: str) -> None:
+    async def switch_character(self, character_id: str, runtime: Runtime) -> None:
         """Make character_id the active character, keeping the open session.
 
-        The config file gets the new id and the runtime restarts with the session
-        carried over, which gets a takeover note. If the new runtime fails to start,
-        the old id is written back and the old character continues the session.
+        runtime is the one the switch was asked in; if another runtime has replaced
+        it since, such as after a settings save, nothing happens. The config file gets
+        the new id and the runtime restarts with the session carried over, which gets
+        a takeover note. If the new runtime fails to start, the old id is written back
+        and the old character continues the session.
         """
         async with self._reload_lock:
-            runtime = self.current
-            if runtime.stopped or runtime.sessions is None:
+            if self.current is not runtime or runtime.stopped or runtime.sessions is None:
                 return
             old = runtime.sessions.character
             if character_id == old.id:
@@ -1021,7 +1024,12 @@ class RuntimeHolder:
                 except Exception:
                     logger.exception("Writing back character %s failed", old.id)
                 new = await self._start_runtime(carry)
-            elif carry is not None and new.sessions is not None:
+            elif (
+                carry is not None
+                and new.sessions is not None
+                and new.sessions.character.id != old.id
+            ):
+                # A settings save after the config write can leave the old character in place
                 note = takeover_note(new.sessions.character.name, old.name)
                 new.sessions.current().add({"role": "user", "content": note})
             self._install(new)

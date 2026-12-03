@@ -16,7 +16,7 @@ from companion.character_switch import (
     is_takeover_note,
     takeover_note,
 )
-from companion.config import load_config, parse_config
+from companion.config import load_config, parse_config, write_config_character
 from companion.llm import Completion, TextDelta, ToolCall
 from companion.message_time import strip_stamp
 from companion.paths import Paths
@@ -166,7 +166,7 @@ async def started_holder(paths: Paths, llm: FakeLLM) -> tuple[RuntimeHolder, lis
 @pytest.mark.anyio
 async def test_switch_applied_after_turn(tmp_path):
     paths = two_pack_paths(tmp_path)
-    paths.config.write_text("# owner comment\n" + VALID + "timezone: Europe/Berlin\n")
+    paths.config.write_text(VALID + "timezone: Europe/Berlin\n")
     llm = FakeLLM([switch_call("hiyori"), reply("Hiyori will take it from here.")])
     holder, msgs = await started_holder(paths, llm)
     first = holder.current
@@ -237,6 +237,52 @@ async def test_failed_switch_rolls_back(tmp_path):
     assert session.id == session_id
     assert not any(is_takeover_note(m.get("content")) for m in session.history)
     await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_settings_save_during_switch_start_skips_note(tmp_path, monkeypatch):
+    paths = two_pack_paths(tmp_path)
+    llm = FakeLLM([switch_call("hiyori"), reply("Switching.")])
+    holder, _ = await started_holder(paths, llm)
+    first = holder.current
+    assert first.turns is not None and first.sessions is not None
+    session_id = first.sessions.current().id
+    start_runtime = holder._start_runtime
+
+    async def start_after_save(carry: Any = None) -> Runtime:
+        # A settings save lands between the switch's config write and the new runtime start
+        write_config_character(paths.config, "default")
+        return await start_runtime(carry)
+
+    monkeypatch.setattr(holder, "_start_runtime", start_after_save)
+    await first.turns.submit("switch to hiyori")
+    await wait_for(lambda: holder.current is not first)
+    rt = holder.current
+    assert rt.error is None and rt.sessions is not None
+    assert rt.sessions.character.id == "default"
+    session = rt.sessions.current()
+    assert session.id == session_id
+    assert not any(is_takeover_note(m.get("content")) for m in session.history)
+    await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_settings_save_during_playback_wait_drops_switch(tmp_path, monkeypatch):
+    paths = two_pack_paths(tmp_path)
+    llm = FakeLLM([switch_call("hiyori"), reply("Switching.")])
+    holder, msgs = await started_holder(paths, llm)
+    first = holder.current
+    assert first.turns is not None
+    # The announcing reply is still playing when the turn ends
+    monkeypatch.setattr(first.turns, "playback_left", lambda: 0.2)
+    await first.turns.submit("switch to hiyori")
+    await wait_for(lambda: TOOL_DONE in msgs and msgs[-1] == IDLE)
+    await holder.reload()
+    saved = holder.current
+    await asyncio.sleep(0.3)
+    assert holder.current is saved
+    assert load_config(paths.config).character == "default"
+    await saved.stop()
 
 
 @pytest.mark.anyio
