@@ -1,6 +1,7 @@
 package io.github.mintypack.companion.service
 
 import android.app.Service
+import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
@@ -51,6 +52,9 @@ interface PageHost {
 
     fun setKeepScreenOn(on: Boolean)
 
+    /** Whether the stage is in front of other apps. */
+    fun stageVisible(): Boolean
+
     fun settingsChanged(previous: TabletSettings, current: TabletSettings)
 }
 
@@ -78,6 +82,11 @@ class CompanionService : Service() {
 
         fun fromPage(json: String) {
             worker.post { onPageMessage(json) }
+        }
+
+        /** The owner touched the stage; the idle screen timer starts again. */
+        fun userActive() {
+            worker.post { lastActiveMs = now() }
         }
     }
 
@@ -139,6 +148,15 @@ class CompanionService : Service() {
     private var host: PageHost? = null
     private var pageReady = false
     private var screenOnSent = true
+    // A reminder card or an alarm is on screen; the idle timer does not run
+    private var remindersHold = false
+
+    // Turning the screen on (power button, a wake) starts the idle timer again
+    private val screenOnReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            worker.post { lastActiveMs = now() }
+        }
+    }
     private val pageQueue = ArrayDeque<String>()
     // The latest reminders envelope, delivered when the page becomes ready
     private var remindersEnvelope: String? = null
@@ -200,6 +218,13 @@ class CompanionService : Service() {
             onChange = { list -> worker.post { onWakeList(list) } },
             onChime = { ref -> onChime(ref) },
         )
+        registerReceiver(
+            screenOnReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_ON),
+            null,
+            worker,
+            Context.RECEIVER_NOT_EXPORTED,
+        )
         if (BuildConfig.DEBUG) {
             diagnostics = MicDiagnostics(cacheDir)
             // Exported so "adb shell am broadcast" can reach it; only a sender holding DUMP (the adb
@@ -238,6 +263,7 @@ class CompanionService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(screenOnReceiver)
         if (diagnostics != null) unregisterReceiver(dumpReceiver)
         worker.post { shutdown() }
         workerThread.quitSafely()
@@ -313,7 +339,10 @@ class CompanionService : Service() {
             Log.w(TAG, "server sent a message that is not a JSON object")
             return
         }
-        if (isRemindersMessage(json)) remindersEnvelope = envelope
+        if (isRemindersMessage(json)) {
+            remindersEnvelope = envelope
+            remindersHold = remindersHoldScreen(json)
+        }
         toPage(envelope)
     }
 
@@ -599,12 +628,13 @@ class CompanionService : Service() {
             Log.w(TAG, "no playback event from the page while speaking; dropping the turn")
             dispatch(LoopEvent.PageDetached)
         }
-        if (loop.state != LoopState.IDLE) lastActiveMs = nowMs
+        if (loop.state != LoopState.IDLE || remindersHold) lastActiveMs = nowMs
         val current = host ?: return
         val on = keepScreenOn(settings.screenOffMinutes, lastActiveMs, nowMs)
         if (on != screenOnSent) {
             screenOnSent = on
             current.setKeepScreenOn(on)
+            if (!on) lockIdleScreen(current)
         }
     }
 
@@ -675,6 +705,20 @@ class CompanionService : Service() {
             "companion:wake",
         )
         lock.acquire(WAKE_SCREEN_MS)
+    }
+
+    /**
+     * Clearing the keep-screen-on flag only hands the screen to the system timeout, which then starts
+     * over; with the device admin granted the screen is switched off at once instead.
+     */
+    private fun lockIdleScreen(current: PageHost) {
+        val interactive = getSystemService(PowerManager::class.java).isInteractive
+        if (!lockScreenNow(ScreenLockAdmin.isActive(this), interactive, current.stageVisible())) return
+        try {
+            getSystemService(DevicePolicyManager::class.java).lockNow()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "cannot lock the idle screen: ${e.message}")
+        }
     }
 
     private fun updateNotification() {

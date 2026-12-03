@@ -47,6 +47,19 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- Device admin that may only lock the screen: turns the idle screen off at the set time -->
+        <receiver
+            android:name=".service.ScreenLockAdmin"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/screen_lock_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".boot.BootReceiver"
             android:exported="true">

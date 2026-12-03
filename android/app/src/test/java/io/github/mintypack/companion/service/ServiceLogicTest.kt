@@ -154,6 +154,27 @@ class ServiceLogicTest {
     }
 
     @Test
+    fun ringingOrDeliveringRemindersHoldTheScreen() {
+        val ringing = """{"type":"reminders","now":"x","items":[{"id":"a","status":"ringing","delivering":false}]}"""
+        val delivering = """{"type":"reminders","now":"x","items":[{"id":"a","status":"pending","delivering":true}]}"""
+        val waiting = """{"type":"reminders","now":"x","items":[{"id":"a","status":"pending","delivering":false}]}"""
+        assertTrue(remindersHoldScreen(ringing))
+        assertTrue(remindersHoldScreen(delivering))
+        assertFalse(remindersHoldScreen(waiting))
+        assertFalse(remindersHoldScreen("""{"type":"reminders","now":"x","items":[]}"""))
+        assertFalse(remindersHoldScreen("""{"type":"reminders","items":"bad"}"""))
+        assertFalse(remindersHoldScreen("not json"))
+    }
+
+    @Test
+    fun locksOnlyAVisibleStageOnAnOnScreen() {
+        assertTrue(lockScreenNow(adminActive = true, interactive = true, stageVisible = true))
+        assertFalse(lockScreenNow(adminActive = false, interactive = true, stageVisible = true))
+        assertFalse(lockScreenNow(adminActive = true, interactive = false, stageVisible = true))
+        assertFalse(lockScreenNow(adminActive = true, interactive = true, stageVisible = false))
+    }
+
+    @Test
     fun speakingStallsAfterSixtySeconds() {
         assertFalse(speakingStalled(lastPlaybackEventMs = 1_000, nowMs = 60_999))
         assertTrue(speakingStalled(lastPlaybackEventMs = 1_000, nowMs = 61_000))

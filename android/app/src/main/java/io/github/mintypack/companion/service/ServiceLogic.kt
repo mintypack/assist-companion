@@ -34,6 +34,29 @@ fun serverLoopEvent(json: String): LoopEvent? {
 }
 
 /** Whether a server JSON message is the reminders list. */
+/** Whether a `reminders` list has an item ringing or being delivered: its card must stay on screen. */
+fun remindersHoldScreen(json: String): Boolean {
+    val items = try {
+        val message = JSONObject(json)
+        if (message.opt("type") != "reminders") return false
+        message.optJSONArray("items") ?: return false
+    } catch (e: JSONException) {
+        return false
+    }
+    for (index in 0 until items.length()) {
+        val item = items.optJSONObject(index) ?: continue
+        if (item.optString("status") == "ringing" || item.optBoolean("delivering")) return true
+    }
+    return false
+}
+
+/**
+ * Whether the idle screen is switched off by locking: only with the device admin granted, while the
+ * screen is on, and while the stage is in front (the app cannot see touches in other apps).
+ */
+fun lockScreenNow(adminActive: Boolean, interactive: Boolean, stageVisible: Boolean): Boolean =
+    adminActive && interactive && stageVisible
+
 fun isRemindersMessage(json: String): Boolean =
     try {
         JSONObject(json).opt("type") == "reminders"

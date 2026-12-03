@@ -3,6 +3,7 @@ package io.github.mintypack.companion.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
@@ -37,6 +38,7 @@ import io.github.mintypack.companion.R
 import io.github.mintypack.companion.bridge.PageBridge
 import io.github.mintypack.companion.service.CompanionService
 import io.github.mintypack.companion.service.PageHost
+import io.github.mintypack.companion.service.ScreenLockAdmin
 import io.github.mintypack.companion.settings.TabletSettings
 import io.github.mintypack.companion.settings.tabletSettingsStore
 import org.json.JSONObject
@@ -66,6 +68,9 @@ class StageActivity : Activity() {
     private lateinit var errorView: TextView
     private var webView: WebView? = null
     private var loadFailed = false
+    // Read by the service on its own thread
+    @Volatile
+    private var resumed = false
 
     private val retryLoad = Runnable { webView?.loadUrl(stageUrl(backendUrl)) }
 
@@ -86,6 +91,8 @@ class StageActivity : Activity() {
                 }
             }
         }
+
+        override fun stageVisible(): Boolean = resumed
 
         override fun settingsChanged(previous: TabletSettings, current: TabletSettings) {
             main.post { onSettingsChanged(previous, current) }
@@ -155,6 +162,23 @@ class StageActivity : Activity() {
         if (!opened) return
         // Started while visible: Android only lets a microphone foreground service start from the foreground
         startForegroundService(Intent(this, CompanionService::class.java))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        binder?.userActive()
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
+    // Touches count as activity for the screen-off timer
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        binder?.userActive()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -236,6 +260,21 @@ class StageActivity : Activity() {
             restartPage(newWebView = false)
         }
         if (current.kiosk && !previous.kiosk) requestBatteryExemption()
+        val screenOff = current.screenOffMinutes
+        if (screenOff != null && screenOff != previous.screenOffMinutes) requestScreenLockAdmin()
+    }
+
+    // Only a device admin may turn the screen off; without it the system screen timeout still applies
+    private fun requestScreenLockAdmin() {
+        if (ScreenLockAdmin.isActive(this)) return
+        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+            .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, ScreenLockAdmin.component(this))
+            .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, getString(R.string.screen_lock_explanation))
+        try {
+            startActivity(intent)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "cannot open the device admin screen: ${e.message}")
+        }
     }
 
     // Kiosk mode keeps running for days; battery optimization could otherwise stop the service
