@@ -3,6 +3,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from companion.look import is_photo_message
+
 logger = logging.getLogger(__name__)
 
 Summarize = Callable[[list[dict[str, Any]], str], Awaitable[str]]
@@ -10,20 +12,47 @@ Summarize = Callable[[list[dict[str, Any]], str], Awaitable[str]]
 TOOL_RESULT_KEEP = 300
 KEEP_FULL_TURNS = 2
 TARGET_RATIO = 0.6
+IMAGE_TOKENS = 1500
+
+
+def _without_images(obj: Any) -> tuple[Any, int]:
+    """Copy obj without image_url parts, and count the parts removed."""
+    if isinstance(obj, dict):
+        if obj.get("type") == "image_url":
+            return None, 1
+        copied: dict[Any, Any] = {}
+        images = 0
+        for key, value in obj.items():
+            copied[key], found = _without_images(value)
+            images += found
+        return copied, images
+    if isinstance(obj, list):
+        items = []
+        images = 0
+        for value in obj:
+            item, found = _without_images(value)
+            items.append(item)
+            images += found
+        return items, images
+    return obj, 0
 
 
 def estimate_tokens(obj: Any) -> int:
-    return len(json.dumps(obj, ensure_ascii=False)) // 4 + 1
+    """Estimate tokens from the JSON length, counting each image part as a fixed cost."""
+    rest, images = _without_images(obj)
+    return len(json.dumps(rest, ensure_ascii=False)) // 4 + 1 + images * IMAGE_TOKENS
 
 
 def split_turns(history: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     """Group messages into turns; a turn starts at a user message.
 
-    Messages before the first user message belong to the first turn.
+    Messages before the first user message belong to the first turn. A photo message stays in
+    the turn that took it.
     """
     turns: list[list[dict[str, Any]]] = []
     for message in history:
-        if message.get("role") == "user" and turns and _has_user(turns[-1]):
+        starts_turn = message.get("role") == "user" and not is_photo_message(message)
+        if starts_turn and turns and _has_user(turns[-1]):
             turns.append([])
         if not turns:
             turns.append([])

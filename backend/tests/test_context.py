@@ -2,7 +2,7 @@ import logging
 
 import pytest
 
-from companion.context import compact, estimate_tokens
+from companion.context import compact, estimate_tokens, split_turns
 
 
 def turn(i, tool_len=10):
@@ -154,3 +154,31 @@ async def test_compaction_keeps_reasoning_details_on_recent_turns():
     out, note = await compact(h, 0, 900, "", summ)
     assert note == "x" and len(calls) == 1
     assert out[1]["reasoning_details"] == details
+
+
+def photo(size: int) -> dict:
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "[Photos from the look tool: front]"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + "A" * size}},
+        ],
+    }
+
+
+def test_image_part_counts_fixed_tokens():
+    assert estimate_tokens(photo(300_000)) < 2000
+    assert estimate_tokens(photo(300_000)) == estimate_tokens(photo(10))
+    assert estimate_tokens([photo(300_000), photo(300_000)]) >= 3000
+
+
+def test_photo_message_stays_in_its_turn():
+    call = {"id": "t1", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+    history = [
+        {"role": "user", "content": "look at this"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "t1", "content": "Took 1 photo: front; it follows."},
+        photo(10),
+        {"role": "assistant", "content": "A cup"},
+    ]
+    assert split_turns(history) == [history]
