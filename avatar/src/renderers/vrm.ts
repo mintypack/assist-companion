@@ -1,8 +1,18 @@
 import { type VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import {
+  createVRMAnimationHumanoidTracks,
+  type VRMAnimation,
+  VRMAnimationLoaderPlugin,
+} from "@pixiv/three-vrm-animation";
+import {
   AmbientLight,
+  type AnimationAction,
+  AnimationClip,
+  AnimationMixer,
   Box3,
   DirectionalLight,
+  LoopOnce,
+  LoopRepeat,
   Object3D,
   PerspectiveCamera,
   Scene,
@@ -12,7 +22,16 @@ import {
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { VisualState, VrmAvatar } from "../protocol";
 import type { Area, CharacterInfo, Framing, Renderer } from "./types";
-import { BlinkTimer, cameraFit, cutLines, expressionFor, mouthWeights, smooth } from "./vrm-logic";
+import {
+  animationFor,
+  BlinkTimer,
+  cameraFit,
+  cutLines,
+  expressionFor,
+  mouthWeights,
+  nextAnimation,
+  smooth,
+} from "./vrm-logic";
 
 const FOV_DEG = 20;
 const MAX_PIXEL_RATIO = 1.5;
@@ -22,6 +41,7 @@ const EXPRESSION_HALF_LIFE_MS = 60;
 const MOUTH_HALF_LIFE_MS = 30;
 const POSE_HALF_LIFE_MS = 250;
 const GLANCE_HALF_LIFE_MS = 120;
+const CROSSFADE_S = 0.25;
 
 interface Shot {
   x: number;
@@ -93,6 +113,12 @@ export class VrmRenderer implements Renderer {
   private from: Shot | null = null;
   private to: Shot | null = null;
   private easeStart = 0;
+
+  private mixer: AnimationMixer | null = null;
+  private readonly clips = new Map<string, Promise<AnimationClip | null>>();
+  private playing: { url: string; action: AnimationAction } | null = null;
+  private emotionClip: string | null = null;
+  private emotionDone = false;
 
   private frame = 0;
   private lastDraw = 0;
@@ -166,6 +192,14 @@ export class VrmRenderer implements Renderer {
 
     this.vrm = vrm;
     this.avatar = avatar;
+    this.mixer = new AnimationMixer(vrm.scene);
+    this.mixer.addEventListener("finished", (event) => {
+      if (this.playing?.action === event.action && this.playing.url === this.emotionClip) {
+        this.emotionDone = true;
+        this.updateAnimation();
+      }
+    });
+    this.updateAnimation();
     if (this.hasFrame) this.setFrame(this.area, this.framing);
     this.lastDraw = 0;
     cancelAnimationFrame(this.frame);
@@ -177,11 +211,18 @@ export class VrmRenderer implements Renderer {
   }
 
   setState(s: VisualState): void {
+    if (s === this.state) return;
     this.state = s;
+    this.updateAnimation();
   }
 
   setEmotion(e: string): void {
+    if (e === this.emotion) return;
     this.emotion = e;
+    this.emotionClip =
+      this.avatar && e !== "neutral" ? animationFor(this.avatar.emotions, e) : null;
+    this.emotionDone = false;
+    this.updateAnimation();
   }
 
   setMouth(level: number): void {
@@ -210,6 +251,8 @@ export class VrmRenderer implements Renderer {
     if (this.destroyed) return;
     this.destroyed = true;
     cancelAnimationFrame(this.frame);
+    this.mixer?.stopAllAction();
+    this.mixer = null;
     if (this.vrm) {
       this.scene.remove(this.vrm.scene);
       VRMUtils.deepDispose(this.vrm.scene);
@@ -219,6 +262,78 @@ export class VrmRenderer implements Renderer {
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
+  }
+
+  // Crossfade to the clip that the state and emotion call for, loading it on first use.
+  private updateAnimation(): void {
+    const avatar = this.avatar;
+    const mixer = this.mixer;
+    if (!avatar || !mixer) return;
+    const want = nextAnimation(
+      animationFor(avatar.states, this.state),
+      this.emotionClip,
+      this.emotionDone,
+    );
+    if (want.clip === (this.playing?.url ?? null)) return;
+    if (want.clip === null) {
+      this.playing?.action.fadeOut(CROSSFADE_S);
+      this.playing = null;
+      return;
+    }
+    const url = want.clip;
+    void this.clip(url).then((clip) => {
+      if (this.mixer !== mixer || this.destroyed) return;
+      const still = nextAnimation(
+        animationFor(avatar.states, this.state),
+        this.emotionClip,
+        this.emotionDone,
+      );
+      if (still.clip !== url) return;
+      if (clip === null) {
+        // A broken emotion clip counts as played, so the state's clip can take over.
+        if (url === this.emotionClip) {
+          this.emotionDone = true;
+          this.updateAnimation();
+        }
+        return;
+      }
+      const action = mixer.clipAction(clip);
+      action.reset();
+      action.setLoop(still.loop ? LoopRepeat : LoopOnce, Infinity);
+      action.clampWhenFinished = false;
+      action.fadeIn(CROSSFADE_S).play();
+      this.playing?.action.fadeOut(CROSSFADE_S);
+      this.playing = { url, action };
+    });
+  }
+
+  // Load a .vrma file as a clip of humanoid bone tracks only; look-at and expression
+  // tracks are left out so blinking, emotions and eye contact keep working.
+  private clip(url: string): Promise<AnimationClip | null> {
+    const cached = this.clips.get(url);
+    if (cached) return cached;
+    const vrm = this.vrm;
+    if (!vrm) return Promise.resolve(null);
+    const loader = new GLTFLoader();
+    loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
+    const pending = loader
+      .loadAsync(new URL(url, document.baseURI).href)
+      .then((gltf) => {
+        const animation = (gltf.userData.vrmAnimations as VRMAnimation[] | undefined)?.[0];
+        if (!animation) throw new Error("no VRM animation in file");
+        const version = vrm.meta.metaVersion === "0" ? "0" : "1";
+        const tracks = createVRMAnimationHumanoidTracks(animation, vrm.humanoid, version);
+        return new AnimationClip(url, animation.duration, [
+          ...tracks.translation.values(),
+          ...tracks.rotation.values(),
+        ]);
+      })
+      .catch((error: unknown) => {
+        console.warn(`VRM animation skipped: ${url}`, error);
+        return null;
+      });
+    this.clips.set(url, pending);
+    return pending;
   }
 
   // World height of a bone in the rest pose, or null when the model lacks it.
@@ -248,6 +363,8 @@ export class VrmRenderer implements Renderer {
     if (!vrm || !this.to) return;
 
     this.moveBody(vrm, now, dtMs);
+    // A playing clip overrides the code motion on the bones it animates.
+    this.mixer?.update(dtMs / 1000);
     this.moveEyes(now, dtMs);
     this.showFace(vrm, now, dtMs);
     vrm.update(dtMs / 1000);

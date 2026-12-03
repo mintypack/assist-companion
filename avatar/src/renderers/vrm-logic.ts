@@ -114,3 +114,13 @@ export function mouthWeights(
     emotion: talking ? Math.min(emotionWeight, EMOTION_WHILE_TALKING) : emotionWeight,
   };
 }
+
+// The clip to play: an unfinished emotion clip once, else the state's clip on a loop.
+export function nextAnimation(
+  stateClip: string | null,
+  emotionClip: string | null,
+  emotionDone: boolean,
+): { clip: string | null; loop: boolean } {
+  if (emotionClip !== null && !emotionDone) return { clip: emotionClip, loop: false };
+  return { clip: stateClip, loop: stateClip !== null };
+}

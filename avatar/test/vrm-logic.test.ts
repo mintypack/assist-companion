@@ -7,6 +7,7 @@ import {
   cutLines,
   expressionFor,
   mouthWeights,
+  nextAnimation,
   smooth,
 } from "../src/renderers/vrm-logic";
 
@@ -160,5 +161,25 @@ describe("mouthWeights", () => {
   it("keeps the emotion when it leaves the mouth alone or the mouth is shut", () => {
     expect(mouthWeights(0.8, 1, false)).toEqual({ aa: 0.8, emotion: 1 });
     expect(mouthWeights(0, 1, true)).toEqual({ aa: 0, emotion: 1 });
+  });
+});
+
+describe("nextAnimation", () => {
+  it("plays an unfinished emotion clip once", () => {
+    expect(nextAnimation("/lean.vrma", "/wave.vrma", false)).toEqual({
+      clip: "/wave.vrma",
+      loop: false,
+    });
+  });
+
+  it("loops the state clip after the emotion clip", () => {
+    expect(nextAnimation("/lean.vrma", "/wave.vrma", true)).toEqual({
+      clip: "/lean.vrma",
+      loop: true,
+    });
+  });
+
+  it("plays nothing without clips", () => {
+    expect(nextAnimation(null, null, false)).toEqual({ clip: null, loop: false });
   });
 });
