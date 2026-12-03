@@ -299,7 +299,26 @@ export interface Live2DAvatar {
   framing: Framing;
 }
 
-export type AvatarInfo = SpriteAvatar | Live2DAvatar;
+export interface VrmAction {
+  expression: string | null;
+  animation: string | null;
+}
+
+// Cut lines come from the model's bones, so only the choice per orientation is set.
+export interface VrmFraming {
+  landscape: FramingName;
+  portrait: FramingName;
+}
+
+export interface VrmAvatar {
+  kind: "vrm";
+  model: string;
+  states: Partial<Record<VisualState, VrmAction>>;
+  emotions: Record<string, VrmAction>;
+  framing: VrmFraming;
+}
+
+export type AvatarInfo = SpriteAvatar | Live2DAvatar | VrmAvatar;
 
 // Payload of GET /api/stage/character
 export interface CharacterInfo {
