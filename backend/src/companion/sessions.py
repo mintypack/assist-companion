@@ -6,8 +6,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from companion.look import PHOTO_PLACEHOLDER
+from companion.message_time import strip_stamp
+
 SUMMARIES_FILE = "summaries.jsonl"
 TRANSCRIPT_ID = re.compile(r"\d{4}-\d{2}-\d{2}-[0-9a-f]{8}")
+EXCERPT_CHARS = 200
+SEARCHED_ROLES = ("user", "assistant")
 
 
 @dataclass(frozen=True)
@@ -16,6 +21,49 @@ class Summary:
     started: datetime
     ended: datetime
     text: str
+
+
+@dataclass(frozen=True)
+class SessionHit:
+    session_id: str
+    started: datetime
+    summary: str | None
+    # A cut of the first matching message, and who said it ("user" or "assistant")
+    excerpt: str | None
+    role: str | None
+
+
+def _first_match(text: str, words: list[str]) -> int | None:
+    lowered = text.lower()
+    found = [i for i in (lowered.find(w) for w in words) if i >= 0]
+    return min(found) if found else None
+
+
+def _excerpt(text: str, at: int) -> str:
+    """Cut about EXCERPT_CHARS characters around position at, at word boundaries."""
+    if len(text) <= EXCERPT_CHARS:
+        return text
+    start = max(0, at - EXCERPT_CHARS // 2)
+    end = min(len(text), start + EXCERPT_CHARS)
+    start = max(0, end - EXCERPT_CHARS)
+    if start > 0:
+        space = text.find(" ", start, at)
+        start = space + 1 if space >= 0 else start
+    if end < len(text):
+        space = text.rfind(" ", at, end)
+        end = space if space >= 0 else end
+    prefix = "..." if start > 0 else ""
+    suffix = "..." if end < len(text) else ""
+    return f"{prefix}{text[start:end].strip()}{suffix}"
+
+
+def _searchable(message: dict[str, Any]) -> str | None:
+    content = message.get("content")
+    if message.get("role") not in SEARCHED_ROLES or not isinstance(content, str):
+        return None
+    if content == PHOTO_PLACEHOLDER:
+        return None
+    return strip_stamp(content)
 
 
 def _require_aware(value: datetime) -> None:
@@ -111,6 +159,52 @@ class SessionStore:
         # Transcripts without a readable message sort last
         latest = datetime.max.replace(tzinfo=UTC)
         return sorted(starts, key=lambda sid: (starts[sid] or latest, sid))
+
+    def search(
+        self,
+        words: list[str],
+        start: datetime | None,
+        end: datetime | None,
+        exclude: str | None,
+        limit: int = 5,
+    ) -> list[SessionHit]:
+        """Find sessions by lowercase words and a start time range; no words means any session.
+
+        start is inclusive and end exclusive. Ranked by distinct words found, then newest first.
+        """
+        summaries = {s.session_id: s for s in self._summaries()}
+        ids = set(summaries)
+        if self._dir.is_dir():
+            ids |= {p.stem for p in self._dir.glob("*.jsonl") if TRANSCRIPT_ID.fullmatch(p.stem)}
+        ids.discard(exclude or "")
+        scored: list[tuple[int, SessionHit]] = []
+        for session_id in ids:
+            summary = summaries.get(session_id)
+            entries = self._entries(session_id)
+            if summary is not None:
+                started = summary.started
+            elif entries:
+                started = entries[0][0]
+            else:
+                continue
+            if (start is not None and started < start) or (end is not None and started >= end):
+                continue
+            texts = [(m.get("role"), t) for _, m in entries if (t := _searchable(m)) is not None]
+            haystack = " ".join([summary.text if summary else "", *(t for _, t in texts)]).lower()
+            score = sum(1 for w in words if w in haystack)
+            if words and score == 0:
+                continue
+            excerpt: str | None = None
+            role: str | None = None
+            for message_role, text in texts if words else []:
+                at = _first_match(text, words)
+                if at is not None:
+                    excerpt, role = _excerpt(text, at), str(message_role)
+                    break
+            hit = SessionHit(session_id, started, summary.text if summary else None, excerpt, role)
+            scored.append((score, hit))
+        scored.sort(key=lambda pair: (pair[0], pair[1].started), reverse=True)
+        return [hit for _, hit in scored[:limit]]
 
     def _transcript(self, session_id: str) -> Path:
         return self._dir / f"{session_id}.jsonl"

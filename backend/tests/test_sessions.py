@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from companion.look import PHOTO_PLACEHOLDER
 from companion.sessions import SessionStore, Summary
 
 NOW = datetime(2026, 11, 27, 10, tzinfo=UTC)
@@ -123,3 +124,121 @@ def test_mtime_is_aware_utc(tmp_path: Path) -> None:
     os.utime(tmp_path / "2026-11-27-0000abcd.jsonl", (at.timestamp(), at.timestamp()))
     mtime = store.mtime("2026-11-27-0000abcd")
     assert mtime == at and mtime.tzinfo is UTC
+
+
+def write_session(
+    store: SessionStore,
+    sid: str,
+    started: datetime,
+    messages: list[dict[str, object]],
+    summary: str | None = None,
+) -> None:
+    for i, message in enumerate(messages):
+        store.append(sid, message, started + timedelta(seconds=i))
+    if summary is not None:
+        store.add_summary(Summary(sid, started, started + timedelta(minutes=5), summary))
+
+
+def user(text: str) -> dict[str, object]:
+    return {"role": "user", "content": text}
+
+
+def test_search_matches_summary_and_messages(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    write_session(s, "2026-11-20-aaaaaaaa", NOW, [user("hi")], "talked about the garage door")
+    write_session(s, "2026-11-21-bbbbbbbb", NOW, [user("the kitchen lights flicker")])
+    garage = s.search(["garage"], None, None, None)
+    assert [h.session_id for h in garage] == ["2026-11-20-aaaaaaaa"]
+    assert garage[0].excerpt is None and garage[0].role is None
+    assert garage[0].summary == "talked about the garage door"
+    light = s.search(["light"], None, None, None)
+    assert [h.session_id for h in light] == ["2026-11-21-bbbbbbbb"]
+    assert light[0].role == "user" and light[0].summary is None
+    assert light[0].excerpt is not None and "kitchen lights flicker" in light[0].excerpt
+
+
+def test_search_ranks_by_distinct_words_then_newest(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    write_session(s, "2026-11-01-aaaaaaaa", NOW - timedelta(days=9), [user("garage door")])
+    write_session(s, "2026-11-02-bbbbbbbb", NOW - timedelta(days=8), [user("garage garage")])
+    write_session(s, "2026-11-03-cccccccc", NOW - timedelta(days=7), [user("the garage")])
+    hits = s.search(["garage", "door"], None, None, None)
+    assert [h.session_id for h in hits] == [
+        "2026-11-01-aaaaaaaa",
+        "2026-11-03-cccccccc",
+        "2026-11-02-bbbbbbbb",
+    ]
+
+
+def test_search_skips_tool_output_and_photos(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    call = {"id": "c1", "type": "function", "function": {"name": "x", "arguments": "garage"}}
+    messages: list[dict[str, object]] = [
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "garage door open"},
+        user(PHOTO_PLACEHOLDER),
+    ]
+    write_session(s, "2026-11-20-aaaaaaaa", NOW, messages)
+    assert s.search(["garage"], None, None, None) == []
+    assert s.search(["photos"], None, None, None) == []
+
+
+def test_search_ignores_sent_stamp(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    write_session(s, "2026-11-20-aaaaaaaa", NOW, [user("Sent Thu 2026-12-03 12:47\nhello")])
+    assert s.search(["thu"], None, None, None) == []
+    assert len(s.search(["hello"], None, None, None)) == 1
+
+
+def test_search_excludes_current_session_and_limits(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    ids = [f"2026-11-2{i}-0000000{i}" for i in range(7)]
+    for i, sid in enumerate(ids):
+        write_session(s, sid, NOW + timedelta(hours=i), [user("garage")])
+    hits = s.search(["garage"], None, None, None)
+    assert [h.session_id for h in hits] == list(reversed(ids))[:5]
+    excluded = s.search(["garage"], None, None, ids[-1])
+    assert ids[-1] not in [h.session_id for h in excluded]
+    assert len(s.search(["garage"], None, None, None, limit=2)) == 2
+
+
+def test_search_date_range_uses_start_time(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    late = datetime(2026, 12, 3, 4, 30, tzinfo=UTC)
+    next_day = datetime(2026, 12, 3, 5, 30, tzinfo=UTC)
+    write_session(s, "2026-12-03-aaaaaaaa", late, [user("x")], "late on Dec 2")
+    write_session(s, "2026-12-03-bbbbbbbb", next_day, [user("x")], "Dec 3")
+    write_session(s, "2026-12-02-cccccccc", late - timedelta(hours=10), [user("x")], "Dec 2 day")
+    start = datetime(2026, 12, 2, 5, tzinfo=UTC)
+    end = datetime(2026, 12, 3, 5, tzinfo=UTC)
+    hits = s.search([], start, end, None)
+    assert [h.summary for h in hits] == ["late on Dec 2", "Dec 2 day"]
+    assert all(h.excerpt is None for h in hits)
+
+
+def test_search_survives_missing_transcript_and_empty_file(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    s.add_summary(Summary("2026-11-20-aaaaaaaa", NOW, NOW, "garage door fixed"))
+    (tmp_path / "2026-11-21-bbbbbbbb.jsonl").write_text("")
+    hits = s.search(["garage"], None, None, None)
+    assert [h.session_id for h in hits] == ["2026-11-20-aaaaaaaa"]
+    assert s.search([], None, None, None) == hits
+
+
+def test_search_excerpt_trimmed(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    filler = " ".join(["word"] * 100)
+    write_session(s, "2026-11-20-aaaaaaaa", NOW, [user(f"{filler} garage {filler}")])
+    excerpt = s.search(["garage"], None, None, None)[0].excerpt
+    assert excerpt is not None
+    assert len(excerpt) <= 210 and "garage" in excerpt
+    assert excerpt.startswith("...") and excerpt.endswith("...")
+    assert excerpt.removeprefix("...").startswith("word ")
+    assert excerpt.removesuffix("...").endswith(" word")
+
+
+def test_search_short_message_not_trimmed(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    write_session(s, "2026-11-20-aaaaaaaa", NOW, [{"role": "assistant", "content": "Garage done."}])
+    hit = s.search(["garage"], None, None, None)[0]
+    assert hit.excerpt == "Garage done." and hit.role == "assistant"
