@@ -2,8 +2,8 @@ import type { LookPhoto } from "../bridge";
 import { el } from "../dom";
 
 const TICK_MS = 1000;
-// The thumbnails stay on screen this long after the photos arrive.
-const THUMBS_MS = 20_000;
+// The look clears itself this long after it starts, and again after the photos arrive.
+const LOOK_MS = 20_000;
 
 const LABELS: Record<LookPhoto["camera"], string> = { front: "Front", back: "Back" };
 
@@ -31,6 +31,7 @@ export class LookOverlay {
     this.element.classList.add("counting");
     this.remaining = countdownS;
     this.renderCount();
+    this.armExpiry();
     this.tick = setInterval(() => {
       this.remaining -= 1;
       this.renderCount();
@@ -59,7 +60,7 @@ export class LookOverlay {
     );
     this.element.hidden = false;
     this.element.classList.add("photos");
-    this.expire = setTimeout(() => this.clear(), THUMBS_MS);
+    this.armExpiry();
   }
 
   // Drop the look with this id; a cancel for an older look changes nothing.
@@ -70,8 +71,7 @@ export class LookOverlay {
   clear(): void {
     this.currentId = null;
     this.stopTick();
-    if (this.expire !== null) clearTimeout(this.expire);
-    this.expire = null;
+    this.disarmExpiry();
     this.element.hidden = true;
     this.element.classList.remove("counting", "photos");
     this.count.textContent = "";
@@ -81,7 +81,16 @@ export class LookOverlay {
   private renderCount(): void {
     this.count.hidden = this.remaining <= 0;
     this.count.textContent = this.remaining > 0 ? String(this.remaining) : "";
-    if (this.remaining <= 0) this.element.classList.remove("counting");
+  }
+
+  private armExpiry(): void {
+    this.disarmExpiry();
+    this.expire = setTimeout(() => this.clear(), LOOK_MS);
+  }
+
+  private disarmExpiry(): void {
+    if (this.expire !== null) clearTimeout(this.expire);
+    this.expire = null;
   }
 
   private stopTick(): void {

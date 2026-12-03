@@ -36,6 +36,25 @@ describe("LookOverlay", () => {
     expect(count()).toBe("1");
     vi.advanceTimersByTime(1000);
     expect(count()).toBe("");
+    expect(look.element.classList.contains("counting")).toBe(true);
+    look.showPhotos("l1", PHOTOS);
+    expect(look.element.classList.contains("counting")).toBe(false);
+  });
+
+  it("keeps_glow_until_cancel_after_countdown", () => {
+    look.start("l1", 1);
+    vi.advanceTimersByTime(1000);
+    expect(look.element.classList.contains("counting")).toBe(true);
+    look.cancel("l1");
+    expect(look.element.classList.contains("counting")).toBe(false);
+  });
+
+  it("clears_after_20_seconds_without_photos", () => {
+    look.start("l1", 3);
+    vi.advanceTimersByTime(19_999);
+    expect(look.element.hidden).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(look.element.hidden).toBe(true);
     expect(look.element.classList.contains("counting")).toBe(false);
   });
 
@@ -100,7 +119,9 @@ describe("LookOverlay", () => {
     look.start("l2", 2);
     expect(look.element.querySelectorAll("img").length).toBe(0);
     expect(count()).toBe("2");
-    vi.advanceTimersByTime(20_000);
+    vi.advanceTimersByTime(19_999);
     expect(look.element.hidden).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(look.element.hidden).toBe(true);
   });
 });
