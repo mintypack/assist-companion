@@ -1171,6 +1171,13 @@ function applyState(body, resetDraft, requestedAt) {
       state.checked = false;
       state.validOk = false;
     }
+  } else if (isObject(body.config) && !same(body.config.character, state.saved.character)) {
+    // A voice switch changed the character; follow it unless the draft picks another one
+    const targets = same(state.draft.character, state.saved.character) ? [state.saved, state.draft] : [state.saved];
+    for (const target of targets) {
+      if ("character" in body.config) target.character = body.config.character;
+      else delete target.character;
+    }
   }
   const g = state.general;
   if (body.config === null) {
