@@ -172,7 +172,7 @@
 .input.mono{font-family:var(--mono);font-size:12.5px}
 .input::placeholder{color:var(--faint)}
 .input:focus,.select:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
-.input.invalid,.select.invalid{border-color:var(--err-dot);box-shadow:0 0 0 3px var(--err-soft)}
+.input.invalid,.select.invalid,.textarea.invalid{border-color:var(--err-dot);box-shadow:0 0 0 3px var(--err-soft)}
 .err-msg{color:var(--err);font-size:12.5px;font-weight:550;display:flex;gap:6px;align-items:flex-start}
 .err-msg::before{content:"";width:6px;height:6px;margin-top:6px;border-radius:50%;background:var(--err-dot);flex:none}
 .with-suffix{display:flex;align-items:center;max-width:260px}
@@ -445,6 +445,7 @@ const TOAST_MS = 3600;
 const SECTIONS = [
   ["overview", "Overview"],
   ["general", "General"],
+  ["characters", "Characters"],
   ["mcp", "MCP servers"],
   ["home_assistant", "Home Assistant"],
   ["secrets", "Secrets"],
@@ -453,7 +454,7 @@ const SECTIONS = [
 ];
 
 // Layout of the General form. Fields inside each prefix come from the schema, so new
-// settings appear without changes here. mcpServers and home_assistant are edited in their own sections.
+// settings appear without changes here. mcpServers, home_assistant and characters are edited in their own sections.
 const GROUPS = [
   { title: "LLM", hint: "Any OpenAI-compatible endpoint", prefix: "llm" },
   { title: "Speech to text", hint: "Optional; any OpenAI-compatible transcription endpoint", prefix: "stt", optional: { base_url: "", model: "" } },
@@ -585,6 +586,8 @@ const state = {
   // Token form and confirm dialogs of the Home Assistant section.
   // phone holds the notify services Home Assistant offers and the state of the test button.
   homeAssistant: { tokenOpen: false, tokenValue: "", tokenError: "", confirmToken: false, confirmRemove: false, phone: { connected: false, services: [], testing: false, testNote: null } },
+  // personaDrafts holds the personality text being typed, by character id.
+  characters: { personaDrafts: {} },
   tools: { q: "", server: "all", state: "all" },
   // busy: "" | upload | remove. The chime itself comes from state.data.chime.
   chime: { busy: "", error: "" },
@@ -788,6 +791,10 @@ function ownsPath(fieldPath, errorPath) {
 
 function isMcpPath(path) {
   return path === "mcpServers" || path.startsWith("mcpServers.");
+}
+
+function isCharactersPath(path) {
+  return ownsPath("characters", path);
 }
 
 function isHomeAssistantPath(path) {
@@ -1396,7 +1403,8 @@ function renderHeader() {
 }
 
 function navCounts() {
-  const generalErrors = state.errors.filter((e) => !isMcpPath(e.path) && !isHomeAssistantPath(e.path)).length;
+  const generalErrors = state.errors.filter((e) => !isMcpPath(e.path) && !isHomeAssistantPath(e.path) && !isCharactersPath(e.path)).length;
+  const characterErrors = state.errors.filter((e) => isCharactersPath(e.path)).length;
   const mcpErrors = state.errors.filter((e) => isMcpPath(e.path)).length;
   const haErrors = state.errors.filter((e) => isHomeAssistantPath(e.path)).length;
   const attention = attentionServers().length;
@@ -1405,6 +1413,7 @@ function navCounts() {
     mcp: mcpErrors
       ? { n: mcpErrors, cls: "err", aria: plural(mcpErrors, "error") }
       : attention ? { n: attention, cls: "warn", aria: attention + " need attention" } : null,
+    characters: characterErrors ? { n: characterErrors, cls: "err", aria: plural(characterErrors, "error") } : null,
     home_assistant: haErrors ? { n: haErrors, cls: "err", aria: plural(haErrors, "error") } : null,
   };
 }
@@ -1543,7 +1552,7 @@ function renderGeneral() {
   if (!isObject(state.draft)) return nodes.concat(renderRawFallback());
 
   const fieldPaths = formFieldPaths();
-  const loose = state.errors.filter((e) => !isMcpPath(e.path) && !isHomeAssistantPath(e.path) && !fieldPaths.some((f) => ownsPath(f, e.path)));
+  const loose = state.errors.filter((e) => !isMcpPath(e.path) && !isHomeAssistantPath(e.path) && !isCharactersPath(e.path) && !fieldPaths.some((f) => ownsPath(f, e.path)));
   if (loose.length) {
     nodes.push(el("section", { class: "card", id: "general-problems", tabindex: "-1" },
       cardHead("Other problems", "Not tied to a field below"),
@@ -1569,6 +1578,116 @@ function renderGeneral() {
     if (group.paths.includes("timezone")) nodes.push(chimeCard(), remindersCard(), mediaCard("alarm"), mediaCard("reminder"));
   }
   return nodes;
+}
+
+/* ---------- characters ---------- */
+
+function draftCharacters() {
+  const list = state.draft && state.draft.characters;
+  return isObject(list) ? list : {};
+}
+
+// A personality equal to the pack's text is no override.
+function personaOverride(text, pack) {
+  const trimmed = text.trim();
+  return trimmed === "" || trimmed === pack.persona.trim() ? undefined : trimmed;
+}
+
+// Store one field of a character's override; empty fields are left out and an entry with nothing left is removed.
+function setCharacterField(id, field, value) {
+  const entry = Object.assign({}, draftCharacters()[id]);
+  if (value === undefined || (Array.isArray(value) && value.length === 0)) delete entry[field];
+  else entry[field] = value;
+  editDraft("characters." + id, Object.keys(entry).length ? entry : undefined);
+}
+
+function renderCharacters() {
+  const nodes = [pageHead("Characters", "Voice, wake phrases and personality for each installed character. Changes are staged until you save and apply.")];
+  if (!isObject(state.draft)) {
+    return nodes.concat(el("section", { class: "card" }, el("div", { class: "card-body" },
+      el("p", { class: "muted", text: "config.yaml cannot be loaded, so characters cannot be edited here." }),
+      el("div", { class: "actions" }, button("Fix in General settings", () => go("general"), { class: "btn sm primary" })))));
+  }
+  const packs = (state.data && state.data.characters) || [];
+  const installed = new Set(packs.map((c) => c.id));
+  const owned = (path) => packs.some((c) => ownsPath("characters." + c.id, path));
+  const loose = state.errors.filter((e) => isCharactersPath(e.path) && !owned(e.path));
+  if (loose.length) {
+    nodes.push(el("section", { class: "card", id: "characters-problems" },
+      cardHead("Other problems", "Not tied to a field below"),
+      el("div", { class: "card-body" }, el("ul", { class: "errlist" }, loose.map((e) =>
+        el("li", null, el("span", { class: "mono", text: e.path }), el("span", { class: "err-msg", text: e.message })))))));
+  }
+  if (!packs.length) {
+    nodes.push(el("section", { class: "card" }, el("div", { class: "card-body" }, el("p", { class: "muted", text: "No character packs are installed." }))));
+  }
+  for (const pack of packs) nodes.push(characterCard(pack));
+  const missing = Object.keys(draftCharacters()).filter((id) => !installed.has(id));
+  if (missing.length) {
+    nodes.push(el("p", { class: "muted", text: "Settings for packs that are not installed are kept as they are: " + missing.join(", ") + "." }));
+  }
+  return nodes;
+}
+
+function characterCard(pack) {
+  const id = pack.id;
+  const base = "characters." + id;
+  const entry = draftCharacters()[id] || {};
+  const saved = (isObject(state.saved && state.saved.characters) && state.saved.characters[id]) || {};
+  const fieldError = (field) => state.errors.filter((e) => ownsPath(base + "." + field, e.path)).map((e) => e.message).join("; ");
+  const ttsVoice = getAt(state.draft, "tts.voice");
+  const phrases = Array.isArray(entry.wake_phrases) ? entry.wake_phrases : [];
+
+  const voiceId = "char-" + id + "-voice";
+  const voiceError = fieldError("voice");
+  const voiceControl = el("input", {
+    id: voiceId, class: "input mono" + (voiceError ? " invalid" : ""), type: "text", spellcheck: "false", autocomplete: "off",
+    "aria-invalid": voiceError ? "true" : null, value: typeof entry.voice === "string" ? entry.voice : "",
+    oninput: (e) => setCharacterField(id, "voice", e.target.value.trim() || undefined),
+  });
+
+  const phraseError = fieldError("wake_phrases");
+  const phraseControl = listEditor(base + ".wake_phrases", phrases, state.errors.filter((e) => ownsPath(base + ".wake_phrases", e.path)), {
+    emptyText: "None. The pack's phrases are used.",
+    commit: (list) => setCharacterField(id, "wake_phrases", list),
+  });
+
+  const personaId = "char-" + id + "-persona";
+  const personaError = fieldError("persona");
+  const typed = state.characters.personaDrafts[id];
+  const shown = typed !== undefined && personaOverride(typed, pack) === entry.persona ? typed : (entry.persona || pack.persona);
+  const personaControl = [
+    el("textarea", {
+      id: personaId, class: "textarea" + (personaError ? " invalid" : ""), style: "min-height: 180px", spellcheck: "false",
+      "aria-invalid": personaError ? "true" : null, value: shown,
+      oninput: (e) => {
+        state.characters.personaDrafts[id] = e.target.value;
+        setCharacterField(id, "persona", personaOverride(e.target.value, pack));
+      },
+    }),
+    el("div", { class: "actions" }, button("Reset to pack", () => {
+      delete state.characters.personaDrafts[id];
+      focusAfterRender = personaId;
+      setCharacterField(id, "persona", undefined);
+    }, { id: "char-" + id + "-persona-reset", class: "btn sm", disabled: entry.persona === undefined })),
+  ];
+
+  return el("section", { class: "card", id: "character-" + id },
+    cardHead(pack.name + " (" + id + ")"),
+    fieldRow({
+      id: voiceId, label: "Voice", desc: "Speech voice for this character.",
+      changed: !same(entry.voice, saved.voice), error: voiceError,
+      control: [voiceControl, el("span", { class: "def", text: "Pack: " + (pack.voice || "none") + ". Default: " + (ttsVoice || "none") + "." })],
+    }),
+    fieldRow({
+      id: "list-add-" + base + ".wake_phrases", label: "Wake phrases", desc: "Replaces the pack's phrases when set.",
+      changed: !same(entry.wake_phrases || [], saved.wake_phrases || []), error: phraseError,
+      control: [phraseControl, el("span", { class: "def", text: "Pack: " + (pack.wake_phrases.length ? pack.wake_phrases.join(", ") : "none") })],
+    }),
+    fieldRow({
+      id: personaId, label: "Personality", desc: "Replaces the pack's persona text when changed.",
+      changed: !same(entry.persona, saved.persona), error: personaError, control: personaControl,
+    }));
 }
 
 /* ---------- wake chime ---------- */
@@ -2117,18 +2236,20 @@ function modelCombobox({ path, value, models, allowSame, common, invalid }) {
 }
 
 // Chips plus an add box for a list of strings, such as allowed hosts.
-function listEditor(path, items, errors) {
+// opts.commit replaces the default draft edit; opts.emptyText replaces the text shown for an empty list.
+function listEditor(path, items, errors, opts = {}) {
   const g = state.general;
   const addId = "list-add-" + path;
   const draftText = g.listDrafts[path] || "";
   const badIndexes = new Set(errors.map((e) => e.path.slice(path.length + 1).split(".")[0]).filter((k) => /^\d+$/.test(k)).map(Number));
+  const commit = opts.commit || ((list) => editDraft(path, list.length || getAt(state.saved, path) !== undefined ? list : undefined));
   const add = () => {
     const v = (g.listDrafts[path] || "").trim();
     if (!v) return;
     g.listDrafts[path] = "";
     focusAfterRender = addId;
     if (items.includes(v)) { render(); return; }
-    editDraft(path, items.concat([v]));
+    commit(items.concat([v]));
   };
   return [
     items.length ? el("div", { class: "chips" }, items.map((item, i) => el("span", { class: "chip" + (badIndexes.has(i) ? " bad" : "") },
@@ -2138,9 +2259,9 @@ function listEditor(path, items, errors) {
         onclick: () => {
           const rest = items.filter((_, j) => j !== i);
           focusAfterRender = addId;
-          editDraft(path, rest.length || getAt(state.saved, path) !== undefined ? rest : undefined);
+          commit(rest);
         },
-      }, "Remove")))) : el("span", { class: "muted", text: "None. Only IP addresses and localhost are accepted." }),
+      }, "Remove")))) : el("span", { class: "muted", text: opts.emptyText || "None. Only IP addresses and localhost are accepted." }),
     el("div", { class: "inline-add" },
       el("input", {
         id: addId, class: "input mono", type: "text", spellcheck: "false", autocomplete: "off",
@@ -4214,6 +4335,7 @@ function renderDebug() {
 const SECTION_RENDERERS = {
   overview: renderOverview,
   general: renderGeneral,
+  characters: renderCharacters,
   mcp: renderMcp,
   home_assistant: renderHomeAssistant,
   secrets: renderSecrets,

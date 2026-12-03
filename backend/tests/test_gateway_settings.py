@@ -9,6 +9,7 @@ import httpx2
 import pytest
 import yaml
 from conftest import (
+    EXAMPLES,
     VALID,
     OAuthMcp,
     app_client,
@@ -104,7 +105,16 @@ def test_get_settings_shape(tmp_path):
         assert "mcpServers" in body["schema"]["properties"]
         assert body["servers"] == []
         assert {t["server"] for t in body["tools"]} == {"built-in"}
-        assert body["characters"] == [{"id": "default", "name": "Nova"}]
+        (pack,) = body["characters"]
+        assert (pack["id"], pack["name"], pack["voice"]) == ("default", "Nova", None)
+        assert pack["wake_phrases"] == ["hey nova"]
+        assert (
+            pack["persona"].strip()
+            and pack["persona"]
+            == (EXAMPLES / "characters" / "default" / "persona.md")
+            .read_text(encoding="utf-8")
+            .strip()
+        )
         assert "Europe/Berlin" in body["timezones"]
         assert body["timezones"] == sorted(body["timezones"])
 
@@ -164,6 +174,24 @@ def test_put_config_writes_yaml_and_reloads(tmp_path):
         body = r.json()
         assert set(body) == SETTINGS_KEYS
         assert body["config"] == data and body["errors"] == []
+
+
+def test_put_config_keeps_characters_when_saving_other_settings(tmp_path):
+    characters = {
+        "default": {"voice": "alloy", "persona": "Be brief."},
+        "gone": {"wake_phrases": ["hey gone"]},
+    }
+    client, paths = app_client_with_paths(tmp_path, FakeLLM([]))
+    with client:
+        data = config_data(characters=characters)
+        assert client.put("/api/settings/config", json={"config": data}).status_code == 200
+        body = client.get("/api/settings").json()
+        assert body["config"]["characters"] == characters
+        changed = {**body["config"], "session": {"idle_timeout_minutes": 7}}
+        r = client.put("/api/settings/config", json={"config": changed})
+        assert r.status_code == 200
+        assert r.json()["config"]["characters"] == characters
+        assert yaml.safe_load(paths.config.read_text())["characters"] == characters
 
 
 def test_put_config_round_trips_media_player(tmp_path, monkeypatch):

@@ -297,9 +297,15 @@ def server_entries(
     return entries
 
 
-def character_entries(characters_dir: Path) -> list[dict[str, str]]:
+def character_entries(characters_dir: Path) -> list[dict[str, Any]]:
     return [
-        {"id": character.id, "name": character.name}
+        {
+            "id": character.id,
+            "name": character.name,
+            "voice": character.voice,
+            "wake_phrases": list(character.wake_phrases),
+            "persona": character.persona,
+        }
         for character in installed_characters(characters_dir)
     ]
 

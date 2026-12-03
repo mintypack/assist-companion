@@ -142,7 +142,7 @@ async def validate(
                 FieldError(
                     "character",
                     f"{character.name} has no wake phrases; "
-                    "add some to the character pack or in settings",
+                    "add some to the character pack or under Characters in settings",
                 )
             )
     errors += _secret_errors(config, secrets)
