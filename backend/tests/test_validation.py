@@ -185,3 +185,19 @@ async def test_validate_reports_missing_tts_secret(tmp_path: Path) -> None:
     assert {e["path"]: e["message"] for e in result["errors"]}[
         "tts.api_key"
     ] == "secret B is not set"
+
+
+@pytest.mark.anyio
+async def test_validate_rejects_active_character_without_phrases(tmp_path: Path) -> None:
+    pack = tmp_path / "chars" / "quiet"
+    pack.mkdir(parents=True)
+    (pack / "character.yaml").write_text("name: Quiet\n")
+    (pack / "persona.md").write_text("You are quiet.")
+    data = {"llm": LLM, "character": "quiet"}
+    result = await validate(data, secrets(tmp_path), tmp_path / "chars", tmp_path / "oauth", False)
+    assert [e["path"] for e in result["errors"]] == ["character"]
+    assert "no wake phrases" in result["errors"][0]["message"]
+
+    data["characters"] = {"quiet": {"wake_phrases": ["hey quiet"]}}
+    result = await validate(data, secrets(tmp_path), tmp_path / "chars", tmp_path / "oauth", False)
+    assert result["errors"] == []

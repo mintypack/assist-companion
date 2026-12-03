@@ -3,8 +3,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from companion.character import Live2DAvatar, SpriteAvatar, load_character
-from companion.config import ConfigError
+from companion.character import (
+    Character,
+    Live2DAvatar,
+    SpriteAvatar,
+    load_character,
+    resolve_character,
+)
+from companion.config import Config, ConfigError, validate_config_data
 
 
 def make_pack(tmp_path: Path, spec: dict) -> Path:
@@ -122,3 +128,53 @@ def test_character_bad_wake_phrases(tmp_path: Path, phrases: list[str]) -> None:
     chars = make_pack(tmp_path, {"name": "C", "wake_phrases": phrases})
     with pytest.raises(ConfigError, match="wake_phrases"):
         load_character(chars, "c")
+
+
+def resolved(chars: Path, override: dict | None) -> Character:
+    data: dict = {"llm": {"base_url": "http://x", "model": "m", "api_key": "k"}, "character": "c"}
+    if override is not None:
+        data["characters"] = {"c": override}
+    config, errors = validate_config_data(data)
+    assert config is not None, errors
+    assert isinstance(config, Config)
+    return resolve_character(chars, config)
+
+
+def pack_with_voice(tmp_path: Path) -> Path:
+    return make_pack(tmp_path, {"name": "C", "voice": "pack_voice", "wake_phrases": ["hey pack"]})
+
+
+def test_override_voice_wins(tmp_path: Path) -> None:
+    character = resolved(pack_with_voice(tmp_path), {"voice": "mine"})
+    assert character.voice == "mine"
+
+
+def test_pack_voice_when_no_override(tmp_path: Path) -> None:
+    chars = pack_with_voice(tmp_path)
+    assert resolved(chars, None).voice == "pack_voice"
+    assert resolved(chars, {}).voice == "pack_voice"
+
+
+def test_no_voice_anywhere_is_none(tmp_path: Path) -> None:
+    chars = make_pack(tmp_path, {"name": "C"})
+    assert resolved(chars, {}).voice is None
+
+
+def test_override_persona_wins(tmp_path: Path) -> None:
+    character = resolved(pack_with_voice(tmp_path), {"persona": "  You are custom.\n"})
+    assert character.persona == "You are custom."
+
+
+def test_blank_persona_uses_pack(tmp_path: Path) -> None:
+    character = resolved(pack_with_voice(tmp_path), {"persona": "  \n"})
+    assert character.persona == "You are C."
+
+
+def test_empty_wake_phrases_use_pack(tmp_path: Path) -> None:
+    character = resolved(pack_with_voice(tmp_path), {"wake_phrases": []})
+    assert character.wake_phrases == ("hey pack",)
+
+
+def test_override_wake_phrases_win(tmp_path: Path) -> None:
+    character = resolved(pack_with_voice(tmp_path), {"wake_phrases": ["Okay Mine"]})
+    assert character.wake_phrases == ("okay mine",)

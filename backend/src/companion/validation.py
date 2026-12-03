@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from companion.character import load_character
+from companion.character import resolve_character
 from companion.config import (
     HOME_ASSISTANT_ID,
     Config,
@@ -133,9 +133,18 @@ async def validate(
     if config is None:
         return {"errors": [asdict(e) for e in errors], "servers": []}
     try:
-        load_character(characters_dir, config.character)
+        character = resolve_character(characters_dir, config)
     except ConfigError as exc:
         errors.append(FieldError("character", str(exc)))
+    else:
+        if not character.wake_phrases:
+            errors.append(
+                FieldError(
+                    "character",
+                    f"{character.name} has no wake phrases; "
+                    "add some to the character pack or in settings",
+                )
+            )
     errors += _secret_errors(config, secrets)
     results: list[ProbeResult] = []
     if probe:

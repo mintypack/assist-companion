@@ -17,7 +17,7 @@ from companion.agent import (
     TurnError,
 )
 from companion.cards import CardBoard, card_message
-from companion.character import Character, load_character
+from companion.character import Character, resolve_character
 from companion.config import HA_TOKEN_SECRET, Config, ConfigError, load_config
 from companion.cues import NEUTRAL, Chunk, Segment, SpeechChunker
 from companion.debug import DebugLog, make_redactor
@@ -729,7 +729,7 @@ class Runtime:
             loaded_at = datetime.now(UTC)
             # Parse the secrets file now so a broken file is reported at startup
             secrets.file_names()
-            character = load_character(paths.characters, config.character)
+            character = resolve_character(paths.characters, config)
             llm = llm_factory(config, secrets)
             synthesizer = synth_factory(config, secrets, character)
             transcriber = stt_factory(config, secrets)

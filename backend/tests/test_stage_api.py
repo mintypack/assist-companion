@@ -154,8 +154,8 @@ def test_stage_character_wake_from_pack(tmp_path: Path) -> None:
     assert body["wake"] == [{"text": "hey nova", "tokens": "▁HE Y ▁NO V A"}]
 
 
-def test_stage_character_wake_config_override(tmp_path: Path) -> None:
-    config = VALID + "wake_phrases: [Okay Nova]\n"
+def test_stage_wake_uses_resolved_phrases(tmp_path: Path) -> None:
+    config = VALID + "characters:\n  default:\n    wake_phrases: [Okay Nova]\n"
     client, _ = stage_client(tmp_path, config)
     with client:
         body = client.get("/api/stage/character").json()

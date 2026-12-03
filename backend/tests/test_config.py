@@ -441,18 +441,30 @@ def test_secret_fields_include_speech_keys() -> None:
     assert ("tts.api_key", "${B}") in fields
 
 
-def test_wake_phrases_normalized():
-    cfg = parse_config(minimal(extra={"wake_phrases": ["Hey Nova"]}))
-    assert cfg.wake_phrases == ["hey nova"]
-
-
-def test_wake_phrases_default_empty():
-    assert parse_config(minimal()).wake_phrases == []
-
-
-def test_too_many_wake_phrases_rejected():
+def test_top_level_wake_phrases_rejected():
     with pytest.raises(ConfigError, match="wake_phrases"):
-        parse_config(minimal(extra={"wake_phrases": ["a", "b", "c", "d", "e", "f"]}))
+        parse_config(minimal(extra={"wake_phrases": ["hey nova"]}))
+
+
+def test_override_wake_phrases_normalized():
+    cfg = parse_config(minimal(extra={"characters": {"c": {"wake_phrases": ["Hey Nova"]}}}))
+    assert cfg.characters["c"].wake_phrases == ["hey nova"]
+
+
+def test_too_many_override_wake_phrases_rejected():
+    phrases = ["a", "b", "c", "d", "e", "f"]
+    with pytest.raises(ConfigError, match=r"characters\.c\.wake_phrases"):
+        parse_config(minimal(extra={"characters": {"c": {"wake_phrases": phrases}}}))
+
+
+def test_persona_over_4000_rejected():
+    with pytest.raises(ConfigError, match=r"characters\.c\.persona"):
+        parse_config(minimal(extra={"characters": {"c": {"persona": "x" * 4001}}}))
+
+
+def test_persona_at_4000_accepted():
+    cfg = parse_config(minimal(extra={"characters": {"c": {"persona": "x" * 4000}}}))
+    assert cfg.characters["c"].persona == "x" * 4000
 
 
 HA_SECTION = {"url": "http://ha.local:8123/api/mcp/", "always": ["HassTurnOn"]}

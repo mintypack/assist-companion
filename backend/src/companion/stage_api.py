@@ -127,7 +127,6 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
             avatar = character.avatar.model_dump()
             key = "sheet" if character.avatar.kind == "sprites" else "model"
             avatar[key] = f"/characters/{character.id}/avatar/{avatar[key]}"
-        phrases = runtime.config.wake_phrases or list(character.wake_phrases)
         chime = current_chime(holder.paths.data)
         return JSONResponse(
             {
@@ -135,7 +134,10 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
                 "name": character.name,
                 "emotions": list(character.emotions),
                 "avatar": avatar,
-                "wake": [{"text": phrase, "tokens": to_tokens(phrase)} for phrase in phrases],
+                "wake": [
+                    {"text": phrase, "tokens": to_tokens(phrase)}
+                    for phrase in character.wake_phrases
+                ],
                 "chime": {"url": "/chime", "version": chime.version} if chime else None,
             }
         )

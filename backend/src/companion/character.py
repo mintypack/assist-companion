@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
@@ -12,7 +12,7 @@ from pydantic import (
     field_validator,
 )
 
-from companion.config import ConfigError
+from companion.config import Config, ConfigError
 from companion.wake import WakePhrase, check_phrases
 
 FramingName = Literal["full", "knees", "bust"]
@@ -156,4 +156,20 @@ def load_character(characters_dir: Path, character_id: str) -> Character:
         emotions=tuple(fields.emotions),
         avatar=fields.avatar,
         wake_phrases=tuple(fields.wake_phrases),
+    )
+
+
+def resolve_character(characters_dir: Path, config: Config) -> Character:
+    """Load the active character pack and apply its overrides from the config."""
+    character = load_character(characters_dir, config.character)
+    override = config.characters.get(config.character)
+    if override is None:
+        return character
+    persona = override.persona.strip() if override.persona is not None else ""
+    voice = override.voice.strip() if override.voice is not None else ""
+    return replace(
+        character,
+        persona=persona or character.persona,
+        voice=voice or character.voice,
+        wake_phrases=tuple(override.wake_phrases) or character.wake_phrases,
     )

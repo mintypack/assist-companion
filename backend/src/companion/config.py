@@ -377,21 +377,34 @@ def server_id_problem(server_id: str) -> str | None:
     return None
 
 
+class CharacterOverride(_Strict):
+    voice: str | None = Field(
+        default=None, description="Voice for this character, replacing the pack's."
+    )
+    wake_phrases: list[WakePhrase] = Field(
+        default_factory=list,
+        description="Wake phrases for this character, replacing the pack's. Empty uses the pack's.",
+    )
+    persona: str | None = Field(
+        default=None,
+        max_length=4000,
+        description="Personality text replacing the pack's persona. Blank uses the pack's.",
+    )
+
+    _check_wake_phrases = field_validator("wake_phrases")(check_phrases)
+
+
 class Config(_Strict):
     model_config = ConfigDict(extra="forbid", validate_by_alias=True, serialize_by_alias=True)
 
     llm: LLMConfig = Field(description="Language model connection.")
-    character: str = Field(
-        default="default", description="Name of the character pack used for the persona."
-    )
+    character: str = Field(default="default", description="Id of the active character pack.")
     timezone: str = Field(
         default="UTC", description="IANA timezone used for dates given to the model."
     )
-    wake_phrases: list[WakePhrase] = Field(
-        default_factory=list,
-        description=(
-            "Wake phrases for every tablet, replacing the character pack's. Empty uses the pack's."
-        ),
+    characters: dict[str, CharacterOverride] = Field(
+        default_factory=dict,
+        description="Per-character overrides keyed by character pack id.",
     )
     stt: SttConfig | None = Field(
         default=None, description="Speech to text endpoint. Voice input is off when unset."
@@ -433,8 +446,6 @@ class Config(_Strict):
         except (KeyError, ValueError, OSError) as exc:
             raise ValueError(f"unknown timezone {value!r}") from exc
         return value
-
-    _check_wake_phrases = field_validator("wake_phrases")(check_phrases)
 
     @field_validator("mcp_servers")
     @classmethod
