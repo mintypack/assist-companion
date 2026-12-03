@@ -69,7 +69,7 @@ class ToolRegistry:
         loaded = set(self._loaded)
         return [spec for name, spec in self._specs.items() if name not in loaded]
 
-    def openai_tools(self) -> list[dict[str, Any]]:
+    def openai_tools(self, hidden: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
         return [
             {
                 "type": "function",
@@ -80,6 +80,7 @@ class ToolRegistry:
                 },
             }
             for spec in self.loaded_specs()
+            if spec.name not in hidden
         ]
 
     def search(self, query: str, limit: int = 5) -> list[ToolSpec]:

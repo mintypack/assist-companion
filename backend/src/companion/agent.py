@@ -1,10 +1,14 @@
+import re
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+import openai
+
 from companion.context import compact, estimate_tokens
 from companion.llm import Completion, LLMClient, StreamItem, TextDelta
+from companion.look import PHOTO_PLACEHOLDER, is_photo_message
 from companion.registry import ToolRegistry
 
 SUMMARIZE_PROMPT = (
@@ -15,6 +19,10 @@ SUMMARIZE_PROMPT = (
 TOO_MANY_STEPS = "I stopped after too many tool steps."
 CANCELLED_RESULT = "Error: cancelled"
 NO_COMPLETION = "LLM stream ended without a completion"
+IMAGES_REFUSED_NOTE = "[The photos could not be sent: the current model does not accept images]"
+# Provider statuses that may mean the request with photos was refused; retried once without them
+PHOTO_REJECT_STATUSES = frozenset({400, 404, 413, 415, 422})
+IMAGE_ERROR = re.compile(r"image|vision|multimodal", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -66,6 +74,7 @@ class Conversation(Protocol):
     history: list[dict[str, Any]]
     note: str
     registry: ToolRegistry
+    images_refused: bool
 
     def system_prompt(self) -> str: ...
 
@@ -132,6 +141,23 @@ def fill_missing_tool_results(conv: Conversation) -> None:
             conv.add({"role": "tool", "tool_call_id": call["id"], "content": CANCELLED_RESULT})
 
 
+def replace_photos(history: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """Copy history with every photo message replaced by a text user message."""
+    return [
+        {"role": "user", "content": text} if is_photo_message(message) else message
+        for message in history
+    ]
+
+
+def photo_rejection(exc: Exception) -> tuple[str, bool] | None:
+    """The note for an error that may be a refusal of photos, and whether it names images."""
+    if not isinstance(exc, openai.APIStatusError) or exc.status_code not in PHOTO_REJECT_STATUSES:
+        return None
+    if IMAGE_ERROR.search(str(exc)):
+        return IMAGES_REFUSED_NOTE, True
+    return f"[The photos could not be sent: {exc.status_code} from the model provider]", False
+
+
 async def close_stream(stream: AsyncIterator[StreamItem]) -> None:
     aclose = getattr(stream, "aclose", None)
     if aclose is not None:
@@ -169,42 +195,65 @@ class Agent:
             conv.replace_history(history, note)
 
     async def run_turn(
-        self, conv: Conversation, text: str, recorder: TurnRecorder | None = None
+        self,
+        conv: Conversation,
+        text: str,
+        recorder: TurnRecorder | None = None,
+        *,
+        hidden: frozenset[str] = frozenset(),
+        photos: Callable[[], dict[str, Any] | None] | None = None,
     ) -> AsyncGenerator[AgentEvent]:
         conv.add({"role": "user", "content": text})
         partial: list[str] = []
         replied = False
+        photo_retried = False
         try:
             for _ in range(self.max_tool_rounds):
                 partial = []
                 replied = False
-                tools = conv.registry.openai_tools()
+                tools = conv.registry.openai_tools(hidden)
                 await self.compact_history(conv, tools)
                 system = {"role": "system", "content": conv.system_prompt()}
-                if recorder is not None:
-                    recorder.round(conv.prompt_parts(), list(conv.history), tools)
                 completion: Completion | None = None
-                stream = self.llm.stream([system, *conv.history], tools)
-                try:
-                    async for item in stream:
-                        if isinstance(item, TextDelta):
-                            partial.append(item.text)
-                            yield ReplyDelta(item.text)
-                        else:
-                            completion = item
-                except Exception as exc:
-                    message = str(exc) or type(exc).__name__
-                    if partial:
-                        conv.add({"role": "assistant", "content": "".join(partial)})
-                        replied = True
+                while True:
                     if recorder is not None:
+                        history = replace_photos(conv.history, PHOTO_PLACEHOLDER)
+                        recorder.round(conv.prompt_parts(), history, tools)
+                    stream = self.llm.stream([system, *conv.history], tools)
+                    try:
+                        async for item in stream:
+                            if isinstance(item, TextDelta):
+                                partial.append(item.text)
+                                yield ReplyDelta(item.text)
+                            else:
+                                completion = item
+                        break
+                    except Exception as exc:
+                        rejection = photo_rejection(exc)
+                        if (
+                            rejection is not None
+                            and not photo_retried
+                            and not partial
+                            and any(is_photo_message(m) for m in conv.history)
+                        ):
+                            photo_retried = True
+                            note, refused = rejection
+                            conv.replace_history(replace_photos(conv.history, note), conv.note)
+                            if refused:
+                                conv.images_refused = True
+                            continue
+                        message = str(exc) or type(exc).__name__
                         if partial:
-                            recorder.reply("".join(partial))
-                        recorder.error(message)
-                    yield TurnError(message)
-                    return
-                finally:
-                    await close_stream(stream)
+                            conv.add({"role": "assistant", "content": "".join(partial)})
+                            replied = True
+                        if recorder is not None:
+                            if partial:
+                                recorder.reply("".join(partial))
+                            recorder.error(message)
+                        yield TurnError(message)
+                        return
+                    finally:
+                        await close_stream(stream)
                 if completion is None:
                     if recorder is not None:
                         recorder.error(NO_COMPLETION)
@@ -228,6 +277,9 @@ class Agent:
                         recorder.tool_call(call.name, call.arguments, result, duration_ms, ok)
                     conv.add({"role": "tool", "tool_call_id": call.id, "content": result})
                     yield ToolFinished(call.name, ok=ok)
+                photo_message = photos() if photos is not None else None
+                if photo_message is not None:
+                    conv.add(photo_message)
 
             partial = []
             conv.add({"role": "assistant", "content": TOO_MANY_STEPS})
@@ -241,5 +293,7 @@ class Agent:
                 if recorder is not None:
                     recorder.reply("".join(partial))
             fill_missing_tool_results(conv)
+            if any(is_photo_message(m) for m in conv.history):
+                conv.replace_history(replace_photos(conv.history, PHOTO_PLACEHOLDER), conv.note)
             if recorder is not None:
                 recorder.done()

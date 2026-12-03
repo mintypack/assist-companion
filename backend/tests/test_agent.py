@@ -2,6 +2,8 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx2
+import openai
 import pytest
 from fakes import FakeLLM, Pause
 
@@ -18,6 +20,7 @@ from companion.agent import (
 )
 from companion.builtin_tools import tool_search_tool
 from companion.llm import Completion, TextDelta, ToolCall
+from companion.look import PHOTO_PLACEHOLDER
 from companion.registry import ToolRegistry, ToolSpec
 
 EMPTY_SCHEMA = {"type": "object", "properties": {}}
@@ -28,6 +31,7 @@ class FakeConversation:
     registry: ToolRegistry
     history: list[dict[str, Any]] = field(default_factory=list)
     note: str = ""
+    images_refused: bool = False
     replaced: list[tuple[list[dict[str, Any]], str]] = field(default_factory=list)
 
     def system_prompt(self) -> str:
@@ -372,3 +376,167 @@ def test_render_for_summary_skips_reasoning():
     text = render_for_summary(messages)
     assert "think" not in text and "secret thought" not in text and "sig" not in text
     assert text.splitlines() == ["user: go", "assistant called echo({})", "assistant: ok"]
+
+
+PHOTO_MESSAGE: dict[str, Any] = {
+    "role": "user",
+    "content": [
+        {"type": "text", "text": "[Photos from the look tool: front]"},
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+    ],
+}
+IMAGES_NOTE = "[The photos could not be sent: the current model does not accept images]"
+
+
+def status_error(status: int, message: str) -> openai.APIStatusError:
+    request = httpx2.Request("POST", "http://llm.test")
+    return openai.APIStatusError(
+        message, response=httpx2.Response(status, request=request), body=None
+    )
+
+
+def photos_once() -> Any:
+    sent: list[bool] = []
+
+    def photos() -> dict[str, Any] | None:
+        if sent:
+            return None
+        sent.append(True)
+        return PHOTO_MESSAGE
+
+    return photos
+
+
+def has_image(messages: list[dict[str, Any]]) -> bool:
+    return any(isinstance(m.get("content"), list) for m in messages)
+
+
+def tool_round() -> list[Any]:
+    return [Completion("", [ToolCall("t1", "echo", "{}")])]
+
+
+@pytest.mark.anyio
+async def test_hidden_tool_not_offered():
+    async def look(arguments: dict[str, Any]) -> str:
+        return "looked"
+
+    c = conv()
+    c.registry.register(ToolSpec("look", "Look.", EMPTY_SCHEMA, look, "builtin"), loaded=True)
+    llm = FakeLLM([[Completion("ok", [])]])
+    _ = [e async for e in Agent(llm, 24000).run_turn(c, "hi", hidden=frozenset({"look"}))]
+    assert tool_names(llm.stream_calls[0][1]) == {"echo"}
+
+
+@pytest.mark.anyio
+async def test_photo_message_follows_tool_results():
+    llm = FakeLLM([tool_round(), [Completion("I see a cup", [])]])
+    c = conv()
+    _ = [e async for e in Agent(llm, 24000).run_turn(c, "look", photos=photos_once())]
+    messages = llm.stream_calls[1][0]
+    assert messages[-2]["role"] == "tool"
+    assert messages[-1] == PHOTO_MESSAGE
+
+
+@pytest.mark.anyio
+async def test_photos_removed_after_turn():
+    llm = FakeLLM([tool_round(), [Completion("I see a cup", [])]])
+    c = conv()
+    events = [e async for e in Agent(llm, 24000).run_turn(c, "look", photos=photos_once())]
+    assert events[-1] == TurnDone()
+    assert not has_image(c.history)
+    assert {"role": "user", "content": PHOTO_PLACEHOLDER} in c.history
+    assert c.history[-1] == {"role": "assistant", "content": "I see a cup"}
+
+
+@pytest.mark.anyio
+async def test_image_rejection_retries_without_photos_and_refuses():
+    error = status_error(404, "No endpoints found that support image input")
+    llm = FakeLLM([tool_round(), [error], [Completion("I cannot see", [])]])
+    c = conv()
+    events = [e async for e in Agent(llm, 24000).run_turn(c, "look", photos=photos_once())]
+    assert events[-1] == TurnDone()
+    assert len(llm.stream_calls) == 3
+    assert has_image(llm.stream_calls[1][0])
+    retried = llm.stream_calls[2][0]
+    assert not has_image(retried)
+    assert retried[-1] == {"role": "user", "content": IMAGES_NOTE}
+    assert c.images_refused is True
+
+
+@pytest.mark.anyio
+async def test_other_400_retries_and_keeps_tool():
+    error = status_error(400, "Request too large")
+    llm = FakeLLM([tool_round(), [error], [Completion("Too big", [])]])
+    c = conv()
+    events = [e async for e in Agent(llm, 24000).run_turn(c, "look", photos=photos_once())]
+    assert events[-1] == TurnDone()
+    retried = llm.stream_calls[2][0]
+    assert retried[-1] == {
+        "role": "user",
+        "content": "[The photos could not be sent: 400 from the model provider]",
+    }
+    assert c.images_refused is False
+
+
+@pytest.mark.anyio
+async def test_429_is_a_turn_error():
+    error = status_error(429, "Rate limited")
+    llm = FakeLLM([tool_round(), [error]])
+    c = conv()
+    events = [e async for e in Agent(llm, 24000).run_turn(c, "look", photos=photos_once())]
+    assert isinstance(events[-1], TurnError)
+    assert len(llm.stream_calls) == 2
+    assert c.images_refused is False
+    assert not has_image(c.history)
+    assert {"role": "user", "content": PHOTO_PLACEHOLDER} in c.history
+
+
+@pytest.mark.anyio
+async def test_second_rejection_is_a_turn_error():
+    error = status_error(404, "No endpoints found that support image input")
+    llm = FakeLLM([tool_round(), [error], [status_error(400, "bad")]])
+    c = conv()
+    events = [e async for e in Agent(llm, 24000).run_turn(c, "look", photos=photos_once())]
+    assert isinstance(events[-1], TurnError)
+    assert len(llm.stream_calls) == 3
+
+
+@pytest.mark.anyio
+async def test_rejection_without_photos_is_a_turn_error():
+    llm = FakeLLM([[status_error(400, "bad request")]])
+    c = conv()
+    events = [e async for e in Agent(llm, 24000).run_turn(c, "hi")]
+    assert isinstance(events[-1], TurnError)
+    assert len(llm.stream_calls) == 1
+
+
+@pytest.mark.anyio
+async def test_cancel_removes_photos():
+    gate = asyncio.Event()
+    llm = FakeLLM([tool_round(), [Pause(gate), Completion("never", [])]])
+    c = conv()
+
+    async def consume():
+        async for _ in Agent(llm, 24000).run_turn(c, "look", photos=photos_once()):
+            pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0.05)
+    assert has_image(llm.stream_calls[1][0])
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not has_image(c.history)
+    assert {"role": "user", "content": PHOTO_PLACEHOLDER} in c.history
+
+
+@pytest.mark.anyio
+async def test_debug_round_has_no_photo_data():
+    llm = FakeLLM([tool_round(), [Completion("I see a cup", [])]])
+    c = conv()
+    recorder = FakeRecorder()
+    turn = Agent(llm, 24000).run_turn(c, "look", recorder, photos=photos_once())
+    _ = [e async for e in turn]
+    history = recorder.rounds[1][1]
+    assert not has_image(history)
+    assert history[-1] == {"role": "user", "content": PHOTO_PLACEHOLDER}

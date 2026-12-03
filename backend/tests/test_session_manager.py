@@ -10,6 +10,7 @@ from fakes import FakeLLM
 
 from companion.character import Character
 from companion.config import Config, LLMConfig, McpServerConfig
+from companion.look import PHOTO_PLACEHOLDER
 from companion.mcp_manager import McpTool, ServerStatus, ToolInfo
 from companion.media import MediaService
 from companion.memory import MemoryStore
@@ -653,3 +654,18 @@ def test_stamped_note_still_counts_as_note(tmp_path):
     assert s.history[-1]["content"].startswith("Sent Fri 2026-11-27 12:00\n")
     assert s.has_reminder_notes() is True
     assert s.has_user_turns() is False
+
+
+def test_photo_message_not_stored_in_transcript(tmp_path):
+    m = manager(tmp_path, FakeLLM([]))
+    s = m.current()
+    photo = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "[Photos from the look tool: front]"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+        ],
+    }
+    s.add(photo)
+    assert s.history[-1] == photo
+    assert m.store.read(s.id) == [{"role": "user", "content": PHOTO_PLACEHOLDER}]

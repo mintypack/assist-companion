@@ -10,6 +10,7 @@ from companion.cards import CardBoard, show_card_tool
 from companion.character import Character
 from companion.config import Config
 from companion.llm import LLMClient
+from companion.look import PHOTO_PLACEHOLDER, is_photo_message
 from companion.mcp_manager import McpTool, ServerStatus
 from companion.media import MediaService
 from companion.memory import MemorySnapshot, MemoryStore
@@ -115,6 +116,8 @@ class Session:
         self.history: list[dict[str, Any]] = []
         self.note = ""
         self.registry = registry
+        # Set when the model refused photos; look is not offered again in this session
+        self.images_refused = False
         self._character = character
         self._memory = memory
         self._summaries = summaries
@@ -152,7 +155,9 @@ class Session:
         if message.get("role") == "user" and isinstance(content, str) and not is_stamped(content):
             message = {**message, "content": stamp(content, now.astimezone(self._tz))}
         self.history.append(message)
-        self._store.append(self.id, message, now)
+        # Photos stay out of the transcript file
+        stored = {**message, "content": PHOTO_PLACEHOLDER} if is_photo_message(message) else message
+        self._store.append(self.id, stored, now)
         self.last_active = now
         if message.get("role") == "user":
             if is_reminder_note(message.get("content")):
