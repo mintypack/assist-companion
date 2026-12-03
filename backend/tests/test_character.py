@@ -7,6 +7,7 @@ from companion.character import (
     Character,
     Live2DAvatar,
     SpriteAvatar,
+    VrmAvatar,
     load_character,
     resolve_character,
 )
@@ -178,3 +179,40 @@ def test_empty_wake_phrases_use_pack(tmp_path: Path) -> None:
 def test_override_wake_phrases_win(tmp_path: Path) -> None:
     character = resolved(pack_with_voice(tmp_path), {"wake_phrases": ["Okay Mine"]})
     assert character.wake_phrases == ("okay mine",)
+
+
+VRM_AVATAR = {
+    "kind": "vrm",
+    "model": "m.vrm",
+    "states": {"listening": {"animation": "lean.vrma"}},
+    "emotions": {"joy": {"expression": "happy", "animation": "a/wave.vrma"}},
+    "framing": {"portrait": "bust"},
+}
+
+
+def test_character_vrm_avatar(tmp_path: Path) -> None:
+    chars = make_pack(tmp_path, {"name": "C", "avatar": VRM_AVATAR})
+    avatar = load_character(chars, "c").avatar
+    assert isinstance(avatar, VrmAvatar)
+    assert avatar.model == "m.vrm"
+    assert avatar.states["listening"].animation == "lean.vrma"
+    assert avatar.states["listening"].expression is None
+    assert avatar.emotions["joy"].expression == "happy"
+    assert avatar.emotions["joy"].animation == "a/wave.vrma"
+    assert (avatar.framing.landscape, avatar.framing.portrait) == ("full", "bust")
+
+
+@pytest.mark.parametrize(
+    "avatar",
+    [
+        {"kind": "vrm", "model": "../x.vrm"},
+        {"kind": "vrm", "model": "m.vrm", "states": {"dancing": {}}},
+        {"kind": "vrm", "model": "m.vrm", "framing": {"knees": 0.8}},
+        {"kind": "vrm", "model": "m.vrm", "emotions": {"joy": {"animation": "/abs.vrma"}}},
+    ],
+)
+def test_character_vrm_rejects_bad_fields(tmp_path: Path, avatar: dict) -> None:
+    chars = make_pack(tmp_path, {"name": "C", "avatar": avatar})
+    with pytest.raises(ConfigError, match=r"avatar\.") as info:
+        load_character(chars, "c")
+    assert "avatar.vrm." not in str(info.value)

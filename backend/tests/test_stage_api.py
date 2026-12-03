@@ -118,6 +118,29 @@ def test_stage_character_payload(tmp_path: Path) -> None:
     assert body["avatar"]["sheet"] == "/characters/default/avatar/nova.json"
 
 
+def test_stage_character_vrm_urls(tmp_path: Path) -> None:
+    client, paths = stage_client(tmp_path)
+    avatar = {
+        "kind": "vrm",
+        "model": "m.vrm",
+        "states": {"listening": {"animation": "lean.vrma"}},
+        "emotions": {"joy": {"expression": "happy", "animation": "a/wave.vrma"}},
+    }
+    (paths.characters / "default" / "character.yaml").write_text(
+        yaml.safe_dump({"name": "Nova", "avatar": avatar})
+    )
+    with client:
+        body = client.get("/api/stage/character").json()
+    assert body["avatar"]["model"] == "/characters/default/avatar/m.vrm"
+    assert (
+        body["avatar"]["emotions"]["joy"]["animation"] == "/characters/default/avatar/a/wave.vrma"
+    )
+    assert body["avatar"]["emotions"]["joy"]["expression"] == "happy"
+    assert (
+        body["avatar"]["states"]["listening"]["animation"] == "/characters/default/avatar/lean.vrma"
+    )
+
+
 def test_stage_character_unconfigured(tmp_path: Path) -> None:
     client, _ = stage_client(tmp_path, "llm: {}\n")
     with client:

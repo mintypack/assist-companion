@@ -125,8 +125,14 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
         avatar = None
         if character.avatar is not None:
             avatar = character.avatar.model_dump()
+            base = f"/characters/{character.id}/avatar/"
             key = "sheet" if character.avatar.kind == "sprites" else "model"
-            avatar[key] = f"/characters/{character.id}/avatar/{avatar[key]}"
+            avatar[key] = base + avatar[key]
+            if character.avatar.kind == "vrm":
+                for group in ("states", "emotions"):
+                    for action in avatar[group].values():
+                        if action["animation"] is not None:
+                            action["animation"] = base + action["animation"]
         chime = current_chime(holder.paths.data)
         return JSONResponse(
             {

@@ -63,7 +63,26 @@ class Live2DAvatar(_Forbid):
     framing: Framing = Field(default_factory=Framing)
 
 
-Avatar = Annotated[SpriteAvatar | Live2DAvatar, Field(discriminator="kind")]
+class VrmAction(_Forbid):
+    expression: str | None = None
+    animation: AvatarPath | None = None
+
+
+class VrmFraming(_Forbid):
+    # Cut lines come from the model's bones, so only the choice per orientation is set
+    landscape: FramingName = "full"
+    portrait: FramingName = "full"
+
+
+class VrmAvatar(_Forbid):
+    kind: Literal["vrm"]
+    model: AvatarPath
+    states: dict[VisualState, VrmAction] = Field(default_factory=dict)
+    emotions: dict[str, VrmAction] = Field(default_factory=dict)
+    framing: VrmFraming = Field(default_factory=VrmFraming)
+
+
+Avatar = Annotated[SpriteAvatar | Live2DAvatar | VrmAvatar, Field(discriminator="kind")]
 
 
 class _CharacterSpec(BaseModel):
@@ -118,7 +137,7 @@ def _read(path: Path) -> str:
 def _field_path(loc: tuple[int | str, ...]) -> str:
     # Drop the union tag pydantic inserts after "avatar".
     parts = [str(part) for part in loc]
-    if len(parts) > 1 and parts[0] == "avatar" and parts[1] in ("sprites", "live2d"):
+    if len(parts) > 1 and parts[0] == "avatar" and parts[1] in ("sprites", "live2d", "vrm"):
         del parts[1]
     return ".".join(parts)
 
