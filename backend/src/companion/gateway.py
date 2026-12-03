@@ -327,7 +327,7 @@ class Connection:
                 await scheduler.action(message["id"], message["action"], message.get("minutes", 0))
             return
         if message["type"] == "look_result":
-            look = getattr(self._runtime, "look", None)
+            look = self._runtime.look if self._runtime is not None else None
             if look is not None:
                 look.resolve(self, message)
             return

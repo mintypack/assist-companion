@@ -3,7 +3,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from companion.look import is_photo_message
+from companion.look import is_look_note, is_photo_message
 
 logger = logging.getLogger(__name__)
 
@@ -46,12 +46,16 @@ def estimate_tokens(obj: Any) -> int:
 def split_turns(history: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     """Group messages into turns; a turn starts at a user message.
 
-    Messages before the first user message belong to the first turn. A photo message stays in
-    the turn that took it.
+    Messages before the first user message belong to the first turn. A photo message, or the
+    note that replaced it, stays in the turn that took it.
     """
     turns: list[list[dict[str, Any]]] = []
     for message in history:
-        starts_turn = message.get("role") == "user" and not is_photo_message(message)
+        starts_turn = (
+            message.get("role") == "user"
+            and not is_photo_message(message)
+            and not is_look_note(message)
+        )
         if starts_turn and turns and _has_user(turns[-1]):
             turns.append([])
         if not turns:

@@ -16,6 +16,7 @@ from companion.cards import CardBoard
 from companion.character import load_character
 from companion.config import parse_config
 from companion.llm import Completion, TextDelta, ToolCall
+from companion.look import LookBroker
 from companion.mcp_manager import McpTool, ServerStatus
 from companion.memory import MemoryStore
 from companion.message_time import is_stamped, strip_stamp
@@ -57,8 +58,10 @@ def runner_with(
     synthesizer: Synthesizer | None = None,
     clock: Callable[[], float] | None = None,
     transcriber: Transcriber | None = None,
+    look: LookBroker | None = None,
 ) -> tuple[TurnRunner, list[dict[str, Any]]]:
     paths = write_paths(tmp_path)
+    look = look if look is not None else LookBroker()
     config = parse_config(VALID)
     character = load_character(paths.characters, config.character)
     board = CardBoard()
@@ -71,11 +74,13 @@ def runner_with(
         usage=ToolUsage(paths.data / "tool_usage.json"),
         memory=MemoryStore(paths.data / "memory", 1500, 2500),
         cards=board,
+        look=look,
     )
     runner = TurnRunner(
         Agent(llm, budget_tokens=24000),
         sessions,
         cards=board,
+        look=look,
         emotions=character.emotions,
         synthesizer=synthesizer,
         transcriber=transcriber,
@@ -1396,3 +1401,140 @@ async def test_confirmation_live_while_turn_runs(tmp_path):
     await say(runner, device)
     assert confirm.is_set()
     await proactive
+
+
+def offered(llm: FakeLLM, call: int = 0) -> bool:
+    return any(tool["function"]["name"] == "look" for tool in llm.stream_calls[call][1])
+
+
+def has_photo(messages: list[dict[str, Any]]) -> bool:
+    return any(isinstance(message.get("content"), list) for message in messages)
+
+
+def look_call() -> list[Any]:
+    return [Completion("", [ToolCall("t1", "look", "{}")])]
+
+
+LOOK = {"type": "look", "id": "l1", "countdown_s": 3}
+
+
+@pytest.mark.anyio
+async def test_look_hidden_for_browser_turn(tmp_path):
+    llm = hello_replies(2)
+    runner, msgs = runner_with(tmp_path, llm)
+    browser = FakeClient()
+    runner.subscribe(browser)
+    await runner.submit("hi", browser)
+    await wait_for(lambda: IDLE in browser.messages)
+    await runner.submit("hi")
+    await wait_for(lambda: msgs.count(IDLE) == 2)
+    assert not offered(llm, 0) and not offered(llm, 1)
+
+
+@pytest.mark.anyio
+async def test_look_offered_for_app_with_camera(tmp_path):
+    llm = hello_replies(2)
+    look = LookBroker()
+    runner, _ = runner_with(tmp_path, llm, look=look)
+    app = FakeClient(app=True, camera=True)
+    no_camera = FakeClient(app=True)
+    runner.subscribe(app)
+    runner.subscribe(no_camera)
+    await runner.submit("hi", app)
+    await wait_for(lambda: IDLE in app.messages)
+    assert offered(llm, 0)
+    assert look.device is None
+    await runner.submit("hi", no_camera)
+    await wait_for(lambda: IDLE in no_camera.messages)
+    assert not offered(llm, 1)
+
+
+@pytest.mark.anyio
+async def test_look_hidden_after_camera_turned_off(tmp_path):
+    llm = hello_replies(2)
+    runner, _ = runner_with(tmp_path, llm)
+    app = FakeClient(app=True, camera=True)
+    runner.subscribe(app)
+    await runner.submit("hi", app)
+    await wait_for(lambda: app.messages.count(IDLE) == 1)
+    # A second hello with camera false
+    app.camera = False
+    await runner.submit("hi", app)
+    await wait_for(lambda: app.messages.count(IDLE) == 2)
+    assert offered(llm, 0) and not offered(llm, 1)
+
+
+@pytest.mark.anyio
+async def test_look_hidden_after_images_refused(tmp_path):
+    llm = hello_replies(1)
+    runner, _ = runner_with(tmp_path, llm)
+    runner._sessions.current().images_refused = True
+    app = FakeClient(app=True, camera=True)
+    runner.subscribe(app)
+    await runner.submit("hi", app)
+    await wait_for(lambda: IDLE in app.messages)
+    assert not offered(llm)
+
+
+@pytest.mark.anyio
+async def test_look_hidden_for_proactive_turn(tmp_path):
+    llm = hello_replies(1)
+    runner, _ = runner_with(tmp_path, llm)
+    app = FakeClient(app=True, camera=True)
+    runner.subscribe(app)
+    outcome = await runner.run_proactive("[Reminder] stretch", grace_s=0)
+    assert outcome is not None and outcome.device is app
+    assert not offered(llm)
+
+
+@pytest.mark.anyio
+async def test_cancel_during_look_sends_look_cancel(tmp_path):
+    llm = FakeLLM([look_call()])
+    look = LookBroker(new_id=lambda: "l1")
+    runner, _ = runner_with(tmp_path, llm, look=look)
+    app = FakeClient(app=True, camera=True)
+    runner.subscribe(app)
+    await runner.submit("look at this", app)
+    await wait_for(lambda: LOOK in app.messages)
+    await runner.cancel()
+    assert {"type": "look_cancel", "id": "l1"} in app.messages
+    assert app.messages[-1] == IDLE
+    assert look.device is None
+
+
+@pytest.mark.anyio
+async def test_look_end_to_end_with_fake_device(tmp_path):
+    llm = FakeLLM([look_call(), [TextDelta("A cup."), Completion("A cup.", [])]])
+    look = LookBroker(new_id=lambda: "l1")
+    runner, _ = runner_with(tmp_path, llm, look=look)
+    app = FakeClient(app=True, camera=True)
+    runner.subscribe(app)
+    await runner.submit("look at this", app)
+    await wait_for(lambda: LOOK in app.messages)
+    photos = [{"camera": "front", "jpeg": "AAAA"}, {"camera": "back", "jpeg": "BBBB"}]
+    look.resolve(app, {"type": "look_result", "id": "l1", "photos": photos})
+    await wait_for(lambda: IDLE in app.messages)
+    sent = llm.stream_calls[1][0]
+    assert sent[-2]["content"] == "Took 2 photos: front and back; they follow."
+    assert has_photo(sent[-1:])
+    session = runner._sessions.current()
+    assert not has_photo(session.history)
+    stored = (tmp_path / "data" / "sessions").rglob("*")
+    text = "".join(path.read_text() for path in stored if path.is_file())
+    assert "Took 2 photos" in text and "base64" not in text
+    assert look.device is None
+
+
+@pytest.mark.anyio
+async def test_stale_photos_do_not_attach_to_a_later_turn(tmp_path):
+    get_time: list[Any] = [Completion("", [ToolCall("t1", "get_datetime", "{}")])]
+    llm = FakeLLM([get_time, [Completion("Noon.", [])]])
+    look = LookBroker()
+    runner, _ = runner_with(tmp_path, llm, look=look)
+    look.photos = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}
+    app = FakeClient(app=True, camera=True)
+    runner.subscribe(app)
+    await runner.submit("what time is it", app)
+    await wait_for(lambda: IDLE in app.messages)
+    assert not has_photo(llm.stream_calls[1][0])
+    assert look.take_photo_message() is None

@@ -7,6 +7,8 @@ from companion.registry import ToolSpec
 from companion.voice import Client
 
 PHOTO_PLACEHOLDER = "[Photos from the look tool were here; removed after the turn]"
+# The start of the note that replaces photos the model provider refused
+PHOTOS_NOT_SENT = "[The photos could not be sent"
 NO_CAMERA = "There is no camera on this device."
 NO_ANSWER = "The camera did not answer."
 ALREADY_LOOKING = "Already looking."
@@ -26,6 +28,14 @@ def is_photo_message(message: dict[str, Any]) -> bool:
     if message.get("role") != "user" or not isinstance(content, list):
         return False
     return any(isinstance(part, dict) and part.get("type") == "image_url" for part in content)
+
+
+def is_look_note(message: dict[str, Any]) -> bool:
+    """Whether message is the text note that took the place of a photo message."""
+    content = message.get("content")
+    if message.get("role") != "user" or not isinstance(content, str):
+        return False
+    return content == PHOTO_PLACEHOLDER or content.startswith(PHOTOS_NOT_SENT)
 
 
 def new_look_id() -> str:

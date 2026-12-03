@@ -710,7 +710,32 @@ async def test_look_result_goes_to_the_broker():
     assert broker.calls[0][1]["id"] == "l1"
     connection._runtime = cast(Any, SimpleNamespace(look=None))
     await connection.handle(look_result())
+    connection._runtime = None
+    await connection.handle(look_result())
     assert len(broker.calls) == 1
+
+
+def test_look_over_websocket(tmp_path):
+    llm = FakeLLM(
+        [
+            [Completion("", [ToolCall("t1", "look", "{}")])],
+            [TextDelta("A cup."), Completion("A cup.", [])],
+        ]
+    )
+    with app_client(tmp_path, llm) as client, client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json() == IDLE
+        ws.send_json({"type": "hello", "stage": True, "app": True, "camera": True})
+        assert ws.receive_json()["type"] == "notice"
+        ws.send_json({"type": "text", "text": "look at this"})
+        while (message := ws.receive_json())["type"] != "look":
+            pass
+        assert message["countdown_s"] == 3
+        photos = [{"camera": "front", "jpeg": "AAAA"}]
+        ws.send_json({"type": "look_result", "id": message["id"], "photos": photos})
+        receive_until_idle(ws)
+    sent = llm.stream_calls[1][0]
+    assert sent[-2]["content"] == "Took 1 photo: front; it follows."
+    assert isinstance(sent[-1]["content"], list)
 
 
 @pytest.mark.reminder_frames

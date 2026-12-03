@@ -8,7 +8,7 @@ import openai
 
 from companion.context import compact, estimate_tokens
 from companion.llm import Completion, LLMClient, StreamItem, TextDelta
-from companion.look import PHOTO_PLACEHOLDER, is_photo_message
+from companion.look import PHOTO_PLACEHOLDER, PHOTOS_NOT_SENT, is_photo_message
 from companion.registry import ToolRegistry
 
 SUMMARIZE_PROMPT = (
@@ -19,7 +19,7 @@ SUMMARIZE_PROMPT = (
 TOO_MANY_STEPS = "I stopped after too many tool steps."
 CANCELLED_RESULT = "Error: cancelled"
 NO_COMPLETION = "LLM stream ended without a completion"
-IMAGES_REFUSED_NOTE = "[The photos could not be sent: the current model does not accept images]"
+IMAGES_REFUSED_NOTE = f"{PHOTOS_NOT_SENT}: the current model does not accept images]"
 # Provider statuses that may mean the request with photos was refused; retried once without them
 PHOTO_REJECT_STATUSES = frozenset({400, 404, 413, 415, 422})
 IMAGE_ERROR = re.compile(r"image|vision|multimodal", re.IGNORECASE)
@@ -155,7 +155,7 @@ def photo_rejection(exc: Exception) -> tuple[str, bool] | None:
         return None
     if IMAGE_ERROR.search(str(exc)):
         return IMAGES_REFUSED_NOTE, True
-    return f"[The photos could not be sent: {exc.status_code} from the model provider]", False
+    return f"{PHOTOS_NOT_SENT}: {exc.status_code} from the model provider]", False
 
 
 async def close_stream(stream: AsyncIterator[StreamItem]) -> None:
@@ -270,7 +270,10 @@ class Agent:
                 for call in completion.tool_calls:
                     yield ToolStarted(call.name)
                     started = time.monotonic()
-                    result = await conv.registry.call(call.name, call.arguments)
+                    if call.name in hidden:
+                        result = f"Error: {call.name} is not available right now."
+                    else:
+                        result = await conv.registry.call(call.name, call.arguments)
                     ok = not result.startswith("Error:")
                     if recorder is not None:
                         duration_ms = round((time.monotonic() - started) * 1000)

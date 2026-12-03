@@ -3,6 +3,7 @@ import logging
 import pytest
 
 from companion.context import compact, estimate_tokens, split_turns
+from companion.look import PHOTO_PLACEHOLDER
 
 
 def turn(i, tool_len=10):
@@ -182,3 +183,24 @@ def test_photo_message_stays_in_its_turn():
         {"role": "assistant", "content": "A cup"},
     ]
     assert split_turns(history) == [history]
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        PHOTO_PLACEHOLDER,
+        "[The photos could not be sent: the current model does not accept images]",
+        "[The photos could not be sent: 413 from the model provider]",
+    ],
+)
+def test_look_note_stays_in_its_turn(note):
+    call = {"id": "t1", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+    history = [
+        {"role": "user", "content": "look at this"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "t1", "content": "Took 1 photo: front; it follows."},
+        {"role": "user", "content": note},
+        {"role": "assistant", "content": "A cup"},
+        {"role": "user", "content": "thanks"},
+    ]
+    assert split_turns(history) == [history[:5], history[5:]]

@@ -428,6 +428,28 @@ async def test_hidden_tool_not_offered():
 
 
 @pytest.mark.anyio
+async def test_hidden_tool_call_is_not_executed():
+    calls: list[dict[str, Any]] = []
+
+    async def look(arguments: dict[str, Any]) -> str:
+        calls.append(arguments)
+        return "looked"
+
+    c = conv()
+    c.registry.register(ToolSpec("look", "Look.", EMPTY_SCHEMA, look, "builtin"), loaded=True)
+    llm = FakeLLM([[Completion("", [ToolCall("t1", "look", "{}")])], [Completion("ok", [])]])
+    events = [e async for e in Agent(llm, 24000).run_turn(c, "hi", hidden=frozenset({"look"}))]
+    assert calls == []
+    assert ToolFinished("look", ok=False) in events
+    tool_message = llm.stream_calls[1][0][-1]
+    assert tool_message == {
+        "role": "tool",
+        "tool_call_id": "t1",
+        "content": "Error: look is not available right now.",
+    }
+
+
+@pytest.mark.anyio
 async def test_photo_message_follows_tool_results():
     llm = FakeLLM([tool_round(), [Completion("I see a cup", [])]])
     c = conv()

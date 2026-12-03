@@ -10,7 +10,7 @@ from companion.cards import CardBoard, show_card_tool
 from companion.character import Character
 from companion.config import Config
 from companion.llm import LLMClient
-from companion.look import PHOTO_PLACEHOLDER, is_photo_message
+from companion.look import PHOTO_PLACEHOLDER, LookBroker, is_photo_message, look_tool
 from companion.mcp_manager import McpTool, ServerStatus
 from companion.media import MediaService
 from companion.memory import MemorySnapshot, MemoryStore
@@ -192,6 +192,7 @@ class SessionManager:
         reminders: ReminderStore | None = None,
         media: MediaService | None = None,
         quiet: QuietStore | None = None,
+        look: LookBroker | None = None,
     ) -> None:
         self.config = config
         self.llm = llm
@@ -204,6 +205,7 @@ class SessionManager:
         self.reminders = reminders
         self.media = media
         self.quiet = quiet
+        self.look = look
         self._clock = clock
         self._summary_timeout = summary_timeout
         self._current: Session | None = None
@@ -311,6 +313,8 @@ class SessionManager:
         if self.media is not None:
             for spec in music_tools(self.media):
                 registry.register(spec, loaded=True)
+        if self.look is not None:
+            registry.register(look_tool(self.look), loaded=True)
         return registry
 
     def _classify(self, tools: list[McpTool]) -> dict[str, ToolState]:

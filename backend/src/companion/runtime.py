@@ -24,6 +24,7 @@ from companion.debug import DebugLog, make_redactor
 from companion.delivery import ReminderDelivery
 from companion.ha_client import HaClient
 from companion.llm import LLMClient, OpenAIChatClient
+from companion.look import LookBroker
 from companion.mcp_manager import McpManager
 from companion.media import MediaService
 from companion.memory import MemoryStore
@@ -54,6 +55,8 @@ SttFactory = Callable[[Config, SecretStore], Transcriber | None]
 
 INPUT_SAMPLE_RATE = 16000
 DOUBLE_WAKE_SECONDS = 0.5
+# Hidden from turns that cannot take photos
+LOOK_HIDDEN = frozenset({"look"})
 
 LISTENING: dict[str, Any] = {"type": "state", "state": "listening"}
 THINKING: dict[str, Any] = {"type": "state", "state": "thinking"}
@@ -174,6 +177,7 @@ class TurnRunner:
         debug: DebugLog | None = None,
         *,
         cards: CardBoard,
+        look: LookBroker,
         emotions: tuple[str, ...] = (),
         synthesizer: Synthesizer | None = None,
         transcriber: Transcriber | None = None,
@@ -183,6 +187,7 @@ class TurnRunner:
         self._sessions = sessions
         self._debug = debug
         self._cards = cards
+        self._look = look
         self._emotions = emotions
         self._synthesizer = synthesizer
         self._transcriber = transcriber
@@ -307,6 +312,8 @@ class TurnRunner:
             return
         # A turn that is already sending its final messages is left to finish them
         if self._finishing is not task:
+            # Tell the device to stop its countdown before the turn is cancelled
+            await self._look.cancel()
             task.cancel()
         await asyncio.wait([task])
         if self._task is not task:
@@ -360,10 +367,12 @@ class TurnRunner:
         *,
         device_thinking: bool = False,
         result: _TurnResult | None = None,
+        proactive: bool = False,
     ) -> None:
         """Run one turn; device_thinking means the device already got its thinking state.
 
         A given result records whether the turn reached the device and whether it failed.
+        A proactive turn is one the backend started; it never offers look.
         """
         self._started = asyncio.current_task()
         if started_at is None:
@@ -385,7 +394,21 @@ class TurnRunner:
             if self._debug is not None:
                 budget = self._agent.budget_tokens
                 recorder = self._debug.start_turn(session.id, text, budget)
-            async with aclosing(self._agent.run_turn(session, text, recorder)) as events:
+            can_look = (
+                not proactive
+                and device is not None
+                and device.app
+                and device.camera
+                and not session.images_refused
+            )
+            hidden = frozenset() if can_look else LOOK_HIDDEN
+            # Photos left from an earlier look must not attach to this turn
+            self._look.take_photo_message()
+            self._look.device = device
+            turn = self._agent.run_turn(
+                session, text, recorder, hidden=hidden, photos=self._look.take_photo_message
+            )
+            async with aclosing(turn) as events:
                 async for event in events:
                     if isinstance(event, ReplyDelta):
                         if first_token_at is None:
@@ -426,6 +449,7 @@ class TurnRunner:
             await self._broadcast({"type": "error", "message": message})
         finally:
             self._finishing = asyncio.current_task()
+            self._look.device = None
             if speech is not None:
                 await speech.aclose()
                 if not stopped:
@@ -478,7 +502,9 @@ class TurnRunner:
             if confirm is not None:
                 self._confirms[device] = confirm
             result = _TurnResult()
-            task = asyncio.create_task(self._run(text, device, result=result), name="turn")
+            task = asyncio.create_task(
+                self._run(text, device, result=result, proactive=True), name="turn"
+            )
             self._task = task
         await asyncio.wait([task])
         return self._outcome(device, result)
@@ -664,6 +690,7 @@ class Runtime:
         reminders: ReminderStore | None = None,
         scheduler: ReminderScheduler | None = None,
         media: MediaService | None = None,
+        look: LookBroker | None = None,
     ) -> None:
         self.error = error
         self.config = config
@@ -676,6 +703,7 @@ class Runtime:
         self.reminders = reminders
         self.scheduler = scheduler
         self.media = media
+        self.look = look
         self._media_task: asyncio.Task[None] | None = None
         self._idle_task: asyncio.Task[None] | None = None
         self._reminder_task: asyncio.Task[None] | None = None
@@ -729,6 +757,7 @@ class Runtime:
                         ha_url,
                         ha_token,
                     )
+            look = LookBroker()
             sessions = SessionManager(
                 config,
                 llm,
@@ -741,6 +770,7 @@ class Runtime:
                 reminders=reminders,
                 media=media,
                 quiet=quiet,
+                look=look,
             )
             await sessions.recover()
             agent = Agent(llm, budget_tokens=config.session.context_budget_tokens)
@@ -763,6 +793,7 @@ class Runtime:
             sessions,
             debug,
             cards=cards,
+            look=look,
             emotions=character.emotions,
             synthesizer=synthesizer,
             transcriber=transcriber,
@@ -788,6 +819,7 @@ class Runtime:
             reminders=reminders,
             scheduler=scheduler,
             media=media,
+            look=look,
         )
         runtime._idle_task = asyncio.create_task(sessions.run_idle_watch(), name="idle-watch")
         runtime._reminder_task = asyncio.create_task(scheduler.run(), name="reminders")

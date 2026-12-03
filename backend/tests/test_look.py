@@ -4,7 +4,13 @@ from typing import Any
 import pytest
 from fakes import FakeClient
 
-from companion.look import PHOTO_PLACEHOLDER, LookBroker, is_photo_message, look_tool
+from companion.look import (
+    PHOTO_PLACEHOLDER,
+    LookBroker,
+    is_look_note,
+    is_photo_message,
+    look_tool,
+)
 
 NO_CAMERA = "There is no camera on this device."
 NO_ANSWER = "The camera did not answer."
@@ -68,6 +74,15 @@ def test_is_photo_message() -> None:
     assert not is_photo_message({"role": "assistant", "content": [{"type": "image_url"}]})
     assert not is_photo_message({"role": "user", "content": [{"type": "text", "text": "x"}]})
     assert "Photos" in PHOTO_PLACEHOLDER
+
+
+def test_is_look_note() -> None:
+    assert is_look_note({"role": "user", "content": PHOTO_PLACEHOLDER})
+    refused = "[The photos could not be sent: 400 from the model provider]"
+    assert is_look_note({"role": "user", "content": refused})
+    assert not is_look_note({"role": "assistant", "content": PHOTO_PLACEHOLDER})
+    assert not is_look_note({"role": "user", "content": "look at this"})
+    assert not is_look_note({"role": "user", "content": [{"type": "text", "text": "x"}]})
 
 
 @pytest.mark.anyio
