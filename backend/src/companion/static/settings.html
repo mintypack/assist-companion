@@ -1369,6 +1369,19 @@ function goToError(path) {
     render();
     return;
   }
+  if (isCharactersPath(path)) {
+    state.section = "characters";
+    const packs = (state.data && state.data.characters) || [];
+    const pack = packs.find((c) => ownsPath("characters." + c.id, path));
+    const field = pack && ["voice", "persona", "wake_phrases"].find((f) => ownsPath("characters." + pack.id + "." + f, path));
+    focusAfterRender = !field ? "characters-problems"
+      : field === "wake_phrases" ? "list-add-characters." + pack.id + ".wake_phrases"
+      : "char-" + pack.id + "-" + field;
+    render();
+    const target = document.getElementById(focusAfterRender);
+    if (target) target.scrollIntoView({ block: "center" });
+    return;
+  }
   state.section = "general";
   autoLoadModels();
   const field = fieldForError(path);
@@ -1613,7 +1626,7 @@ function renderCharacters() {
   const owned = (path) => packs.some((c) => ownsPath("characters." + c.id, path));
   const loose = state.errors.filter((e) => isCharactersPath(e.path) && !owned(e.path));
   if (loose.length) {
-    nodes.push(el("section", { class: "card", id: "characters-problems" },
+    nodes.push(el("section", { class: "card", id: "characters-problems", tabindex: "-1" },
       cardHead("Other problems", "Not tied to a field below"),
       el("div", { class: "card-body" }, el("ul", { class: "errlist" }, loose.map((e) =>
         el("li", null, el("span", { class: "mono", text: e.path }), el("span", { class: "err-msg", text: e.message })))))));
@@ -1643,7 +1656,8 @@ function characterCard(pack) {
   const voiceControl = el("input", {
     id: voiceId, class: "input mono" + (voiceError ? " invalid" : ""), type: "text", spellcheck: "false", autocomplete: "off",
     "aria-invalid": voiceError ? "true" : null, value: typeof entry.voice === "string" ? entry.voice : "",
-    oninput: (e) => setCharacterField(id, "voice", e.target.value.trim() || undefined),
+    oninput: (e) => setCharacterField(id, "voice", e.target.value.trim() ? e.target.value : undefined),
+    onchange: (e) => setCharacterField(id, "voice", e.target.value.trim() || undefined),
   });
 
   const phraseError = fieldError("wake_phrases");
