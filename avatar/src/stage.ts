@@ -1,4 +1,5 @@
 import { WebAudioOut } from "./audio-out";
+import type { LookPhoto } from "./bridge";
 import { el } from "./dom";
 import { characterArea, effectiveFraming, orientation } from "./layout";
 import { SegmentPlayer } from "./player";
@@ -17,6 +18,7 @@ import { Ring } from "./ring";
 import { Captions } from "./ui/captions";
 import { CardHost } from "./ui/cards";
 import { Effects } from "./ui/effects";
+import { LookOverlay } from "./ui/look";
 import { MusicPanel } from "./ui/music";
 import { QuietPanel } from "./ui/quiet";
 import { ReminderBoard } from "./ui/reminders";
@@ -42,6 +44,7 @@ export class Stage {
   private readonly reminders: ReminderBoard;
   private readonly music: MusicPanel;
   private readonly quiet: QuietPanel;
+  private readonly look = new LookOverlay();
   private readonly characterHost = el("div", { class: "character" });
   private readonly overlay = el("div", { class: "overlay" });
   private readonly cardArea = el("div", { class: "card-area" });
@@ -76,7 +79,7 @@ export class Stage {
       onAlarmChange: () => this.resize(),
     });
     this.quiet = new QuietPanel({ send: options.send ?? (() => {}) });
-    host.append(this.quiet.element);
+    host.append(this.quiet.element, this.look.element);
     setInterval(() => {
       this.reminders.tick();
       this.music.tick();
@@ -132,6 +135,7 @@ export class Stage {
           this.newTurn();
         }
         this.server = m.state;
+        if (m.state === "idle") this.look.clear();
         break;
       case "tool":
         if (m.status === "start") this.effects.setTool(m.name);
@@ -167,6 +171,12 @@ export class Stage {
         this.ring.setQuiet(m.on);
         this.quiet.update(m);
         break;
+      case "look":
+        this.look.start(m.id, m.countdown_s);
+        break;
+      case "look_cancel":
+        this.look.clear();
+        break;
       case "stand_down":
         this.stopPlayer();
         this.server = "idle";
@@ -175,11 +185,17 @@ export class Stage {
     this.updateVisual();
   }
 
+  // The app took the photos for a look: show them as thumbnails for a moment.
+  lookPhotos(id: string, photos: LookPhoto[]): void {
+    this.look.showPhotos(id, photos);
+  }
+
   // The socket dropped: no segment_end or idle will arrive for the current turn.
   disconnected(): void {
     this.reminders.disconnected();
     this.music.disconnected();
     this.quiet.disconnected();
+    this.look.clear();
     this.stopPlayback();
     this.server = "idle";
     this.updateVisual();

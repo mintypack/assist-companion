@@ -94,6 +94,10 @@ export function tabletSettingsForm(
     settings.kiosk = value;
     changed();
   });
+  const camera = checkbox(settings.camera, (value) => {
+    settings.camera = value;
+    changed();
+  });
   const listenWhileTalking = checkbox(settings.listenWhileTalking, (value) => {
     settings.listenWhileTalking = value;
     changed();
@@ -109,6 +113,13 @@ export function tabletSettingsForm(
     field("Chime when listening", wakeChime),
     field("Screen off after (minutes, empty = never)", screenOff),
     field("Start on boot (kiosk mode)", kiosk),
+    field("Camera (lets Nova look when you ask)", camera),
+    settings.camera && settings.cameraPermission === "denied"
+      ? el("p", {
+          class: "field-note",
+          text: "Camera permission is denied. Allow it in the Android app settings.",
+        })
+      : null,
     field(
       "Listen while talking (experimental: may play at call volume, untested on this tablet)",
       listenWhileTalking,

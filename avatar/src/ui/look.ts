@@ -1,0 +1,80 @@
+import type { LookPhoto } from "../bridge";
+import { el } from "../dom";
+
+const TICK_MS = 1000;
+// The thumbnails stay on screen this long after the photos arrive.
+const THUMBS_MS = 20_000;
+
+const LABELS: Record<LookPhoto["camera"], string> = { front: "Front", back: "Back" };
+
+// The camera look on the stage: a prompt chip, the countdown with an edge glow, and the
+// thumbnails of the photos once the app has taken them.
+export class LookOverlay {
+  readonly element = el("div", { class: "look", hidden: true });
+  private readonly chip = el("div", { class: "look-chip", text: "Hold it up to the camera" });
+  private readonly count = el("div", { class: "look-count" });
+  private readonly thumbs = el("div", { class: "look-thumbs" });
+  private tick: ReturnType<typeof setInterval> | null = null;
+  private expire: ReturnType<typeof setTimeout> | null = null;
+  private remaining = 0;
+
+  constructor() {
+    this.element.append(this.chip, this.count, this.thumbs);
+  }
+
+  start(_id: string, countdownS: number): void {
+    this.clear();
+    this.element.hidden = false;
+    this.element.classList.add("counting");
+    this.remaining = countdownS;
+    this.renderCount();
+    this.tick = setInterval(() => {
+      this.remaining -= 1;
+      this.renderCount();
+      if (this.remaining <= 0) this.stopTick();
+    }, TICK_MS);
+  }
+
+  showPhotos(_id: string, photos: LookPhoto[]): void {
+    this.clear();
+    if (photos.length === 0) return;
+    this.thumbs.replaceChildren(
+      ...photos.map((photo) =>
+        el(
+          "figure",
+          { class: "look-thumb" },
+          el("img", {
+            class: "look-thumb-img",
+            src: `data:image/jpeg;base64,${photo.jpeg}`,
+            alt: LABELS[photo.camera],
+          }),
+          el("figcaption", { text: LABELS[photo.camera] }),
+        ),
+      ),
+    );
+    this.element.hidden = false;
+    this.element.classList.add("photos");
+    this.expire = setTimeout(() => this.clear(), THUMBS_MS);
+  }
+
+  clear(): void {
+    this.stopTick();
+    if (this.expire !== null) clearTimeout(this.expire);
+    this.expire = null;
+    this.element.hidden = true;
+    this.element.classList.remove("counting", "photos");
+    this.count.textContent = "";
+    this.thumbs.replaceChildren();
+  }
+
+  private renderCount(): void {
+    this.count.hidden = this.remaining <= 0;
+    this.count.textContent = this.remaining > 0 ? String(this.remaining) : "";
+    if (this.remaining <= 0) this.element.classList.remove("counting");
+  }
+
+  private stopTick(): void {
+    if (this.tick !== null) clearInterval(this.tick);
+    this.tick = null;
+  }
+}

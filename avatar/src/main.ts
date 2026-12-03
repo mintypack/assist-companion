@@ -132,6 +132,7 @@ async function boot(): Promise<void> {
       ...handlers,
       device: settings.device,
       onMicLevel: (level) => stage.setMicLevel(level),
+      onLookPhotos: (id, photos) => stage.lookPhotos(id, photos),
       onSettings: (next) => {
         if (JSON.stringify(next) === JSON.stringify(tablet)) return;
         tablet = next;

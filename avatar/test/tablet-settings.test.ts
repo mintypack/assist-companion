@@ -12,6 +12,8 @@ const BASE: TabletSettings = {
   screenOffMinutes: 10,
   kiosk: false,
   wakeChime: true,
+  camera: false,
+  cameraPermission: "unasked",
 };
 
 function setup(initial: TabletSettings = BASE) {
@@ -70,6 +72,8 @@ describe("tabletSettingsForm", () => {
       screenOffMinutes: 30,
       kiosk: true,
       wakeChime: false,
+      camera: false,
+      cameraPermission: "unasked",
     });
     expect(changes).toHaveLength(8);
   });
@@ -87,6 +91,23 @@ describe("tabletSettingsForm", () => {
     chime.checked = false;
     chime.dispatchEvent(new Event("change"));
     expect(changes).toEqual([{ ...BASE, wakeChime: false }]);
+  });
+
+  it("reports the camera switch and keeps the permission unchanged", () => {
+    const { input, changes } = setup();
+    const camera = input("Camera");
+    camera.checked = true;
+    camera.dispatchEvent(new Event("change"));
+    expect(changes).toEqual([{ ...BASE, camera: true }]);
+  });
+
+  it("shows the permission line only when the camera is on and denied", () => {
+    const note = (s: Partial<TabletSettings>) =>
+      setup({ ...BASE, ...s }).form.querySelector(".field-note");
+    expect(note({ camera: true, cameraPermission: "denied" })).not.toBeNull();
+    expect(note({ camera: false, cameraPermission: "denied" })).toBeNull();
+    expect(note({ camera: true, cameraPermission: "granted" })).toBeNull();
+    expect(note({ camera: true, cameraPermission: "unasked" })).toBeNull();
   });
 
   it("reverts invalid follow-up values", () => {

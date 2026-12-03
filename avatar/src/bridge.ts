@@ -16,6 +16,15 @@ export interface TabletSettings {
   screenOffMinutes: number | null;
   kiosk: boolean;
   wakeChime: boolean;
+  camera: boolean;
+  // Read-only: the app reports it and the page sends it back unchanged.
+  cameraPermission: "granted" | "denied" | "unasked";
+}
+
+export interface LookPhoto {
+  camera: "front" | "back";
+  // Base64 JPEG bytes.
+  jpeg: string;
 }
 
 export interface BridgeTransportOptions {
@@ -24,6 +33,7 @@ export interface BridgeTransportOptions {
   onStatus(status: SocketStatus): void;
   onSettings(settings: TabletSettings): void;
   onMicLevel(level: number | null): void;
+  onLookPhotos(id: string, photos: LookPhoto[]): void;
   device: string;
 }
 
@@ -111,6 +121,11 @@ export class BridgeTransport implements Transport {
       case "mic":
         if (envelope.level === null || typeof envelope.level === "number") {
           this.opts.onMicLevel(envelope.level);
+        }
+        break;
+      case "look_photos":
+        if (typeof envelope.id === "string" && Array.isArray(envelope.photos)) {
+          this.opts.onLookPhotos(envelope.id, envelope.photos as LookPhoto[]);
         }
         break;
       case "settings":

@@ -1098,6 +1098,12 @@ body {
   color: var(--muted);
 }
 
+.field-note {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--error);
+}
+
 input,
 select,
 button {
@@ -1951,4 +1957,89 @@ button:disabled {
   .quiet-panel {
     animation: none;
   }
+}
+
+/* Camera look: the prompt chip and countdown at the top, an edge glow while counting, and the
+   photo thumbnails at the bottom right. */
+.look {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.look[hidden],
+.look-count[hidden] {
+  display: none;
+}
+
+.look.counting {
+  box-shadow: inset 0 0 90px 10px var(--accent);
+}
+
+.look-chip,
+.look-count {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.look-chip {
+  top: 6%;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+
+.look.photos .look-chip {
+  display: none;
+}
+
+.look-count {
+  top: calc(6% + 52px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 96px;
+  height: 96px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 6px solid var(--accent);
+  color: var(--fg);
+  font-size: 48px;
+  font-variant-numeric: tabular-nums;
+}
+
+.look-thumbs {
+  position: absolute;
+  right: 20px;
+  bottom: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.look-thumb {
+  margin: 0;
+  text-align: center;
+}
+
+.look-thumb-img {
+  display: block;
+  width: 96px;
+  height: 60px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.look-thumb figcaption {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
 }

@@ -4,6 +4,7 @@ const NAMES: Record<string, string> = {
   memory_replace: "Updating notes",
   memory_remove: "Updating notes",
   show_card: "Making a card",
+  look: "Looking",
   tool_search: "Looking for a tool",
 };
 

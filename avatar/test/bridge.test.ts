@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BridgeTransport, findBridge, type TabletSettings } from "../src/bridge";
+import { BridgeTransport, findBridge, type LookPhoto, type TabletSettings } from "../src/bridge";
 import type { ServerMessage } from "../src/protocol";
 import type { SocketStatus } from "../src/socket";
 
@@ -13,6 +13,8 @@ const TABLET: TabletSettings = {
   screenOffMinutes: null,
   kiosk: false,
   wakeChime: true,
+  camera: false,
+  cameraPermission: "unasked",
 };
 
 interface Receiver {
@@ -26,6 +28,7 @@ function setup() {
   const statuses: SocketStatus[] = [];
   const settings: TabletSettings[] = [];
   const levels: (number | null)[] = [];
+  const looks: { id: string; photos: LookPhoto[] }[] = [];
   const transport = new BridgeTransport(
     { post: (json) => posted.push(JSON.parse(json) as Record<string, unknown>) },
     {
@@ -35,6 +38,7 @@ function setup() {
       onStatus: (s) => statuses.push(s),
       onSettings: (s) => settings.push(s),
       onMicLevel: (l) => levels.push(l),
+      onLookPhotos: (id, photos) => looks.push({ id, photos }),
     },
   );
   transport.connect();
@@ -42,7 +46,7 @@ function setup() {
     (window as unknown as { companionBridge: Receiver }).companionBridge.receive(
       typeof envelope === "string" ? envelope : JSON.stringify(envelope),
     );
-  return { transport, posted, messages, binaries, statuses, settings, levels, receive };
+  return { transport, posted, messages, binaries, statuses, settings, levels, looks, receive };
 }
 
 beforeEach(() => {
@@ -107,6 +111,15 @@ describe("BridgeTransport", () => {
       { kind: "playback", event: "started" },
       { kind: "saveSettings", settings: TABLET },
     ]);
+  });
+
+  it("delivers look photos and ignores malformed ones", () => {
+    const { receive, looks } = setup();
+    const photos = [{ camera: "front", jpeg: "QUJD" }];
+    receive({ kind: "look_photos", id: "l1", photos });
+    receive({ kind: "look_photos", id: 3, photos });
+    receive({ kind: "look_photos", id: "l2", photos: "x" });
+    expect(looks).toEqual([{ id: "l1", photos }]);
   });
 
   it("saves a token over the last received settings", () => {

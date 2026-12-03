@@ -8,6 +8,7 @@ describe("toolDisplayName", () => {
     ["memory_replace", "Updating notes"],
     ["memory_remove", "Updating notes"],
     ["show_card", "Making a card"],
+    ["look", "Looking"],
     ["tool_search", "Looking for a tool"],
     ["home_assistant__turn_on", "Using home assistant"],
     ["ha__turn_on", "Using ha"],

@@ -461,3 +461,24 @@ describe("Stage ring pause", () => {
     pause.mockRestore();
   });
 });
+
+describe("Stage look overlay", () => {
+  const look = () => host.querySelector(".look") as HTMLElement;
+  const photos = [{ camera: "front" as const, jpeg: "QUJD" }];
+
+  it("counts down on look and clears on look_cancel", () => {
+    stage.handle({ type: "look", id: "l1", countdown_s: 3 });
+    expect(look().hidden).toBe(false);
+    expect(look().querySelector(".look-count")?.textContent).toBe("3");
+    stage.handle({ type: "look_cancel", id: "l1" });
+    expect(look().hidden).toBe(true);
+  });
+
+  it("shows the photos and clears them on idle", () => {
+    stage.handle({ type: "look", id: "l1", countdown_s: 3 });
+    stage.lookPhotos("l1", photos);
+    expect(look().querySelectorAll("img").length).toBe(1);
+    stage.handle({ type: "state", state: "idle" });
+    expect(look().hidden).toBe(true);
+  });
+});
