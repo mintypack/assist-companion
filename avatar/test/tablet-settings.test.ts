@@ -104,7 +104,9 @@ describe("tabletSettingsForm", () => {
   it("shows the permission line only when the camera is on and denied", () => {
     const note = (s: Partial<TabletSettings>) =>
       setup({ ...BASE, ...s }).form.querySelector(".field-note");
-    expect(note({ camera: true, cameraPermission: "denied" })).not.toBeNull();
+    expect(note({ camera: true, cameraPermission: "denied" })?.textContent).toBe(
+      "Camera permission is off: allow it in Android settings for Companion.",
+    );
     expect(note({ camera: false, cameraPermission: "denied" })).toBeNull();
     expect(note({ camera: true, cameraPermission: "granted" })).toBeNull();
     expect(note({ camera: true, cameraPermission: "unasked" })).toBeNull();

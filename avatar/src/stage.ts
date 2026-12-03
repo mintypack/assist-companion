@@ -175,7 +175,7 @@ export class Stage {
         this.look.start(m.id, m.countdown_s);
         break;
       case "look_cancel":
-        this.look.clear();
+        this.look.cancel(m.id);
         break;
       case "stand_down":
         this.stopPlayer();

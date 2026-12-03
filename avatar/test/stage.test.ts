@@ -474,6 +474,12 @@ describe("Stage look overlay", () => {
     expect(look().hidden).toBe(true);
   });
 
+  it("ignores a look_cancel for another look", () => {
+    stage.handle({ type: "look", id: "b", countdown_s: 3 });
+    stage.handle({ type: "look_cancel", id: "a" });
+    expect(look().hidden).toBe(false);
+  });
+
   it("shows the photos and clears them on idle", () => {
     stage.handle({ type: "look", id: "l1", countdown_s: 3 });
     stage.lookPhotos("l1", photos);

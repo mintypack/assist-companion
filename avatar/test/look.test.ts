@@ -67,6 +67,7 @@ describe("LookOverlay", () => {
   });
 
   it("clears_after_20_seconds", () => {
+    look.start("l1", 3);
     look.showPhotos("l1", PHOTOS);
     vi.advanceTimersByTime(19_999);
     expect(look.element.hidden).toBe(false);
@@ -75,7 +76,26 @@ describe("LookOverlay", () => {
     expect(look.element.querySelectorAll("img").length).toBe(0);
   });
 
+  it("ignores_cancel_and_photos_for_another_look", () => {
+    look.start("b", 3);
+    look.cancel("a");
+    expect(look.element.hidden).toBe(false);
+    look.showPhotos("a", PHOTOS);
+    expect(look.element.querySelectorAll("img").length).toBe(0);
+    expect(count()).toBe("3");
+    look.cancel("b");
+    expect(look.element.hidden).toBe(true);
+  });
+
+  it("ignores_photos_after_the_look_was_cleared", () => {
+    look.start("a", 3);
+    look.clear();
+    look.showPhotos("a", PHOTOS);
+    expect(look.element.hidden).toBe(true);
+  });
+
   it("restarts_cleanly_when_started_again", () => {
+    look.start("l1", 3);
     look.showPhotos("l1", PHOTOS);
     look.start("l2", 2);
     expect(look.element.querySelectorAll("img").length).toBe(0);

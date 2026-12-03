@@ -117,7 +117,7 @@ export function tabletSettingsForm(
     settings.camera && settings.cameraPermission === "denied"
       ? el("p", {
           class: "field-note",
-          text: "Camera permission is denied. Allow it in the Android app settings.",
+          text: "Camera permission is off: allow it in Android settings for Companion.",
         })
       : null,
     field(

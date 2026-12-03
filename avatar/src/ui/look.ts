@@ -17,13 +17,16 @@ export class LookOverlay {
   private tick: ReturnType<typeof setInterval> | null = null;
   private expire: ReturnType<typeof setTimeout> | null = null;
   private remaining = 0;
+  // The look on screen, or null when none: photos and cancels for other ids are stale.
+  private currentId: string | null = null;
 
   constructor() {
     this.element.append(this.chip, this.count, this.thumbs);
   }
 
-  start(_id: string, countdownS: number): void {
+  start(id: string, countdownS: number): void {
     this.clear();
+    this.currentId = id;
     this.element.hidden = false;
     this.element.classList.add("counting");
     this.remaining = countdownS;
@@ -35,9 +38,11 @@ export class LookOverlay {
     }, TICK_MS);
   }
 
-  showPhotos(_id: string, photos: LookPhoto[]): void {
+  showPhotos(id: string, photos: LookPhoto[]): void {
+    if (id !== this.currentId) return;
     this.clear();
     if (photos.length === 0) return;
+    this.currentId = id;
     this.thumbs.replaceChildren(
       ...photos.map((photo) =>
         el(
@@ -57,7 +62,13 @@ export class LookOverlay {
     this.expire = setTimeout(() => this.clear(), THUMBS_MS);
   }
 
+  // Drop the look with this id; a cancel for an older look changes nothing.
+  cancel(id: string): void {
+    if (id === this.currentId) this.clear();
+  }
+
   clear(): void {
+    this.currentId = null;
     this.stopTick();
     if (this.expire !== null) clearTimeout(this.expire);
     this.expire = null;
