@@ -359,6 +359,8 @@ class CompanionService : Service() {
 
     private fun onServerText(json: String) {
         serverLoopEvent(json)?.let { dispatch(it) }
+        // A character switch brings the new character's wake phrases without waiting for the next poll
+        if (isCharacterMessage(json)) poller.refreshNow()
         val envelope = try {
             BridgeEnvelope.server(json)
         } catch (e: JSONException) {

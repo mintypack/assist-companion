@@ -64,6 +64,14 @@ fun isRemindersMessage(json: String): Boolean =
         false
     }
 
+/** Whether a server JSON message names the active character, after which the wake phrases may differ. */
+fun isCharacterMessage(json: String): Boolean =
+    try {
+        JSONObject(json).opt("type") == "character"
+    } catch (e: JSONException) {
+        false
+    }
+
 /**
  * Whether the call audio mode and the echo-cancelled mic input are held. They are taken when a
  * reply starts playing with the wake engine fed during playback (listen while talking on), kept

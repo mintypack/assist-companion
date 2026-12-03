@@ -58,6 +58,13 @@ class ServiceLogicTest {
     }
 
     @Test
+    fun isCharacterMessageDetectsOnlyCharacter() {
+        assertTrue(isCharacterMessage("""{"type":"character","id":"hiyori"}"""))
+        assertFalse(isCharacterMessage("""{"type":"reminders","items":[]}"""))
+        assertFalse(isCharacterMessage("not json"))
+    }
+
+    @Test
     fun otherServerMessagesMapToNothing() {
         assertNull(serverLoopEvent("""{"type":"segment_end","id":1}"""))
         assertNull(serverLoopEvent("""{"type":"transcript","text":"hi"}"""))
