@@ -1,4 +1,4 @@
-import { type VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+import { type VRM, VRMHumanBoneList, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import {
   createVRMAnimationHumanoidTracks,
   type VRMAnimation,
@@ -9,13 +9,14 @@ import {
   type AnimationAction,
   AnimationClip,
   AnimationMixer,
-  Box3,
   DirectionalLight,
   LoopOnce,
   LoopRepeat,
+  Mesh,
   Object3D,
   PerspectiveCamera,
   Scene,
+  SkinnedMesh,
   Vector3,
   WebGLRenderer,
 } from "three";
@@ -28,6 +29,9 @@ import {
   cameraFit,
   cutLines,
   expressionFor,
+  extents,
+  framingSpans,
+  type ModelExtents,
   mouthWeights,
   nextAnimation,
   smooth,
@@ -85,6 +89,74 @@ function mixShot(from: Shot, to: Shot, t: number): Shot {
   };
 }
 
+// Whether a vertex mostly follows one of the given bones; a mesh without skinning follows
+// the bones it hangs under.
+function followsBones(mesh: Mesh, v: number, bones: Set<Object3D>): boolean {
+  if (!(mesh instanceof SkinnedMesh)) {
+    for (let node: Object3D | null = mesh; node; node = node.parent) {
+      if (bones.has(node)) return true;
+    }
+    return false;
+  }
+  const index = mesh.geometry.attributes.skinIndex;
+  const weight = mesh.geometry.attributes.skinWeight;
+  if (!index || !weight) return false;
+  let best = 0;
+  for (let k = 1; k < 4; k++) {
+    if (weight.getComponent(v, k) > weight.getComponent(v, best)) best = k;
+  }
+  const bone = mesh.skeleton.bones[index.getComponent(v, best)];
+  return bone !== undefined && bones.has(bone);
+}
+
+// World x, y pairs of every mesh vertex in its current pose (skinning and morphs applied),
+// the pairs of the vertices that follow the given bones, and the middle of the model's depth.
+function posedPoints(
+  root: Object3D,
+  bones: Set<Object3D>,
+): { points: Float32Array; body: number[]; z: number } {
+  const meshes: Mesh[] = [];
+  let count = 0;
+  root.traverse((object) => {
+    if (object instanceof Mesh) {
+      meshes.push(object);
+      count += object.geometry.attributes.position?.count ?? 0;
+    }
+  });
+  const points = new Float32Array(count * 2);
+  const body: number[] = [];
+  const vertex = new Vector3();
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let i = 0;
+  for (const mesh of meshes) {
+    const total = mesh.geometry.attributes.position?.count ?? 0;
+    for (let v = 0; v < total; v++) {
+      mesh.getVertexPosition(v, vertex).applyMatrix4(mesh.matrixWorld);
+      points[i++] = vertex.x;
+      points[i++] = vertex.y;
+      if (followsBones(mesh, v, bones)) body.push(vertex.x, vertex.y);
+      minZ = Math.min(minZ, vertex.z);
+      maxZ = Math.max(maxZ, vertex.z);
+    }
+  }
+  return {
+    points: points.subarray(0, i),
+    body,
+    z: Number.isFinite(minZ) ? (minZ + maxZ) / 2 : 0,
+  };
+}
+
+// The model's humanoid bone nodes.
+function humanoidBones(vrm: VRM): Set<Object3D> {
+  const nodes = new Set<Object3D>();
+  for (const name of VRMHumanBoneList) {
+    const node = vrm.humanoid.getRawBoneNode(name);
+    if (node) nodes.add(node);
+  }
+  return nodes;
+}
+
 export class VrmRenderer implements Renderer {
   private readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
@@ -94,7 +166,16 @@ export class VrmRenderer implements Renderer {
 
   private vrm: VRM | null = null;
   private avatar: VrmAvatar | null = null;
-  private bounds = { minX: 0, maxX: 0, top: 0, bottom: 0, z: 0 };
+  private model: ModelExtents = {
+    top: 0,
+    bottom: 0,
+    spans: {
+      full: { minX: 0, maxX: 0 },
+      knees: { minX: 0, maxX: 0 },
+      bust: { minX: 0, maxX: 0 },
+    },
+  };
+  private modelZ = 0;
   private cuts: { knees: number; bust: number } | null = null;
 
   private state: VisualState = "idle";
@@ -171,24 +252,22 @@ export class VrmRenderer implements Renderer {
     this.scene.add(vrm.scene);
     if (vrm.lookAt) vrm.lookAt.target = this.lookTarget;
     // Measure and start hair and clothes physics in the rest pose, not the T-pose, so the
-    // arms do not widen the bounds or sweep through the hair on the first frames.
+    // arms do not count toward the width or sweep through the hair on the first frames.
     this.moveBody(vrm, performance.now(), 0);
     vrm.humanoid.update();
     vrm.scene.updateMatrixWorld(true);
     vrm.springBoneManager?.reset();
 
-    const box = new Box3().setFromObject(vrm.scene);
-    this.bounds = {
-      minX: box.min.x,
-      maxX: box.max.x,
-      top: box.max.y,
-      bottom: box.min.y,
-      z: (box.min.z + box.max.z) / 2,
-    };
-    this.cuts = cutLines(this.bounds, {
+    const lines = {
       knee: this.boneHeight(vrm, "leftLowerLeg"),
       chest: this.boneHeight(vrm, "upperChest") ?? this.boneHeight(vrm, "chest"),
-    });
+    };
+    const { points, body, z } = posedPoints(vrm.scene, humanoidBones(vrm));
+    const mesh = extents(points, lines);
+    this.cuts = cutLines(mesh, lines);
+    const spans = this.cuts ? framingSpans(mesh, extents(body, lines)) : mesh.spans;
+    this.model = { ...mesh, spans };
+    this.modelZ = z;
 
     this.vrm = vrm;
     this.avatar = avatar;
@@ -205,8 +284,8 @@ export class VrmRenderer implements Renderer {
     cancelAnimationFrame(this.frame);
     this.frame = requestAnimationFrame(this.tick);
     return {
-      width: this.bounds.maxX - this.bounds.minX,
-      height: this.bounds.top - this.bounds.bottom,
+      width: this.model.spans.full.maxX - this.model.spans.full.minX,
+      height: this.model.top - this.model.bottom,
     };
   }
 
@@ -239,7 +318,7 @@ export class VrmRenderer implements Renderer {
     this.renderer.setSize(view.width, view.height, false);
     this.camera.aspect = view.width / view.height;
     this.camera.updateProjectionMatrix();
-    const fit = cameraFit(area, framing, this.cuts, this.bounds, view, FOV_DEG);
+    const fit = cameraFit(area, framing, this.cuts, this.model, view, FOV_DEG);
     const target: Shot = { ...fit, area };
     const now = performance.now();
     this.from = this.to ? this.currentShot(now) : target;
@@ -370,8 +449,8 @@ export class VrmRenderer implements Renderer {
     vrm.update(dtMs / 1000);
 
     const shot = this.currentShot(now);
-    this.camera.position.set(shot.x, shot.y, this.bounds.z + shot.distance);
-    this.camera.lookAt(shot.x, shot.y, this.bounds.z);
+    this.camera.position.set(shot.x, shot.y, this.modelZ + shot.distance);
+    this.camera.lookAt(shot.x, shot.y, this.modelZ);
     const view = this.host.clientHeight;
     this.renderer.setScissorTest(true);
     this.renderer.setScissor(
@@ -412,7 +491,7 @@ export class VrmRenderer implements Renderer {
 
   // Eyes on the camera with small random glances; thinking looks up and to the side.
   private moveEyes(now: number, dtMs: number): void {
-    const height = this.bounds.top - this.bounds.bottom;
+    const height = this.model.top - this.model.bottom;
     if (this.state === "thinking" || this.state === "working") {
       this.glanceTarget = { x: 0.35 * height, y: 0.3 * height };
       this.nextGlance = 0;

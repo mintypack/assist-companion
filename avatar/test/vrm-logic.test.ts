@@ -6,6 +6,8 @@ import {
   cameraFit,
   cutLines,
   expressionFor,
+  extents,
+  framingSpans,
   mouthWeights,
   nextAnimation,
   smooth,
@@ -93,15 +95,26 @@ describe("cameraFit", () => {
   const area = { x: 0, y: 0, width: 1000, height: 800 };
   const fov = 20;
 
+  // A model whose every framing has the same width.
+  function box(minX: number, maxX: number, top: number, bottom: number) {
+    const span = { minX, maxX };
+    return { top, bottom, spans: { full: span, knees: span, bust: span } };
+  }
+
   // Screen position of a world point on the model plane for a camera fit.
-  function project(fit: { x: number; y: number; distance: number }, wx: number, wy: number) {
+  function project(
+    fit: { x: number; y: number; distance: number },
+    wx: number,
+    wy: number,
+    size = view,
+  ) {
     const visible = 2 * fit.distance * Math.tan((fov * Math.PI) / 360);
-    const scale = view.height / visible;
-    return { x: view.width / 2 + (wx - fit.x) * scale, y: view.height / 2 - (wy - fit.y) * scale };
+    const scale = size.height / visible;
+    return { x: size.width / 2 + (wx - fit.x) * scale, y: size.height / 2 - (wy - fit.y) * scale };
   }
 
   it("hangs a full model below the top margin, centred", () => {
-    const model = { minX: -0.25, maxX: 0.25, top: 1.6, bottom: 0 };
+    const model = box(-0.25, 0.25, 1.6, 0);
     const fit = cameraFit(area, "full", null, model, view, fov);
     expect(project(fit, 0, model.top).y).toBeCloseTo(0.04 * 800);
     expect(project(fit, 0, model.bottom).y).toBeCloseTo(800 - 0.03 * 800);
@@ -109,7 +122,7 @@ describe("cameraFit", () => {
   });
 
   it("fills more of the area for a chibi bust, keeping the top margin", () => {
-    const model = { minX: -0.15, maxX: 0.15, top: 0.5, bottom: 0 };
+    const model = box(-0.15, 0.15, 0.5, 0);
     const cuts = { knees: 0.82, bust: 0.59 };
     const full = cameraFit(area, "full", cuts, model, view, fov);
     const bust = cameraFit(area, "bust", cuts, model, view, fov);
@@ -118,10 +131,53 @@ describe("cameraFit", () => {
   });
 
   it("shows the full body when the cuts are unknown", () => {
-    const model = { minX: -0.25, maxX: 0.25, top: 1.6, bottom: 0 };
+    const model = box(-0.25, 0.25, 1.6, 0);
     expect(cameraFit(area, "bust", null, model, view, fov)).toEqual(
       cameraFit(area, "full", null, model, view, fov),
     );
+  });
+
+  it("fits only the width of the part a portrait bust shows", () => {
+    const portrait = { width: 800, height: 1280 };
+    const tall = { x: 0, y: 0, width: 800, height: 1280 };
+    // Hair flares wide near the knees but the head and shoulders are narrow.
+    const model = {
+      top: 1.6,
+      bottom: 0,
+      spans: {
+        full: { minX: -0.6, maxX: 0.6 },
+        knees: { minX: -0.5, maxX: 0.5 },
+        bust: { minX: -0.12, maxX: 0.12 },
+      },
+    };
+    const cuts = { knees: 0.66, bust: 0.3 };
+    const full = cameraFit(tall, "full", cuts, model, portrait, fov);
+    const bust = cameraFit(tall, "bust", cuts, model, portrait, fov);
+    expect(bust.distance).toBeLessThan(full.distance / 2);
+    expect(project(bust, 0, model.top, portrait).y).toBeCloseTo(0.04 * 1280);
+    expect(project(bust, 0, model.top - 0.3 * 1.6, portrait).y).toBeCloseTo(1280);
+  });
+});
+
+describe("extents", () => {
+  const points = [-0.6, 0.2, 0.6, 0.3, -0.2, 1.5, 0.25, 1.2, 0, 1.6];
+
+  it("measures each framing above its cut line", () => {
+    expect(extents(points, { knee: 0.5, chest: 1.3 })).toEqual({
+      top: 1.6,
+      bottom: 0.2,
+      spans: {
+        full: { minX: -0.6, maxX: 0.6 },
+        knees: { minX: -0.2, maxX: 0.25 },
+        bust: { minX: -0.2, maxX: 0 },
+      },
+    });
+  });
+
+  it("uses the full width without cut lines", () => {
+    const result = extents(points, { knee: null, chest: null });
+    expect(result.spans.bust).toEqual(result.spans.full);
+    expect(result.spans.knees).toEqual(result.spans.full);
   });
 });
 
@@ -181,5 +237,44 @@ describe("nextAnimation", () => {
 
   it("plays nothing without clips", () => {
     expect(nextAnimation(null, null, false)).toEqual({ clip: null, loop: false });
+  });
+});
+
+describe("framingSpans", () => {
+  const mesh = {
+    top: 1.6,
+    bottom: 0,
+    spans: {
+      full: { minX: -0.6, maxX: 0.6 },
+      knees: { minX: -0.55, maxX: 0.55 },
+      bust: { minX: -0.45, maxX: 0.45 },
+    },
+  };
+  // The part driven by humanoid bones: no hair.
+  const body = {
+    top: 1.6,
+    bottom: 0,
+    spans: {
+      full: { minX: -0.3, maxX: 0.3 },
+      knees: { minX: -0.25, maxX: 0.27 },
+      bust: { minX: -0.15, maxX: 0.16 },
+    },
+  };
+
+  it("fits the whole mesh for full and the body for knees and bust", () => {
+    expect(framingSpans(mesh, body)).toEqual({
+      full: mesh.spans.full,
+      knees: body.spans.knees,
+      bust: body.spans.bust,
+    });
+  });
+
+  it("uses the mesh when no vertex follows a humanoid bone", () => {
+    const empty = {
+      top: -Infinity,
+      bottom: Infinity,
+      spans: extents([], { knee: 1, chest: 1 }).spans,
+    };
+    expect(framingSpans(mesh, empty)).toEqual(mesh.spans);
   });
 });

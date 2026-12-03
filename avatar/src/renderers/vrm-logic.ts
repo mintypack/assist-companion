@@ -53,22 +53,71 @@ export function cutLines(
   };
 }
 
+export interface Span {
+  minX: number;
+  maxX: number;
+}
+
+// The model's height and, per framing, the width of the part that framing shows.
+export interface ModelExtents {
+  top: number;
+  bottom: number;
+  spans: Record<Framing, Span>;
+}
+
+// Measure points given as x, y pairs: the overall height, and the width of everything
+// above each cut line, so a framing fits only what it shows.
+export function extents(
+  points: ArrayLike<number>,
+  lines: { knee: number | null; chest: number | null },
+): ModelExtents {
+  const full = { minX: Infinity, maxX: -Infinity };
+  const knees = { minX: Infinity, maxX: -Infinity };
+  const bust = { minX: Infinity, maxX: -Infinity };
+  let top = -Infinity;
+  let bottom = Infinity;
+  const widen = (span: Span, x: number) => {
+    span.minX = Math.min(span.minX, x);
+    span.maxX = Math.max(span.maxX, x);
+  };
+  for (let i = 0; i + 1 < points.length; i += 2) {
+    const x = points[i] as number;
+    const y = points[i + 1] as number;
+    top = Math.max(top, y);
+    bottom = Math.min(bottom, y);
+    widen(full, x);
+    if (lines.knee !== null && y >= lines.knee) widen(knees, x);
+    if (lines.chest !== null && y >= lines.chest) widen(bust, x);
+  }
+  const or = (span: Span) => (Number.isFinite(span.minX) ? span : { ...full });
+  return { top, bottom, spans: { full, knees: or(knees), bust: or(bust) } };
+}
+
+// Widths to fit per framing: full fits the whole mesh, hair included; knees and bust fit
+// only the vertices that follow humanoid bones, so long hair spreading out to the sides is
+// cropped instead of shrinking the character, while a round mascot keeps its whole body.
+export function framingSpans(mesh: ModelExtents, body: ModelExtents): Record<Framing, Span> {
+  if (!Number.isFinite(body.spans.full.minX)) return mesh.spans;
+  return { full: mesh.spans.full, knees: body.spans.knees, bust: body.spans.bust };
+}
+
 // Camera centre and distance that place the model in the area the way layout.ts places
 // a flat model. Without cut lines every framing shows the full body.
 export function cameraFit(
   area: Area,
   framing: Framing,
   cuts: { knees: number; bust: number } | null,
-  model: { minX: number; maxX: number; top: number; bottom: number },
+  model: ModelExtents,
   view: Size,
   fovDeg: number,
 ): { x: number; y: number; distance: number } {
   const effective: Framing = cuts === null ? "full" : framing;
-  const size = { width: model.maxX - model.minX, height: model.top - model.bottom };
+  const span = model.spans[effective];
+  const size = { width: span.maxX - span.minX, height: model.top - model.bottom };
   const p = placement(area, effective, cuts ?? { knees: 1, bust: 1 }, size);
   const visibleHeight = view.height / p.scale;
   return {
-    x: model.minX + (view.width / 2 - p.x) / p.scale,
+    x: span.minX + (view.width / 2 - p.x) / p.scale,
     y: model.top - (view.height / 2 - p.y) / p.scale,
     distance: visibleHeight / 2 / Math.tan((fovDeg * Math.PI) / 360),
   };
