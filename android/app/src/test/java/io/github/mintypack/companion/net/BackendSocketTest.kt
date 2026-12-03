@@ -130,6 +130,24 @@ class BackendSocketTest {
     }
 
     @Test
+    fun sendHelloReportsCurrentCamera() {
+        upgrade(serverListener())
+        val backend = newSocket()
+        var camera = false
+        backend.cameraAvailable = { camera }
+        backend.connect(server.url("/").toString(), "", "Desk")
+        assertEquals("open", status())
+        assertFalse(frame().getBoolean("camera"))
+
+        camera = true
+        backend.sendHello()
+        val hello = frame()
+        assertEquals("hello", hello.getString("type"))
+        assertEquals("Desk", hello.getString("device"))
+        assertTrue(hello.getBoolean("camera"))
+    }
+
+    @Test
     fun unauthorizedCloseStopsRetrying() {
         upgrade(serverListener(closeCode = 4401))
         newSocket(listOf(20)).connect(server.url("/").toString(), "wrong", "Desk")

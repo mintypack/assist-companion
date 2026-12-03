@@ -18,6 +18,9 @@
         tools:ignore="BatteryLife" />
     <!-- Listen while talking switches the audio mode to communication for the echo canceller -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- The look tool takes a photo with the front and back cameras -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:icon="@mipmap/ic_launcher"

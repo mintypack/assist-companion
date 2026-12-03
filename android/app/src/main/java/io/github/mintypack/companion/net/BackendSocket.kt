@@ -18,7 +18,7 @@ private const val UNAUTHORIZED_CLOSE_CODE = 4401
  * The WebSocket to the backend. Connects, identifies the device with a hello, and reconnects
  * after drops until [close] is called or the server rejects the token.
  *
- * [connect], [send], [sendBinary], [setDevice] and [close] are safe to call from any thread.
+ * [connect], [send], [sendBinary], [setDevice], [sendHello] and [close] are safe to call from any thread.
  */
 class BackendSocket(
     private val client: OkHttpClient,
@@ -92,6 +92,13 @@ class BackendSocket(
     fun setDevice(device: String) {
         synchronized(lock) {
             this.device = device
+            sendHello()
+        }
+    }
+
+    /** Sends a new hello when the socket is open, for example after [cameraAvailable] changed. */
+    fun sendHello() {
+        synchronized(lock) {
             val current = socket
             if (isOpen && current != null) current.send(helloJson())
         }

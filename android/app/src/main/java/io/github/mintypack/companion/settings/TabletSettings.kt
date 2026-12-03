@@ -117,7 +117,15 @@ class TabletSettingsStore(private val prefs: SharedPreferences) {
         prefs.edit().putString(KEY, settings.toJson()).apply()
     }
 
+    /** Whether the app has shown the camera permission dialog; Android cannot tell never asked from denied. */
+    fun cameraAsked(): Boolean = prefs.getBoolean(CAMERA_ASKED_KEY, false)
+
+    fun markCameraAsked() {
+        prefs.edit().putBoolean(CAMERA_ASKED_KEY, true).apply()
+    }
+
     private companion object {
         const val KEY = "settings"
+        const val CAMERA_ASKED_KEY = "camera_asked"
     }
 }

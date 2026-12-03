@@ -37,8 +37,11 @@ import android.widget.TextView
 import io.github.mintypack.companion.R
 import io.github.mintypack.companion.bridge.PageBridge
 import io.github.mintypack.companion.service.CompanionService
+import io.github.mintypack.companion.service.LookRequest
 import io.github.mintypack.companion.service.PageHost
+import io.github.mintypack.companion.service.Photo
 import io.github.mintypack.companion.service.ScreenLockAdmin
+import io.github.mintypack.companion.service.failedLook
 import io.github.mintypack.companion.settings.TabletSettings
 import io.github.mintypack.companion.settings.tabletSettingsStore
 import org.json.JSONObject
@@ -71,6 +74,8 @@ class StageActivity : Activity() {
     // Read by the service on its own thread
     @Volatile
     private var resumed = false
+    // Main thread only; null when the stage opened setup instead
+    private var photoTaker: PhotoTaker? = null
 
     private val retryLoad = Runnable { webView?.loadUrl(stageUrl(backendUrl)) }
 
@@ -96,6 +101,21 @@ class StageActivity : Activity() {
 
         override fun settingsChanged(previous: TabletSettings, current: TabletSettings) {
             main.post { onSettingsChanged(previous, current) }
+        }
+
+        override fun takePhotos(request: LookRequest, done: (List<Photo>, List<Pair<String, String>>) -> Unit) {
+            main.post {
+                val taker = photoTaker
+                if (taker == null || isDestroyed) {
+                    done(emptyList(), failedLook("the stage was closed"))
+                } else {
+                    taker.take(request, done)
+                }
+            }
+        }
+
+        override fun cancelPhotos(id: String) {
+            main.post { photoTaker?.cancel(id) }
         }
     }
 
@@ -144,6 +164,7 @@ class StageActivity : Activity() {
             }
         }
         setContentView(root)
+        photoTaker = PhotoTaker(this) { display.rotation }
         addWebView()
         root.addView(errorView, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         hideSystemBars()
@@ -162,17 +183,34 @@ class StageActivity : Activity() {
         if (!opened) return
         // Started while visible: Android only lets a microphone foreground service start from the foreground
         startForegroundService(Intent(this, CompanionService::class.java))
+        askCameraPermission(tabletSettingsStore().load())
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
         binder?.userActive()
+        // The permission may have been changed in Android settings meanwhile
+        binder?.checkCamera()
     }
 
     override fun onPause() {
         resumed = false
         super.onPause()
+    }
+
+    override fun onStop() {
+        // The camera may not be used from the background
+        photoTaker?.release()
+        super.onStop()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != CAMERA_REQUEST) return
+        // Empty results mean the request was interrupted, so it is asked again next time
+        if (grantResults.isNotEmpty()) tabletSettingsStore().markCameraAsked()
+        binder?.checkCamera()
     }
 
     // Touches count as activity for the screen-off timer
@@ -196,6 +234,8 @@ class StageActivity : Activity() {
 
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
+        photoTaker?.release()
+        photoTaker = null
         if (bound) {
             binder?.detachPage(host)
             unbindService(connection)
@@ -260,8 +300,20 @@ class StageActivity : Activity() {
             restartPage(newWebView = false)
         }
         if (current.kiosk && !previous.kiosk) requestBatteryExemption()
+        if (current.camera && !previous.camera) askCameraPermission(current)
         val screenOff = current.screenOffMinutes
         if (screenOff != null && screenOff != previous.screenOffMinutes) requestScreenLockAdmin()
+    }
+
+    /**
+     * Shows Android's camera permission dialog once: only while the Camera switch is on and the app
+     * has never asked. After a denial the settings sheet points to Android settings instead.
+     */
+    private fun askCameraPermission(settings: TabletSettings) {
+        if (!settings.camera) return
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) return
+        if (tabletSettingsStore().cameraAsked()) return
+        requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQUEST)
     }
 
     // Only a device admin may turn the screen off; without it the system screen timeout still applies
@@ -344,5 +396,6 @@ class StageActivity : Activity() {
     private companion object {
         const val TAG = "StageActivity"
         const val RETRY_MS = 5_000L
+        const val CAMERA_REQUEST = 1
     }
 }

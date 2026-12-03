@@ -1,11 +1,13 @@
 package io.github.mintypack.companion.service
 
+import android.Manifest
 import android.app.Service
 import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.os.Binder
@@ -56,6 +58,15 @@ interface PageHost {
     fun stageVisible(): Boolean
 
     fun settingsChanged(previous: TabletSettings, current: TabletSettings)
+
+    /**
+     * Takes the look photos after the request's countdown. [done] runs once, on any thread, unless
+     * [cancelPhotos] or another takePhotos comes first.
+     */
+    fun takePhotos(request: LookRequest, done: (List<Photo>, List<Pair<String, String>>) -> Unit)
+
+    /** Stops the look with [id] and frees the camera; nothing is reported for it. */
+    fun cancelPhotos(id: String)
 }
 
 /**
@@ -87,6 +98,11 @@ class CompanionService : Service() {
         /** The owner touched the stage; the idle screen timer starts again. */
         fun userActive() {
             worker.post { lastActiveMs = now() }
+        }
+
+        /** The camera permission may have changed: the stage asked for it or came back from Android settings. */
+        fun checkCamera() {
+            worker.post { updateCamera() }
         }
     }
 
@@ -157,6 +173,14 @@ class CompanionService : Service() {
             worker.post { lastActiveMs = now() }
         }
     }
+    // Read by the socket on OkHttp threads when it builds a hello
+    @Volatile
+    private var cameraUsable = false
+    private var cameraPermission = "unasked"
+    // The running look, and the check that waits for the stage to come to the front
+    private var lookId: String? = null
+    private var lookWait: Runnable? = null
+
     private val pageQueue = ArrayDeque<String>()
     // The latest reminders envelope, delivered when the page becomes ready
     private var remindersEnvelope: String? = null
@@ -212,6 +236,7 @@ class CompanionService : Service() {
             nowMs = now(),
         )
         socket = BackendSocket(http, socketListener)
+        socket.cameraAvailable = { cameraUsable }
         chimeCache = ChimeCache(File(cacheDir, "chime"), http)
         poller = WakeConfigPoller(
             http,
@@ -291,6 +316,7 @@ class CompanionService : Service() {
         speech = speechDetector
         router = FrameRouter(wakeEngine, speechDetector)
         startMic()
+        updateCamera()
         connectBackend()
         lastActiveMs = now()
         worker.post(tick)
@@ -344,6 +370,8 @@ class CompanionService : Service() {
             remindersHold = remindersHoldScreen(json)
         }
         toPage(envelope)
+        parseLook(json)?.let { onLook(it) }
+        parseLookCancel(json)?.let { onLookCancel(it) }
     }
 
     private fun onServerAudio(bytes: ByteArray) {
@@ -358,6 +386,7 @@ class CompanionService : Service() {
         lastActiveMs = now()
         screenOnSent = true
         newHost.setKeepScreenOn(true)
+        updateCamera()
     }
 
     private fun onDetach(oldHost: PageHost) {
@@ -386,7 +415,7 @@ class CompanionService : Service() {
                 store.save(action.settings)
                 applySettings(action.settings)
                 // Sends back what was kept, for example the old address when the new one was invalid
-                toPage(BridgeEnvelope.settings(settings))
+                toPage(BridgeEnvelope.settings(settings, cameraPermission))
             }
             PageAction.Ready -> onPageReady()
         }
@@ -395,7 +424,7 @@ class CompanionService : Service() {
     private fun onPageReady() {
         val current = host ?: return
         pageReady = true
-        current.deliver(BridgeEnvelope.settings(settings))
+        current.deliver(BridgeEnvelope.settings(settings, cameraPermission))
         socketStatus?.let { current.deliver(BridgeEnvelope.status(it)) }
         while (pageQueue.isNotEmpty()) current.deliver(pageQueue.removeFirst())
         // Last, so an older list in the queue never replaces the latest one
@@ -441,6 +470,7 @@ class CompanionService : Service() {
         if (new.sensitivity != previous.sensitivity) {
             activePhrases?.let { applyPhrases(it) }
         }
+        if (new.camera != previous.camera) updateCamera()
         host?.settingsChanged(previous, new)
     }
 
@@ -455,6 +485,81 @@ class CompanionService : Service() {
             // The recorder restart failed and capture is stopped
             onMicError(e)
         }
+    }
+
+    // Camera
+
+    /**
+     * Reads the camera permission again. A new hello tells the backend when the camera became usable
+     * or unusable (the Camera switch or the permission changed); the page hears of a permission change.
+     */
+    private fun updateCamera() {
+        val granted = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val permission = cameraPermissionState(granted, store.cameraAsked())
+        val usable = cameraAllowed(settings, granted)
+        if (usable != cameraUsable) {
+            cameraUsable = usable
+            socket.sendHello()
+        }
+        if (permission != cameraPermission) {
+            cameraPermission = permission
+            deliverLive(BridgeEnvelope.settings(settings, permission))
+        }
+    }
+
+    private fun onLook(request: LookRequest) {
+        // A newer look replaces a running one
+        lookId?.let { stopLook(it) }
+        lookId = request.id
+        updateCamera()
+        if (!cameraUsable) {
+            val reason = if (settings.camera) "camera permission is off" else "camera is off"
+            finishLook(request.id, emptyList(), failedLook(reason))
+            return
+        }
+        // The countdown on the page must be seen, so the stage comes up and the screen turns on
+        bringStageToFront()
+        waitForStage(request.copy(countdownS = clampCountdown(request.countdownS)), now())
+    }
+
+    /** Starts the photos once the stage is in front; gives up after STAGE_WAIT_MS. */
+    private fun waitForStage(request: LookRequest, startedMs: Long) {
+        lookWait = null
+        if (lookId != request.id) return
+        val current = host
+        if (current != null && current.stageVisible()) {
+            current.takePhotos(request) { photos, errors ->
+                worker.post { finishLook(request.id, photos, errors) }
+            }
+            return
+        }
+        if (now() - startedMs >= STAGE_WAIT_MS) {
+            finishLook(request.id, emptyList(), failedLook("the stage did not come to the front"))
+            return
+        }
+        val retry = Runnable { waitForStage(request, startedMs) }
+        lookWait = retry
+        worker.postDelayed(retry, STAGE_POLL_MS)
+    }
+
+    private fun onLookCancel(id: String) {
+        if (lookId != id) return
+        stopLook(id)
+        lookId = null
+    }
+
+    private fun stopLook(id: String) {
+        lookWait?.let { worker.removeCallbacks(it) }
+        lookWait = null
+        host?.cancelPhotos(id)
+    }
+
+    /** Sends the result to the backend and the photos to the page, unless the look was cancelled or replaced. */
+    private fun finishLook(id: String, photos: List<Photo>, errors: List<Pair<String, String>>) {
+        if (lookId != id) return
+        lookId = null
+        if (!socket.send(lookResultJson(id, photos, errors))) Log.w(TAG, "look result dropped: not connected")
+        if (photos.isNotEmpty()) toPage(BridgeEnvelope.lookPhotos(id, photos))
     }
 
     // Wake phrases
@@ -737,6 +842,8 @@ class CompanionService : Service() {
         const val TICK_MS = 100L
         const val MIC_LEVEL_MS = 33L
         const val WAKE_SCREEN_MS = 5_000L
+        const val STAGE_WAIT_MS = 2_000L
+        const val STAGE_POLL_MS = 100L
         const val PAGE_QUEUE_MAX = 1_000
         val MIC_RETRY_MS = listOf(1_000L, 2_000L, 5_000L, 10_000L, 30_000L)
         const val AUDIO_START = """{"type":"audio_start","sample_rate":16000}"""

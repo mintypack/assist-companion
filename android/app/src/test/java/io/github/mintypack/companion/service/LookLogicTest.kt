@@ -76,4 +76,46 @@ class LookLogicTest {
         assertFalse(cameraAllowed(TabletSettings(camera = true), false))
         assertFalse(cameraAllowed(TabletSettings(camera = false), true))
     }
+
+    @Test
+    fun countdownIsClampedToTenSeconds() {
+        assertEquals(0, clampCountdown(-2))
+        assertEquals(3, clampCountdown(3))
+        assertEquals(10, clampCountdown(10))
+        assertEquals(10, clampCountdown(600))
+    }
+
+    @Test
+    fun permissionStateTellsNeverAskedFromDenied() {
+        assertEquals("granted", cameraPermissionState(granted = true, asked = false))
+        assertEquals("granted", cameraPermissionState(granted = true, asked = true))
+        assertEquals("denied", cameraPermissionState(granted = false, asked = true))
+        assertEquals("unasked", cameraPermissionState(granted = false, asked = false))
+    }
+
+    @Test
+    fun photoSizeFitsLongestSide() {
+        assertEquals(1024 to 768, fitLongestSide(4000, 3000, 1024))
+        assertEquals(576 to 1024, fitLongestSide(1080, 1920, 1024))
+        assertEquals(1024 to 1024, fitLongestSide(2048, 2048, 1024))
+    }
+
+    @Test
+    fun smallPhotoKeepsItsSize() {
+        assertEquals(640 to 480, fitLongestSide(640, 480, 1024))
+        assertEquals(1024 to 10, fitLongestSide(1024, 10, 1024))
+    }
+
+    @Test
+    fun thinPhotoKeepsAtLeastOnePixel() {
+        assertEquals(1024 to 1, fitLongestSide(10_000, 2, 1024))
+    }
+
+    @Test
+    fun failedLookHasAnErrorPerCamera() {
+        assertEquals(
+            listOf("front" to "camera is off", "back" to "camera is off"),
+            failedLook("camera is off"),
+        )
+    }
 }

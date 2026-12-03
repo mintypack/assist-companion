@@ -62,6 +62,10 @@ dependencies {
     // sherpa-onnx library (Kotlin API and native libraries), placed by scripts/fetch-native.sh
     implementation(files("libs/sherpa-onnx.aar"))
     implementation(libs.okhttp)
+    // CameraX takes the look photos; the stage owns a small LifecycleOwner for it
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.lifecycle.runtime)
     testImplementation(libs.junit)
     testImplementation(libs.mockwebserver)
     // The Android SDK org.json is a stub in JVM unit tests

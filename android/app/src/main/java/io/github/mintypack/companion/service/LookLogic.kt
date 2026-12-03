@@ -9,9 +9,18 @@ import org.json.JSONObject
 // The backend rejects a jpeg larger than this
 private const val MAX_JPEG_BYTES = 2_000_000
 
+// The longest countdown the app runs, whatever the backend asks for
+private const val MAX_COUNTDOWN_S = 10
+
 data class LookRequest(val id: String, val countdownS: Int)
 
 data class Photo(val camera: String, val jpeg: ByteArray)
+
+/** The cameras a look uses, in the order it takes them. */
+val LOOK_CAMERAS = listOf("front", "back")
+
+/** One error entry per camera, for a look that could not take any photo. */
+fun failedLook(message: String): List<Pair<String, String>> = LOOK_CAMERAS.map { it to message }
 
 /** Returns the request for a `look` message, or null for another type, a blank id or malformed JSON. */
 fun parseLook(json: String): LookRequest? {
@@ -62,6 +71,28 @@ fun photosJson(photos: List<Photo>): JSONArray {
 
 fun cameraAllowed(settings: TabletSettings, permissionGranted: Boolean): Boolean =
     settings.camera && permissionGranted
+
+fun clampCountdown(seconds: Int): Int = seconds.coerceIn(0, MAX_COUNTDOWN_S)
+
+/**
+ * The camera permission as the page sees it: "granted", "denied" or "unasked". Android cannot tell
+ * a never asked permission from a denied one, so the app remembers whether it asked.
+ */
+fun cameraPermissionState(granted: Boolean, asked: Boolean): String = when {
+    granted -> "granted"
+    asked -> "denied"
+    else -> "unasked"
+}
+
+/** Width and height scaled down so the longest side is at most [maxSide]; smaller sizes are kept. */
+fun fitLongestSide(width: Int, height: Int, maxSide: Int): Pair<Int, Int> {
+    val longest = maxOf(width, height)
+    if (longest <= maxSide) return width to height
+    val scale = maxSide.toDouble() / longest
+    val scaledWidth = maxOf(1, Math.round(width * scale).toInt())
+    val scaledHeight = maxOf(1, Math.round(height * scale).toInt())
+    return scaledWidth to scaledHeight
+}
 
 private fun parseObject(json: String): JSONObject? = try {
     JSONObject(json)
