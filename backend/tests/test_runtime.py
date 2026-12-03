@@ -996,7 +996,7 @@ async def test_missing_secret_logs_one_line(tmp_path, monkeypatch, caplog):
 
 @pytest.mark.anyio
 async def test_unexpected_start_failure_logs_traceback(tmp_path, monkeypatch, caplog):
-    async def broken_recover(self: Any) -> None:
+    async def broken_recover(self: Any, skip: str | None = None) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr("companion.session_manager.SessionManager.recover", broken_recover)
@@ -1030,7 +1030,7 @@ async def test_failure_after_mcp_start_closes_mcp(tmp_path, monkeypatch):
     async def fake_aclose(self: Any) -> None:
         closed.append(True)
 
-    async def broken_recover(self: Any) -> None:
+    async def broken_recover(self: Any, skip: str | None = None) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr("companion.mcp_manager.McpManager.aclose", fake_aclose)
@@ -1558,3 +1558,74 @@ async def test_stale_photos_do_not_attach_to_a_later_turn(tmp_path):
     await wait_for(lambda: IDLE in app.messages)
     assert not has_photo(llm.stream_calls[1][0])
     assert look.take_photo_message() is None
+
+
+async def talked_holder(tmp_path: Path, llm: FakeLLM) -> RuntimeHolder:
+    holder = RuntimeHolder(write_paths(tmp_path), llm_factory=lambda c, s: llm)
+    await holder.start()
+    turns = holder.current.turns
+    assert turns is not None
+    await turns.submit("hello")
+    await wait_idle(holder.current)
+    return holder
+
+
+@pytest.mark.anyio
+async def test_reload_with_carry_keeps_conversation(tmp_path):
+    llm = FakeLLM([[TextDelta("hi"), Completion("hi", [])]], summary="Said hi.")
+    holder = await talked_holder(tmp_path, llm)
+    first = holder.current.sessions
+    assert first is not None
+    before = first.current()
+    history = list(before.history)
+    await holder.reload(carry_session=True)
+    sessions = holder.current.sessions
+    assert sessions is not None and sessions is not first
+    after = sessions.current()
+    assert (after.id, after.history) == (before.id, history)
+    assert after.has_user_turns()
+    assert llm.complete_calls == []
+    assert sessions.store.unsummarized() == [before.id]
+    await holder.current.stop()
+    assert sessions.store.unsummarized() == []
+
+
+@pytest.mark.anyio
+async def test_reload_without_carry_ends_session(tmp_path):
+    llm = FakeLLM([[TextDelta("hi"), Completion("hi", [])]], summary="Said hi.")
+    holder = await talked_holder(tmp_path, llm)
+    first = holder.current.sessions
+    assert first is not None
+    before = first.current()
+    await holder.reload()
+    sessions = holder.current.sessions
+    assert sessions is not None
+    assert sessions.store.unsummarized() == []
+    assert [s.text for s in sessions.store.summaries_since(datetime(2000, 1, 1, tzinfo=UTC))] == [
+        "Said hi."
+    ]
+    assert sessions.current().id != before.id
+    await holder.current.stop()
+
+
+@pytest.mark.anyio
+async def test_reload_with_carry_into_failed_start_leaves_transcript_for_recovery(tmp_path):
+    llm = FakeLLM([[TextDelta("hi"), Completion("hi", [])]], summary="Said hi.")
+    holder = await talked_holder(tmp_path, llm)
+    store = SessionStore(holder.paths.data / "sessions")
+    holder.paths.config.write_text("llm: {}\n")
+    await holder.reload(carry_session=True)
+    assert holder.current.error is not None
+    [open_id] = store.unsummarized()
+    holder.paths.config.write_text(VALID)
+    await holder.reload(carry_session=True)
+    assert store.unsummarized() == []
+    sessions = holder.current.sessions
+    assert sessions is not None and sessions.current().id != open_id
+    await holder.current.stop()
+
+
+@pytest.mark.anyio
+async def test_stop_keeping_session_without_open_session_returns_none(tmp_path):
+    rt = await Runtime.start(write_paths(tmp_path), llm_factory=lambda c, s: FakeLLM([]))
+    assert await rt.stop(keep_session=True) is None

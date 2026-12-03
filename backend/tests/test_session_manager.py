@@ -14,6 +14,7 @@ from companion.look import PHOTO_PLACEHOLDER
 from companion.mcp_manager import McpTool, ServerStatus, ToolInfo
 from companion.media import MediaService
 from companion.memory import MemoryStore
+from companion.message_time import strip_stamp
 from companion.quiet import QuietStore
 from companion.reminders import ReminderStore
 from companion.scheduler import is_reminder_note
@@ -669,3 +670,75 @@ def test_photo_message_not_stored_in_transcript(tmp_path):
     s.add(photo)
     assert s.history[-1] == photo
     assert m.store.read(s.id) == [{"role": "user", "content": PHOTO_PLACEHOLDER}]
+
+
+@pytest.mark.anyio
+async def test_carry_detaches_without_summary(tmp_path):
+    llm = FakeLLM([], summary="Should not be used.")
+    m = manager(tmp_path, llm)
+    s = m.current()
+    s.add({"role": "user", "content": "hello"})
+    carry = m.carry()
+    assert carry is not None
+    assert (carry.id, carry.started, carry.user_turns, carry.notes) == (s.id, NOW, True, False)
+    assert m.carry() is None
+    assert llm.complete_calls == []
+    assert summaries(m) == []
+    assert m.store.unsummarized() == [s.id]
+    assert m.current() is not s
+
+
+def test_carry_without_open_session_is_none(tmp_path):
+    assert manager(tmp_path, FakeLLM([])).carry() is None
+
+
+def test_adopt_keeps_id_history_and_note(tmp_path):
+    first = manager(tmp_path, FakeLLM([]))
+    s = first.current()
+    s.add({"role": "user", "content": REMINDER_NOTE})
+    s.add({"role": "user", "content": "hello"})
+    s.add({"role": "assistant", "content": "Hi."})
+    s.replace_history(s.history[1:], "the owner said hello")
+    s.images_refused = True
+    carry = first.carry()
+    assert carry is not None
+    t = Clock(NOW + timedelta(minutes=3))
+    second = manager(tmp_path, FakeLLM([]), mcp=StubMcp([tool("ha", "off")]), clock=t)
+    adopted = second.adopt(carry)
+    assert second.current() is adopted
+    assert (adopted.id, adopted.started, adopted.last_active) == (s.id, NOW, t.now)
+    assert adopted.history == s.history and adopted.history is not s.history
+    assert adopted.note == "the owner said hello"
+    assert "the owner said hello" in adopted.system_prompt()
+    assert adopted.images_refused is True
+    assert adopted.has_user_turns() and adopted.has_reminder_notes()
+    assert [spec.name for spec in adopted.registry.loaded_specs() if spec.source == "ha"] == [
+        "ha__off"
+    ]
+
+
+def test_adopted_session_appends_to_same_transcript(tmp_path):
+    first = manager(tmp_path, FakeLLM([]))
+    s = first.current()
+    s.add({"role": "user", "content": "one"})
+    carry = first.carry()
+    assert carry is not None
+    second = manager(tmp_path, FakeLLM([]))
+    second.adopt(carry).add({"role": "user", "content": "two"})
+    assert [strip_stamp(m["content"]) for m in second.store.read(s.id)] == ["one", "two"]
+    assert second.store.unsummarized() == [s.id]
+
+
+@pytest.mark.anyio
+async def test_recover_skips_carried_session(tmp_path):
+    first = manager(tmp_path, FakeLLM([]))
+    first.current().add({"role": "user", "content": "keep me open"})
+    carry = first.carry()
+    assert carry is not None
+    other = orphan(tmp_path, [{"role": "user", "content": "old"}])
+    llm = FakeLLM([], summary="Old talk.")
+    second = manager(tmp_path, llm)
+    await second.recover(skip=carry.id)
+    assert len(llm.complete_calls) == 1
+    assert second.store.unsummarized() == [carry.id]
+    assert [s.session_id for s in second.store.summaries_since(NOW - timedelta(days=1))] == [other]

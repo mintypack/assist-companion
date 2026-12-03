@@ -35,7 +35,7 @@ from companion.quiet import QuietStore
 from companion.reminders import ReminderStore
 from companion.scheduler import ReminderScheduler
 from companion.secret_store import MissingSecretError, SecretStore
-from companion.session_manager import SessionManager
+from companion.session_manager import SessionCarry, SessionManager
 from companion.sessions import SessionStore
 from companion.speech import (
     OpenAISynthesizer,
@@ -719,6 +719,7 @@ class Runtime:
         debug: DebugLog | None = None,
         synth_factory: SynthFactory = openai_synthesizer,
         stt_factory: SttFactory = openai_transcriber,
+        carry: SessionCarry | None = None,
     ) -> "Runtime":
         secrets = SecretStore(paths.data / "secrets.yaml")
         config: Config | None = None
@@ -774,7 +775,10 @@ class Runtime:
                 quiet=quiet,
                 look=look,
             )
-            await sessions.recover()
+            # A carried session stays open, so recover leaves its transcript alone
+            await sessions.recover(skip=carry.id if carry is not None else None)
+            if carry is not None:
+                sessions.adopt(carry)
             agent = Agent(llm, budget_tokens=config.session.context_budget_tokens)
         except asyncio.CancelledError:
             if mcp is not None:
@@ -829,9 +833,10 @@ class Runtime:
             runtime._media_task = asyncio.create_task(media.run(turns.broadcast), name="media")
         return runtime
 
-    async def stop(self) -> None:
+    async def stop(self, keep_session: bool = False) -> SessionCarry | None:
+        """Stop everything; with keep_session the open session is returned instead of ended."""
         if self._stopped:
-            return
+            return None
         self._stopped = True
         if self.logins is not None:
             self.logins.cancel_all()
@@ -848,10 +853,15 @@ class Runtime:
         if self._idle_task is not None:
             self._idle_task.cancel()
             await asyncio.wait([self._idle_task])
+        carry = None
         if self.sessions is not None:
-            await self.sessions.end_current()
+            if keep_session:
+                carry = self.sessions.carry()
+            else:
+                await self.sessions.end_current()
         if self.mcp is not None:
             await self.mcp.aclose()
+        return carry
 
 
 class RuntimeHolder:
@@ -887,16 +897,23 @@ class RuntimeHolder:
     async def start(self) -> None:
         self._current = await self._start_runtime()
 
-    async def _start_runtime(self) -> Runtime:
+    async def _start_runtime(self, carry: SessionCarry | None = None) -> Runtime:
         return await Runtime.start(
-            self._paths, self._llm_factory, self.debug, self._synth_factory, self._stt_factory
+            self._paths,
+            self._llm_factory,
+            self.debug,
+            self._synth_factory,
+            self._stt_factory,
+            carry=carry,
         )
 
-    async def reload(self) -> None:
+    async def reload(self, carry_session: bool = False) -> None:
+        """Restart the runtime; with carry_session the open session continues in the new one."""
         async with self._reload_lock:
+            carry = None
             if self._current is not None:
-                await self._current.stop()
-            self._current = await self._start_runtime()
+                carry = await self._current.stop(keep_session=carry_session)
+            self._current = await self._start_runtime(carry)
             for hook in list(self._hooks):
                 try:
                     hook(self._current)

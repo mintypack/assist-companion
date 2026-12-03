@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
@@ -97,6 +98,19 @@ def mcp_handler(mcp: McpTools, exposed_name: str) -> ToolHandler:
     return handler
 
 
+@dataclass(frozen=True)
+class SessionCarry:
+    """An open session detached from one manager so the next one can adopt it."""
+
+    id: str
+    started: datetime
+    history: list[dict[str, Any]]
+    note: str
+    images_refused: bool
+    user_turns: bool
+    notes: bool
+
+
 class Session:
     def __init__(
         self,
@@ -109,6 +123,9 @@ class Session:
         store: SessionStore,
         clock: Callable[[], datetime],
         tz: ZoneInfo,
+        *,
+        user_turns: bool = False,
+        notes: bool = False,
     ) -> None:
         self.id = session_id
         self.started = started
@@ -126,8 +143,8 @@ class Session:
         self._clock = clock
         self._tz = tz
         # Whether the owner said something; reminder and timer notes do not count
-        self._user_turns = False
-        self._notes = False
+        self._user_turns = user_turns
+        self._notes = notes
 
     def system_prompt(self) -> str:
         return build_system_prompt(
@@ -216,6 +233,27 @@ class SessionManager:
         self._current.last_active = self._clock()
         return self._current
 
+    def carry(self) -> SessionCarry | None:
+        """Detach the open session without ending or summarizing it."""
+        session = self._current
+        if session is None:
+            return None
+        self._current = None
+        return SessionCarry(
+            id=session.id,
+            started=session.started,
+            history=list(session.history),
+            note=session.note,
+            images_refused=session.images_refused,
+            user_turns=session.has_user_turns(),
+            notes=session.has_reminder_notes(),
+        )
+
+    def adopt(self, carry: SessionCarry) -> Session:
+        """Make a carried session the open one, with this manager's tools and character."""
+        self._current = self._start(carry)
+        return self._current
+
     async def end_current(self) -> None:
         session = self._current
         if session is None:
@@ -247,10 +285,11 @@ class SessionManager:
             except Exception:
                 logger.exception("Idle check failed")
 
-    async def recover(self) -> None:
+    async def recover(self, skip: str | None = None) -> None:
+        """Summarize every unsummarized transcript except the open one and skip."""
         open_id = self._current.id if self._current is not None else None
         for session_id in self.store.unsummarized():
-            if session_id == open_id:
+            if session_id in (open_id, skip):
                 continue
             try:
                 recovered = await self._recover_one(session_id)
@@ -342,7 +381,7 @@ class SessionManager:
             states[name] = "promoted"
         return states
 
-    def _start(self) -> Session:
+    def _start(self, carry: SessionCarry | None = None) -> Session:
         now = self._clock()
         registry = self._builtin_registry()
         tools = self.mcp.tools()
@@ -360,9 +399,9 @@ class SessionManager:
         summaries = [
             s.text for s in self.store.summaries_since(now - window) if s.text != REMINDERS_ONLY
         ]
-        return Session(
-            session_id=self.store.new_id(now),
-            started=now,
+        session = Session(
+            session_id=carry.id if carry is not None else self.store.new_id(now),
+            started=carry.started if carry is not None else now,
             registry=registry,
             character=self.character,
             memory=self.memory.snapshot(),
@@ -370,7 +409,15 @@ class SessionManager:
             store=self.store,
             clock=self._clock,
             tz=ZoneInfo(self.config.timezone),
+            user_turns=carry.user_turns if carry is not None else False,
+            notes=carry.notes if carry is not None else False,
         )
+        if carry is not None:
+            session.history = list(carry.history)
+            session.note = carry.note
+            session.images_refused = carry.images_refused
+            session.last_active = now
+        return session
 
     async def _summarize(self, messages: list[dict[str, Any]]) -> str | None:
         """Return the one-line summary, or None when the summary call failed."""
