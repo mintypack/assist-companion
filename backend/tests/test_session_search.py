@@ -1,3 +1,4 @@
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -6,7 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from companion.session_search import session_search_tool
-from companion.sessions import SessionStore, Summary
+from companion.sessions import SessionHit, SessionStore, Summary
 
 TZ = ZoneInfo("America/New_York")
 MISSING = "Error: give a query, a date range, or both"
@@ -87,3 +88,47 @@ async def test_no_match_message(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     store.add_summary(Summary("2026-11-30-aaaaaaaa", MON, MON, "garage"))
     assert await run(store, {"query": "kitchen"}) == "No past conversations matched."
+
+
+@pytest.mark.anyio
+async def test_common_words_are_not_searched(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.add_summary(Summary("2026-11-30-aaaaaaaa", MON, MON, "What did we do about it?"))
+    assert await run(store, {"query": "what did we talk about"}) == MISSING
+
+
+@pytest.mark.anyio
+async def test_reminder_note_is_not_owner_words(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    note = "Sent Mon 2026-11-30 14:05\n[Reminder due] water the plant"
+    store.append("2026-11-30-aaaaaaaa", {"role": "user", "content": note}, MON)
+    out = await run(store, {"query": "plant"})
+    assert 'Note: "[Reminder due] water the plant"' in out
+    assert "Owner said" not in out
+
+
+@pytest.mark.anyio
+async def test_says_when_results_are_cut(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    for i in range(7):
+        store.add_summary(Summary(f"2026-11-2{i}-0000000{i}", MON, MON, f"garage {i}"))
+    out = await run(store, {"query": "garage"})
+    assert out.count("Summary:") == 5
+    assert out.endswith("Showing 5 of 7 matching conversations; narrow the search to see others.")
+
+
+class ThreadRecordingStore(SessionStore):
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.thread: int | None = None
+
+    def search(self, *args: Any, **kwargs: Any) -> list[SessionHit]:
+        self.thread = threading.get_ident()
+        return super().search(*args, **kwargs)
+
+
+@pytest.mark.anyio
+async def test_search_runs_off_the_event_loop_thread(tmp_path: Path) -> None:
+    store = ThreadRecordingStore(tmp_path)
+    await run(store, {"query": "garage"})
+    assert store.thread is not None and store.thread != threading.get_ident()

@@ -1,12 +1,13 @@
 import json
 import re
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from companion.look import PHOTO_PLACEHOLDER
+from companion.look import is_look_note
 from companion.message_time import strip_stamp
 
 SUMMARIES_FILE = "summaries.jsonl"
@@ -28,14 +29,18 @@ class SessionHit:
     session_id: str
     started: datetime
     summary: str | None
-    # A cut of the first matching message, and who said it ("user" or "assistant")
+    # A cut of the first matching message, and its source: "user", "assistant" or "note"
     excerpt: str | None
     role: str | None
 
 
-def _first_match(text: str, words: list[str]) -> int | None:
-    lowered = text.lower()
-    found = [i for i in (lowered.find(w) for w in words) if i >= 0]
+def _word_patterns(words: list[str]) -> list[re.Pattern[str]]:
+    """Match each word at the start of a word, in any case, so "light" finds "lights"."""
+    return [re.compile(rf"\b{re.escape(w)}", re.IGNORECASE) for w in words]
+
+
+def _first_match(text: str, patterns: list[re.Pattern[str]]) -> int | None:
+    found = [m.start() for m in (p.search(text) for p in patterns) if m is not None]
     return min(found) if found else None
 
 
@@ -57,13 +62,18 @@ def _excerpt(text: str, at: int) -> str:
     return f"{prefix}{text[start:end].strip()}{suffix}"
 
 
-def _searchable(message: dict[str, Any]) -> str | None:
+def _searchable(message: dict[str, Any], is_note: Callable[[str], bool]) -> tuple[str, str] | None:
+    """Return the message's source and text without its Sent line, or None if not searched."""
+    role = message.get("role")
     content = message.get("content")
-    if message.get("role") not in SEARCHED_ROLES or not isinstance(content, str):
+    if role not in SEARCHED_ROLES or not isinstance(content, str) or is_look_note(message):
         return None
-    if content == PHOTO_PLACEHOLDER:
-        return None
-    return strip_stamp(content)
+    source = "note" if role == "user" and is_note(content) else str(role)
+    return source, strip_stamp(content)
+
+
+def _never(_: str) -> bool:
+    return False
 
 
 def _require_aware(value: datetime) -> None:
@@ -166,45 +176,52 @@ class SessionStore:
         start: datetime | None,
         end: datetime | None,
         exclude: str | None,
-        limit: int = 5,
+        is_note: Callable[[str], bool] = _never,
     ) -> list[SessionHit]:
-        """Find sessions by lowercase words and a start time range; no words means any session.
+        """Find sessions by words and a start time range; no words means any session.
 
-        start is inclusive and end exclusive. Ranked by distinct words found, then newest first.
+        start is inclusive and end exclusive. Ranked by distinct words found, then newest
+        first. is_note tells backend notes apart from the owner's own messages.
         """
+        patterns = _word_patterns(words)
         summaries = {s.session_id: s for s in self._summaries()}
         ids = set(summaries)
         if self._dir.is_dir():
             ids |= {p.stem for p in self._dir.glob("*.jsonl") if TRANSCRIPT_ID.fullmatch(p.stem)}
         ids.discard(exclude or "")
+
+        def in_range(started: datetime) -> bool:
+            return (start is None or started >= start) and (end is None or started < end)
+
         scored: list[tuple[int, SessionHit]] = []
         for session_id in ids:
             summary = summaries.get(session_id)
+            # The summary's start time skips reading transcripts outside the range
+            if summary is not None and not in_range(summary.started):
+                continue
             entries = self._entries(session_id)
             if summary is not None:
                 started = summary.started
-            elif entries:
+            elif entries and in_range(entries[0][0]):
                 started = entries[0][0]
             else:
                 continue
-            if (start is not None and started < start) or (end is not None and started >= end):
-                continue
-            texts = [(m.get("role"), t) for _, m in entries if (t := _searchable(m)) is not None]
-            haystack = " ".join([summary.text if summary else "", *(t for _, t in texts)]).lower()
-            score = sum(1 for w in words if w in haystack)
+            texts = [t for _, m in entries if (t := _searchable(m, is_note)) is not None]
+            haystack = [summary.text if summary else "", *(text for _, text in texts)]
+            score = sum(1 for p in patterns if any(p.search(h) for h in haystack))
             if words and score == 0:
                 continue
             excerpt: str | None = None
-            role: str | None = None
-            for message_role, text in texts if words else []:
-                at = _first_match(text, words)
+            source: str | None = None
+            for message_source, text in texts if words else []:
+                at = _first_match(text, patterns)
                 if at is not None:
-                    excerpt, role = _excerpt(text, at), str(message_role)
+                    excerpt, source = _excerpt(text, at), message_source
                     break
-            hit = SessionHit(session_id, started, summary.text if summary else None, excerpt, role)
-            scored.append((score, hit))
+            summary_text = summary.text if summary else None
+            scored.append((score, SessionHit(session_id, started, summary_text, excerpt, source)))
         scored.sort(key=lambda pair: (pair[0], pair[1].started), reverse=True)
-        return [hit for _, hit in scored[:limit]]
+        return [hit for _, hit in scored]
 
     def _transcript(self, session_id: str) -> Path:
         return self._dir / f"{session_id}.jsonl"

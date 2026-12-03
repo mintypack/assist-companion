@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from companion.look import PHOTO_PLACEHOLDER
+from companion.look import PHOTO_PLACEHOLDER, PHOTOS_NOT_SENT
 from companion.sessions import SessionStore, Summary
 
 NOW = datetime(2026, 11, 27, 10, tzinfo=UTC)
@@ -190,16 +190,15 @@ def test_search_ignores_sent_stamp(tmp_path: Path) -> None:
     assert len(s.search(["hello"], None, None, None)) == 1
 
 
-def test_search_excludes_current_session_and_limits(tmp_path: Path) -> None:
+def test_search_excludes_current_session_and_returns_all(tmp_path: Path) -> None:
     s = SessionStore(tmp_path)
     ids = [f"2026-11-2{i}-0000000{i}" for i in range(7)]
     for i, sid in enumerate(ids):
         write_session(s, sid, NOW + timedelta(hours=i), [user("garage")])
     hits = s.search(["garage"], None, None, None)
-    assert [h.session_id for h in hits] == list(reversed(ids))[:5]
+    assert [h.session_id for h in hits] == list(reversed(ids))
     excluded = s.search(["garage"], None, None, ids[-1])
     assert ids[-1] not in [h.session_id for h in excluded]
-    assert len(s.search(["garage"], None, None, None, limit=2)) == 2
 
 
 def test_search_date_range_uses_start_time(tmp_path: Path) -> None:
@@ -242,3 +241,35 @@ def test_search_short_message_not_trimmed(tmp_path: Path) -> None:
     write_session(s, "2026-11-20-aaaaaaaa", NOW, [{"role": "assistant", "content": "Garage done."}])
     hit = s.search(["garage"], None, None, None)[0]
     assert hit.excerpt == "Garage done." and hit.role == "assistant"
+
+
+def test_search_matches_word_starts_only(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    write_session(s, "2026-11-20-aaaaaaaa", NOW, [user("I was thinking about tokens")])
+    assert s.search(["in"], None, None, None) == []
+    assert s.search(["ok"], None, None, None) == []
+    assert len(s.search(["think"], None, None, None)) == 1
+
+
+def test_search_skips_photo_refusal_note(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    note = f"{PHOTOS_NOT_SENT}: the model refused images]"
+    write_session(s, "2026-11-20-aaaaaaaa", NOW, [user(note)])
+    assert s.search(["photos"], None, None, None) == []
+
+
+def test_search_marks_backend_notes(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    write_session(s, "2026-11-20-aaaaaaaa", NOW, [user("[Reminder due] water the plant")])
+    plain = s.search(["plant"], None, None, None)[0]
+    assert plain.role == "user"
+    noted = s.search(["plant"], None, None, None, is_note=lambda t: t.startswith("[Reminder"))[0]
+    assert noted.role == "note"
+
+
+def test_search_unicode_excerpt_keeps_match(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    filler = " ".join(["İİİİ"] * 60)
+    write_session(s, "2026-11-20-aaaaaaaa", NOW, [user(f"{filler} garage {filler}")])
+    excerpt = s.search(["garage"], None, None, None)[0].excerpt
+    assert excerpt is not None and "garage" in excerpt
