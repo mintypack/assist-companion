@@ -87,6 +87,26 @@ class BackendSocketTest {
     }
 
     @Test
+    fun helloCarriesCameraFromProvider() {
+        upgrade(serverListener())
+        val backend = newSocket()
+        backend.cameraAvailable = { true }
+        backend.connect(server.url("/").toString(), "", "Desk")
+
+        assertEquals("open", status())
+        assertTrue(frame().getBoolean("camera"))
+    }
+
+    @Test
+    fun helloCameraIsFalseByDefault() {
+        upgrade(serverListener())
+        newSocket().connect(server.url("/").toString(), "", "Desk")
+
+        assertEquals("open", status())
+        assertFalse(frame().getBoolean("camera"))
+    }
+
+    @Test
     fun sendsHelloWithoutTokenWhenEmpty() {
         upgrade(serverListener())
         newSocket().connect(server.url("/").toString(), "", "Desk")

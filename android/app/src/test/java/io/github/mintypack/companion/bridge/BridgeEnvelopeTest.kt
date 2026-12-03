@@ -1,5 +1,6 @@
 package io.github.mintypack.companion.bridge
 
+import io.github.mintypack.companion.service.Photo
 import io.github.mintypack.companion.settings.Sensitivity
 import io.github.mintypack.companion.settings.TabletSettings
 import org.json.JSONObject
@@ -97,5 +98,31 @@ class BridgeEnvelopeTest {
         val json = JSONObject(BridgeEnvelope.settings(TabletSettings(token = "t")))
         assertEquals("settings", json.getString("kind"))
         assertEquals("t", json.getJSONObject("settings").getString("token"))
+    }
+
+    @Test
+    fun settingsCarriesCameraPermission() {
+        val json = JSONObject(BridgeEnvelope.settings(TabletSettings(), "denied"))
+        assertEquals("denied", json.getJSONObject("settings").getString("cameraPermission"))
+    }
+
+    @Test
+    fun cameraPermissionFromThePageIsIgnored() {
+        val parsed = BridgeEnvelope.parsePage(
+            """{"kind":"saveSettings","settings":{"camera":false,"cameraPermission":"granted"}}""",
+        )
+        assertEquals(PageMessage.SaveSettings(TabletSettings(camera = false)), parsed)
+    }
+
+    @Test
+    fun lookPhotosCarriesBase64Photos() {
+        val json = JSONObject(
+            BridgeEnvelope.lookPhotos("l1", listOf(Photo("front", byteArrayOf(1, 2, 3)))),
+        )
+        assertEquals("look_photos", json.getString("kind"))
+        assertEquals("l1", json.getString("id"))
+        val photo = json.getJSONArray("photos").getJSONObject(0)
+        assertEquals("front", photo.getString("camera"))
+        assertEquals("AQID", photo.getString("jpeg"))
     }
 }

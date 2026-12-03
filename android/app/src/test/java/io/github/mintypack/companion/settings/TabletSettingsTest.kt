@@ -40,8 +40,16 @@ class TabletSettingsTest {
             screenOffMinutes = 30,
             kiosk = true,
             wakeChime = false,
+            camera = false,
         )
         assertEquals(settings, TabletSettings.fromJson(settings.toJson()))
+    }
+
+    @Test
+    fun cameraDefaultsToOn() {
+        assertEquals(true, TabletSettings().camera)
+        assertEquals(true, TabletSettings.fromJson("""{"kiosk":true}""").camera)
+        assertEquals(false, TabletSettings.fromJson("""{"camera":false}""").camera)
     }
 
     @Test

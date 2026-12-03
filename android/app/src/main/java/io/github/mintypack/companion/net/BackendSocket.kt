@@ -41,6 +41,10 @@ class BackendSocket(
         removeOnCancelPolicy = true
     }
 
+    /** Whether the hello reports the camera as usable; the service keeps this current. */
+    @Volatile
+    var cameraAvailable: () -> Boolean = { false }
+
     // Guarded by lock
     private var request: Request? = null
     private var token = ""
@@ -119,6 +123,7 @@ class BackendSocket(
             .put("stage", true)
             .put("app", true)
             .put("device", device)
+            .put("camera", cameraAvailable())
         if (token.isNotEmpty()) hello.put("token", token)
         return hello.toString()
     }

@@ -1,5 +1,7 @@
 package io.github.mintypack.companion.bridge
 
+import io.github.mintypack.companion.service.Photo
+import io.github.mintypack.companion.service.photosJson
 import io.github.mintypack.companion.settings.TabletSettings
 import java.util.Base64
 import org.json.JSONException
@@ -53,6 +55,17 @@ object BridgeEnvelope {
             .put("level", if (level == null) JSONObject.NULL else level.toDouble())
             .toString()
 
-    fun settings(settings: TabletSettings): String =
-        JSONObject().put("kind", "settings").put("settings", settings.toJsonObject()).toString()
+    // cameraPermission is read-only for the page: "granted", "denied" or "unasked"
+    fun settings(settings: TabletSettings, cameraPermission: String = "unasked"): String =
+        JSONObject()
+            .put("kind", "settings")
+            .put("settings", settings.toJsonObject().put("cameraPermission", cameraPermission))
+            .toString()
+
+    fun lookPhotos(id: String, photos: List<Photo>): String =
+        JSONObject()
+            .put("kind", "look_photos")
+            .put("id", id)
+            .put("photos", photosJson(photos))
+            .toString()
 }
