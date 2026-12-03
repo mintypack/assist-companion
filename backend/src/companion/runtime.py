@@ -17,8 +17,15 @@ from companion.agent import (
     TurnError,
 )
 from companion.cards import CardBoard, card_message
-from companion.character import Character, resolve_character
-from companion.config import HA_TOKEN_SECRET, Config, ConfigError, load_config
+from companion.character import Character, installed_characters, resolve_character
+from companion.character_switch import SWITCH_TOOL, CharacterSwitch, takeover_note
+from companion.config import (
+    HA_TOKEN_SECRET,
+    Config,
+    ConfigError,
+    load_config,
+    write_config_character,
+)
 from companion.cues import NEUTRAL, Chunk, Segment, SpeechChunker
 from companion.debug import DebugLog, make_redactor
 from companion.delivery import ReminderDelivery
@@ -52,11 +59,14 @@ logger = logging.getLogger(__name__)
 LLMFactory = Callable[[Config, SecretStore], LLMClient]
 SynthFactory = Callable[[Config, SecretStore, Character], Synthesizer | None]
 SttFactory = Callable[[Config, SecretStore], Transcriber | None]
+SwitchCallback = Callable[[str], None]
 
 INPUT_SAMPLE_RATE = 16000
 DOUBLE_WAKE_SECONDS = 0.5
 # Hidden from turns that cannot take photos
 LOOK_HIDDEN = frozenset({LOOK_TOOL})
+# Hidden from turns the backend starts
+PROACTIVE_HIDDEN = frozenset({LOOK_TOOL, SWITCH_TOOL})
 
 LISTENING: dict[str, Any] = {"type": "state", "state": "listening"}
 THINKING: dict[str, Any] = {"type": "state", "state": "thinking"}
@@ -168,6 +178,9 @@ class TurnRunner:
 
     The backend may start a turn itself (a reminder) or speak a fixed line (a
     timer) on one stage, but only while nothing else is going on.
+
+    A character switch the model asked for is handed to on_switch when its turn
+    ends, unless the turn was cancelled.
     """
 
     def __init__(
@@ -182,6 +195,8 @@ class TurnRunner:
         synthesizer: Synthesizer | None = None,
         transcriber: Transcriber | None = None,
         clock: Callable[[], float] = time.monotonic,
+        switch: CharacterSwitch | None = None,
+        on_switch: SwitchCallback | None = None,
     ) -> None:
         self._agent = agent
         self._sessions = sessions
@@ -192,6 +207,8 @@ class TurnRunner:
         self._synthesizer = synthesizer
         self._transcriber = transcriber
         self._clock = clock
+        self._switch = switch
+        self._on_switch = on_switch
         self._clients: list[Client] = []
         self._task: asyncio.Task[None] | None = None
         self._device: Client | None = None
@@ -387,6 +404,7 @@ class TurnRunner:
             speech = SpeechOut(device, self._synthesizer, self._cards, self._clock)
         recorder = None
         stopped = False
+        cancelled = False
         try:
             if device_thinking:
                 await self._send(THINKING, lambda client: not client.stage)
@@ -403,7 +421,10 @@ class TurnRunner:
                 and device.camera
                 and not session.images_refused
             )
-            hidden = frozenset() if can_look else LOOK_HIDDEN
+            if proactive:
+                hidden = PROACTIVE_HIDDEN
+            else:
+                hidden = frozenset() if can_look else LOOK_HIDDEN
             # Photos left from an earlier look must not attach to this turn
             self._look.take_photo_message()
             self._look.device = device
@@ -434,6 +455,7 @@ class TurnRunner:
         except asyncio.CancelledError:
             # A second cancel must not cut off the stop and idle messages
             self._finishing = asyncio.current_task()
+            cancelled = True
             if recorder is not None:
                 recorder.error("cancelled")
             if speech is not None:
@@ -451,6 +473,7 @@ class TurnRunner:
             await self._broadcast({"type": "error", "message": message})
         finally:
             self._finishing = asyncio.current_task()
+            switch_to = self._take_switch()
             self._look.device = None
             if speech is not None:
                 await speech.aclose()
@@ -461,6 +484,20 @@ class TurnRunner:
                     result.gone = speech.gone
             self._end_activity(speech, stopped)
             await self._send_state(IDLE, device)
+            if switch_to is not None and not cancelled and self._on_switch is not None:
+                self._on_switch(switch_to)
+
+    def _take_switch(self) -> str | None:
+        """Return the pending character switch, if any, and clear it."""
+        if self._switch is None:
+            return None
+        pending = self._switch.pending
+        self._switch.clear()
+        return pending
+
+    def playback_left(self) -> float:
+        """Seconds until the last spoken reply should finish playing on its device."""
+        return max(0.0, self._last_activity - self._clock())
 
     def _confirm(self, device: Client) -> None:
         event = self._confirms.get(device)
@@ -720,7 +757,13 @@ class Runtime:
         synth_factory: SynthFactory = openai_synthesizer,
         stt_factory: SttFactory = openai_transcriber,
         carry: SessionCarry | None = None,
+        on_switch: SwitchCallback | None = None,
     ) -> "Runtime":
+        """Start a runtime from the config file.
+
+        on_switch receives the character switches the model asks for; the
+        switch_character tool is offered only with it and at least two packs that load.
+        """
         secrets = SecretStore(paths.data / "secrets.yaml")
         config: Config | None = None
         mcp: McpManager | None = None
@@ -761,6 +804,9 @@ class Runtime:
                         ha_token,
                     )
             look = LookBroker()
+            switch = None
+            if on_switch is not None and len(installed_characters(paths.characters)) >= 2:
+                switch = CharacterSwitch(paths.characters, config, character)
             sessions = SessionManager(
                 config,
                 llm,
@@ -774,6 +820,7 @@ class Runtime:
                 media=media,
                 quiet=quiet,
                 look=look,
+                switch=switch,
             )
             # A carried session stays open, so recover leaves its transcript alone
             await sessions.recover(skip=carry.id if carry is not None else None)
@@ -803,6 +850,8 @@ class Runtime:
             emotions=character.emotions,
             synthesizer=synthesizer,
             transcriber=transcriber,
+            switch=switch,
+            on_switch=on_switch,
         )
         ha = config.home_assistant
         sender = None
@@ -832,6 +881,10 @@ class Runtime:
         if media is not None:
             runtime._media_task = asyncio.create_task(media.run(turns.broadcast), name="media")
         return runtime
+
+    @property
+    def stopped(self) -> bool:
+        return self._stopped
 
     async def stop(self, keep_session: bool = False) -> SessionCarry | None:
         """Stop everything; with keep_session the open session is returned instead of ended."""
@@ -879,6 +932,8 @@ class RuntimeHolder:
         self._current: Runtime | None = None
         self._hooks: list[Callable[[Runtime], None]] = []
         self._reload_lock = asyncio.Lock()
+        # Running character switches, kept so they are not garbage collected
+        self._switches: set[asyncio.Task[None]] = set()
         self.started_at = datetime.now(UTC)
         # Kept across reloads, so the debug view still shows turns from before a config save
         secrets = SecretStore(paths.data / "secrets.yaml")
@@ -905,6 +960,7 @@ class RuntimeHolder:
             self._synth_factory,
             self._stt_factory,
             carry=carry,
+            on_switch=self._switch_soon,
         )
 
     async def reload(self, carry_session: bool = False) -> None:
@@ -913,12 +969,62 @@ class RuntimeHolder:
             carry = None
             if self._current is not None:
                 carry = await self._current.stop(keep_session=carry_session)
-            self._current = await self._start_runtime(carry)
-            for hook in list(self._hooks):
+            self._install(await self._start_runtime(carry))
+
+    def _install(self, runtime: Runtime) -> None:
+        self._current = runtime
+        for hook in list(self._hooks):
+            try:
+                hook(runtime)
+            except Exception:
+                logger.exception("Reload hook failed")
+
+    def _switch_soon(self, character_id: str) -> None:
+        """Start a switch to character_id outside the turn, which the reload cancels."""
+        task = asyncio.create_task(self._switch_after_reply(character_id), name="character-switch")
+        self._switches.add(task)
+        task.add_done_callback(self._switches.discard)
+
+    async def _switch_after_reply(self, character_id: str) -> None:
+        turns = self.current.turns
+        if turns is not None:
+            # The reply that announced the switch plays to its end first
+            await asyncio.sleep(turns.playback_left())
+        try:
+            await self.switch_character(character_id)
+        except Exception:
+            logger.exception("Switching to character %s failed", character_id)
+
+    async def switch_character(self, character_id: str) -> None:
+        """Make character_id the active character, keeping the open session.
+
+        The config file gets the new id and the runtime restarts with the session
+        carried over, which gets a takeover note. If the new runtime fails to start,
+        the old id is written back and the old character continues the session.
+        """
+        async with self._reload_lock:
+            runtime = self.current
+            if runtime.stopped or runtime.sessions is None:
+                return
+            old = runtime.sessions.character
+            if character_id == old.id:
+                return
+            write_config_character(self._paths.config, character_id)
+            carry = await runtime.stop(keep_session=True)
+            new = await self._start_runtime(carry)
+            if new.error is not None:
+                logger.warning(
+                    "Switching to %s failed, staying %s: %s", character_id, old.id, new.error
+                )
                 try:
-                    hook(self._current)
+                    write_config_character(self._paths.config, old.id)
                 except Exception:
-                    logger.exception("Reload hook failed")
+                    logger.exception("Writing back character %s failed", old.id)
+                new = await self._start_runtime(carry)
+            elif carry is not None and new.sessions is not None:
+                note = takeover_note(new.sessions.character.name, old.name)
+                new.sessions.current().add({"role": "user", "content": note})
+            self._install(new)
 
     def add_reload_hook(self, cb: Callable[[Runtime], None]) -> Callable[[], None]:
         self._hooks.append(cb)

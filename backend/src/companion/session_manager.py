@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from companion.builtin_tools import datetime_tool, memory_tools, tool_search_tool, utc_now
 from companion.cards import CardBoard, show_card_tool
 from companion.character import Character
+from companion.character_switch import CharacterSwitch, is_takeover_note, switch_character_tool
 from companion.config import Config
 from companion.llm import LLMClient
 from companion.look import PHOTO_PLACEHOLDER, LookBroker, is_photo_message, look_tool
@@ -85,10 +86,15 @@ def called_tools(messages: list[dict[str, Any]]) -> set[str]:
     return names
 
 
+def is_note(content: object) -> bool:
+    """Whether a user message comes from the backend (a reminder, timer or takeover note)."""
+    return is_reminder_note(content) or is_takeover_note(content)
+
+
 def only_reminder_notes(messages: list[dict[str, Any]]) -> bool:
-    """Whether the messages have user messages and every one is a reminder or timer note."""
+    """Whether the messages have user messages and every one is a note from the backend."""
     contents = [message.get("content") for message in messages if message.get("role") == "user"]
-    return bool(contents) and all(is_reminder_note(content) for content in contents)
+    return bool(contents) and all(is_note(content) for content in contents)
 
 
 def mcp_handler(mcp: McpTools, exposed_name: str) -> ToolHandler:
@@ -142,7 +148,7 @@ class Session:
         self._store = store
         self._clock = clock
         self._tz = tz
-        # Whether the owner said something; reminder and timer notes do not count
+        # Whether the owner said something; notes from the backend do not count
         self._user_turns = user_turns
         self._notes = notes
 
@@ -177,7 +183,7 @@ class Session:
         self._store.append(self.id, stored, now)
         self.last_active = now
         if message.get("role") == "user":
-            if is_reminder_note(message.get("content")):
+            if is_note(message.get("content")):
                 self._notes = True
             else:
                 self._user_turns = True
@@ -210,6 +216,7 @@ class SessionManager:
         media: MediaService | None = None,
         quiet: QuietStore | None = None,
         look: LookBroker | None = None,
+        switch: CharacterSwitch | None = None,
     ) -> None:
         self.config = config
         self.llm = llm
@@ -223,6 +230,7 @@ class SessionManager:
         self.media = media
         self.quiet = quiet
         self.look = look
+        self.switch = switch
         self._clock = clock
         self._summary_timeout = summary_timeout
         self._current: Session | None = None
@@ -354,6 +362,8 @@ class SessionManager:
                 registry.register(spec, loaded=True)
         if self.look is not None:
             registry.register(look_tool(self.look), loaded=True)
+        if self.switch is not None:
+            registry.register(switch_character_tool(self.switch), loaded=True)
         return registry
 
     def _classify(self, tools: list[McpTool]) -> dict[str, ToolState]:

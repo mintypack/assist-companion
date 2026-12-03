@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import shutil
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -1629,3 +1630,24 @@ async def test_reload_with_carry_into_failed_start_leaves_transcript_for_recover
 async def test_stop_keeping_session_without_open_session_returns_none(tmp_path):
     rt = await Runtime.start(write_paths(tmp_path), llm_factory=lambda c, s: FakeLLM([]))
     assert await rt.stop(keep_session=True) is None
+
+
+@pytest.mark.anyio
+async def test_proactive_turn_hides_switch(tmp_path):
+    paths = write_paths(tmp_path)
+    shutil.copytree(paths.characters / "default", paths.characters / "second")
+    llm = hello_replies(2)
+    holder = RuntimeHolder(paths, llm_factory=lambda c, s: llm)
+    await holder.start()
+    turns = holder.current.turns
+    assert turns is not None
+    stage = FakeClient()
+    turns.subscribe(stage)
+    outcome = await turns.run_proactive("[Reminder] stretch", grace_s=0)
+    assert outcome is not None
+    await turns.submit("hello", stage)
+    await wait_for(lambda: stage.messages.count(IDLE) == 2)
+    names = [{tool["function"]["name"] for tool in call[1]} for call in llm.stream_calls]
+    assert "switch_character" not in names[0] and "look" not in names[0]
+    assert "switch_character" in names[1]
+    await holder.current.stop()

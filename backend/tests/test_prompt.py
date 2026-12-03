@@ -45,7 +45,7 @@ def test_prompt_order_and_empty_sections():
         < p.index("Recent conversations")
         < p.index("Other tools")
     )
-    assert "Your notes" not in p and "Earlier in this session" not in p
+    assert "Shared notes" not in p and "Earlier in this session" not in p
     assert "tool_search" in p
 
 
@@ -53,7 +53,7 @@ def test_all_sections_in_order():
     ch = Character("c", "Aria", "You are Aria.")
     p = build_system_prompt(ch, "u", "a", ["s1", "s2"], "idx", "note")
     assert "- s1\n- s2" in p
-    assert p.index("Your notes") < p.index("Recent conversations")
+    assert p.index("Shared notes") < p.index("Recent conversations")
     assert p.index("Other tools") < p.index("Earlier in this session")
     assert p.endswith("Earlier in this session\nnote")
 
@@ -91,13 +91,18 @@ TIME = (
 )
 PERSONA = "You are Aria.\n\n" + VOICE + "\n\n" + TIME + "\n\n" + REMINDERS
 
+SHARED = (
+    "## Shared notes\nNotes kept by the assistant, shared by all characters; "
+    "another character may have written them.\n"
+)
+
 HINT = "Call tool_search with keywords or select:name1,name2 to load one of these before using it."
 
 # Prompts produced by build_system_prompt before it was split into sections
 OLD_PROMPTS = [
     (
         ("u", "a", ["s1", "s2"], "idx", "note"),
-        PERSONA + "\n\n## About the owner\nu\n\n## Your notes\na\n\n"
+        PERSONA + "\n\n## About the owner\nu\n\n" + SHARED + "a\n\n"
         "## Recent conversations\n- s1\n- s2\n\n## Other tools\nidx\n" + HINT + "\n\n"
         "## Earlier in this session\nnote",
     ),
@@ -110,7 +115,7 @@ OLD_PROMPTS = [
     (("", "", [], "", ""), PERSONA),
     (
         ("", "notes", [], "", "note"),
-        PERSONA + "\n\n## Your notes\nnotes\n\n## Earlier in this session\nnote",
+        PERSONA + "\n\n" + SHARED + "notes\n\n## Earlier in this session\nnote",
     ),
 ]
 
@@ -159,3 +164,15 @@ def test_prompt_explains_sent_line():
     assert "Never read it out or repeat it." in prompt
     assert 'whose text after the Sent line starts with "[Reminder due"' in prompt
     assert 'whose text after the Sent line starts with "[Quiet mode ended"' in prompt
+
+
+def test_shared_notes_heading():
+    ch = Character("c", "Aria", "You are Aria.")
+    p = build_system_prompt(ch, "", "- promised tea", [], "", "")
+    assert p.endswith(
+        "## Shared notes\n"
+        "Notes kept by the assistant, shared by all characters; "
+        "another character may have written them.\n"
+        "- promised tea"
+    )
+    assert "Your notes" not in p

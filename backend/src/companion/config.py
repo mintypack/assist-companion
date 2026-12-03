@@ -580,3 +580,12 @@ def write_config_data(path: Path, data: dict[str, Any]) -> Config:
         mode = 0o644
     write_atomic(path, dump_config(data), mode=mode)
     return config
+
+
+def write_config_character(path: Path, character_id: str) -> Config:
+    """Set the active character in the config file, keeping the other settings."""
+    data = load_yaml(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ConfigError("The config file must be a mapping")
+    data["character"] = character_id
+    return write_config_data(path, data)

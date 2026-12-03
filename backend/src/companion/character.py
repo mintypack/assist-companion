@@ -173,3 +173,22 @@ def resolve_character(characters_dir: Path, config: Config) -> Character:
         voice=voice or character.voice,
         wake_phrases=tuple(override.wake_phrases) or character.wake_phrases,
     )
+
+
+def pack_ids(characters_dir: Path) -> list[str]:
+    """The ids of the pack folders in characters_dir, sorted; broken packs included."""
+    try:
+        return sorted(path.name for path in characters_dir.iterdir() if path.is_dir())
+    except OSError:
+        return []
+
+
+def installed_characters(characters_dir: Path) -> list[Character]:
+    """The packs in characters_dir that load, sorted by id."""
+    characters = []
+    for character_id in pack_ids(characters_dir):
+        try:
+            characters.append(load_character(characters_dir, character_id))
+        except (ConfigError, OSError, ValueError):
+            continue
+    return characters

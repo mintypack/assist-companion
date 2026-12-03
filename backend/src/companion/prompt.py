@@ -4,6 +4,12 @@ _TOOL_SEARCH_HINT = (
     "Call tool_search with keywords or select:name1,name2 to load one of these before using it."
 )
 
+_SHARED_NOTES = (
+    "## Shared notes\n"
+    "Notes kept by the assistant, shared by all characters; another character may have "
+    "written them."
+)
+
 
 def _voice_block(emotions: tuple[str, ...]) -> str:
     lines = ["## Speaking", "Your replies are spoken aloud by a character on a screen."]
@@ -74,7 +80,7 @@ def build_prompt_sections(
     if user_memory.strip():
         memory.append(f"## About the owner\n{user_memory.strip()}")
     if assistant_memory.strip():
-        memory.append(f"## Your notes\n{assistant_memory.strip()}")
+        memory.append(f"{_SHARED_NOTES}\n{assistant_memory.strip()}")
     recent = ""
     if summaries:
         bullets = "\n".join(f"- {s}" for s in summaries)

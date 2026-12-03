@@ -40,7 +40,7 @@ from companion.alarm_media import MAX_BYTES as MEDIA_MAX_BYTES
 from companion.alarm_media import TOO_BIG as MEDIA_TOO_BIG
 from companion.alarm_media import clean_name as clean_media_name
 from companion.builtin_tools import utc_now
-from companion.character import load_character
+from companion.character import installed_characters
 from companion.chime import MAX_BYTES as CHIME_MAX_BYTES
 from companion.chime import TOO_BIG as CHIME_TOO_BIG
 from companion.chime import ChimeError, current_chime, remove_chime, save_chime
@@ -298,18 +298,10 @@ def server_entries(
 
 
 def character_entries(characters_dir: Path) -> list[dict[str, str]]:
-    try:
-        candidates = sorted(p.name for p in characters_dir.iterdir() if p.is_dir())
-    except OSError:
-        return []
-    entries = []
-    for character_id in candidates:
-        try:
-            character = load_character(characters_dir, character_id)
-        except (ConfigError, OSError, ValueError):
-            continue
-        entries.append({"id": character.id, "name": character.name})
-    return entries
+    return [
+        {"id": character.id, "name": character.name}
+        for character in installed_characters(characters_dir)
+    ]
 
 
 @functools.cache
