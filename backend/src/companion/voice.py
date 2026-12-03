@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 class Client(Protocol):
     stage: bool
     app: bool
+    camera: bool
 
     async def send(self, message: dict[str, Any]) -> None: ...
 

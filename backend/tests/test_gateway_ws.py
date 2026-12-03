@@ -3,6 +3,7 @@ import json
 import logging
 import time
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -651,6 +652,65 @@ async def test_apply_hello_sets_app_from_hello():
     assert connection.app is True
     connection.apply_hello({"type": "hello"})
     assert connection.app is False
+
+
+@pytest.mark.anyio
+async def test_hello_camera_flag():
+    connection = gateway.Connection(cast(WebSocket, None))
+    assert connection.camera is False
+    connection.apply_hello({"type": "hello", "camera": True})
+    assert connection.camera is True
+    connection.apply_hello({"type": "hello"})
+    assert connection.camera is False
+    assert gateway.parse_message('{"type":"hello","camera":1}') is None
+
+
+def look_result(**extra):
+    message = {"type": "look_result", "id": "l1", "photos": [{"camera": "front", "jpeg": "AAAA"}]}
+    return json.dumps({**message, **extra})
+
+
+def test_look_result_parses():
+    assert parse_message(look_result()) is not None
+    both = [{"camera": "front", "jpeg": "AA"}, {"camera": "back", "jpeg": "BB"}]
+    assert parse_message(look_result(photos=both)) is not None
+    assert parse_message(look_result(photos=[])) is not None
+    errors = [{"camera": "back", "message": "busy"}]
+    assert parse_message(look_result(errors=errors)) is not None
+
+
+def test_look_result_rejects_bad_camera_and_oversize_photo():
+    assert parse_message(look_result(photos=[{"camera": "side", "jpeg": "AA"}])) is None
+    assert parse_message(look_result(photos=[{"camera": "front", "jpeg": "A" * 3_000_000}])) is None
+    limit = -(-2_000_000 // 3) * 4
+    assert parse_message(look_result(photos=[{"camera": "front", "jpeg": "A" * limit}])) is not None
+    assert parse_message(look_result(id=" ")) is None
+    assert parse_message(look_result(photos="x")) is None
+    three = [{"camera": "front", "jpeg": "AA"}] * 3
+    assert parse_message(look_result(photos=three)) is None
+    assert parse_message(look_result(errors=[{"camera": "side", "message": "x"}])) is None
+    assert parse_message(look_result(errors=[{"camera": "back", "message": 1}])) is None
+
+
+@pytest.mark.anyio
+async def test_look_result_goes_to_the_broker():
+    class Broker:
+        def __init__(self):
+            self.calls = []
+
+        def resolve(self, client, message):
+            self.calls.append((client, message))
+
+    broker = Broker()
+    connection = gateway.Connection(cast(WebSocket, None))
+    connection._runtime = cast(Any, SimpleNamespace(look=broker))
+    await connection.handle(look_result())
+    assert len(broker.calls) == 1
+    assert broker.calls[0][0] is connection
+    assert broker.calls[0][1]["id"] == "l1"
+    connection._runtime = cast(Any, SimpleNamespace(look=None))
+    await connection.handle(look_result())
+    assert len(broker.calls) == 1
 
 
 @pytest.mark.reminder_frames

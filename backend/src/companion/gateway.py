@@ -128,6 +128,11 @@ class CrossOriginWriteMiddleware:
         await self.app(scope, receive, send)
 
 
+LOOK_CAMERAS = ("front", "back")
+MAX_LOOK_PHOTOS = 2
+MAX_LOOK_JPEG_BASE64 = -(-2_000_000 // 3) * 4
+
+
 def not_configured(error: str) -> dict[str, Any]:
     return {"type": "error", "message": f"Backend is not configured: {error}. Open /settings."}
 
@@ -144,7 +149,7 @@ def parse_message(raw: str) -> dict[str, Any] | None:
         fields = (message.get("device"), message.get("token"))
         if not all(f is None or isinstance(f, str) for f in fields):
             return None
-        flags = (message.get("stage"), message.get("app"))
+        flags = (message.get("stage"), message.get("app"), message.get("camera"))
         return message if all(f is None or isinstance(f, bool) for f in flags) else None
     if kind == "text":
         text = message.get("text")
@@ -180,9 +185,37 @@ def parse_message(raw: str) -> dict[str, Any] | None:
         minutes = message["minutes"]
         valid = on and type(minutes) is int and 1 <= minutes <= MAX_QUIET_MINUTES
         return message if valid else None
+    if kind == "look_result":
+        return message if valid_look_result(message) else None
     if kind in ("cancel", "audio_end"):
         return message
     return None
+
+
+def valid_look_result(message: dict[str, Any]) -> bool:
+    look_id = message.get("id")
+    photos = message.get("photos")
+    if not (isinstance(look_id, str) and look_id.strip()):
+        return False
+    if not isinstance(photos, list) or len(photos) > MAX_LOOK_PHOTOS:
+        return False
+    for photo in photos:
+        if not (isinstance(photo, dict) and photo.get("camera") in LOOK_CAMERAS):
+            return False
+        jpeg = photo.get("jpeg")
+        if not isinstance(jpeg, str) or len(jpeg) > MAX_LOOK_JPEG_BASE64:
+            return False
+    errors = message.get("errors")
+    if errors is None:
+        return True
+    if not isinstance(errors, list):
+        return False
+    return all(
+        isinstance(error, dict)
+        and error.get("camera") in LOOK_CAMERAS
+        and isinstance(error.get("message"), str)
+        for error in errors
+    )
 
 
 class Connection:
@@ -197,6 +230,7 @@ class Connection:
         self._ws = websocket
         self.stage = False
         self.app = False
+        self.camera = False
         self.device: str | None = None
         self._send_lock = asyncio.Lock()
         self._runtime: Runtime | None = None
@@ -229,6 +263,7 @@ class Connection:
     def apply_hello(self, message: dict[str, Any]) -> None:
         self.stage = message.get("stage") is True
         self.app = message.get("app") is True
+        self.camera = message.get("camera") is True
         self.device = message.get("device")
 
     def attach(self, runtime: Runtime) -> None:
@@ -290,6 +325,11 @@ class Connection:
             scheduler = self._runtime.scheduler if self._runtime is not None else None
             if scheduler is not None:
                 await scheduler.action(message["id"], message["action"], message.get("minutes", 0))
+            return
+        if message["type"] == "look_result":
+            look = getattr(self._runtime, "look", None)
+            if look is not None:
+                look.resolve(self, message)
             return
         if message["type"] == "quiet_set":
             scheduler = self._runtime.scheduler if self._runtime is not None else None
