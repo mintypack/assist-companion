@@ -209,7 +209,8 @@ def test_always_none_versus_empty_list():
 def test_defaults_for_omitted_sections():
     cfg = parse_config(minimal())
     assert cfg.session.context_budget_tokens == 100000
-    assert cfg.memory.memory_max_chars == 2500
+    assert cfg.memory.user_max_chars == 4000
+    assert cfg.memory.memory_max_chars == 6000
     assert cfg.tool_loading.promote_max_tools == 10
     assert cfg.mcp_servers == {}
     assert cfg.character == "default"

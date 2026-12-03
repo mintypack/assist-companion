@@ -156,8 +156,8 @@ class SessionConfig(_Strict):
 
 
 class MemoryConfig(_Strict):
-    user_max_chars: int = Field(default=1500, gt=0, description="Character cap for USER.md.")
-    memory_max_chars: int = Field(default=2500, gt=0, description="Character cap for MEMORY.md.")
+    user_max_chars: int = Field(default=4000, gt=0, description="Character cap for USER.md.")
+    memory_max_chars: int = Field(default=6000, gt=0, description="Character cap for MEMORY.md.")
 
 
 class ToolLoadingConfig(_Strict):
