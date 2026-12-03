@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from companion.builtin_tools import utc_now
 from companion.delivery import Attempt, ReminderDelivery
+from companion.message_time import strip_stamp
 from companion.phone import PhonePolicy
 from companion.quiet import (
     Held,
@@ -50,7 +51,7 @@ class ProactiveTurns(Protocol):
 
 def is_reminder_note(content: object) -> bool:
     """Whether a user message's content is a reminder or timer note, not the owner's words."""
-    return isinstance(content, str) and content.startswith(NOTE_PREFIXES)
+    return isinstance(content, str) and strip_stamp(content).startswith(NOTE_PREFIXES)
 
 
 def _is_due(item: Reminder, now: datetime) -> bool:
