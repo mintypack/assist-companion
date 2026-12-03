@@ -82,11 +82,13 @@ def manager(
     reminders: ReminderStore | None = None,
     media: MediaService | None = None,
     quiet: QuietStore | None = None,
+    timezone: str = "UTC",
 ) -> SessionManager:
     data = tmp_path / "data"
     config = Config(
         llm=LLMConfig(base_url="http://llm.test", model="m"),
         mcpServers=servers if servers is not None else {"ha": server(None)},
+        timezone=timezone,
     )
     return SessionManager(
         config=config,
@@ -271,7 +273,7 @@ async def test_session_add_writes_transcript_and_replace_keeps_it(tmp_path):
     s.replace_history([], "the owner said hello")
     assert s.history == []
     assert "the owner said hello" in s.system_prompt()
-    assert m.store.read(s.id) == [{"role": "user", "content": "hello"}]
+    assert m.store.read(s.id) == [{"role": "user", "content": "Sent Fri 2026-11-27 12:05\nhello"}]
 
 
 @pytest.mark.anyio
@@ -296,7 +298,8 @@ async def test_summary_prompt_shows_tool_calls_and_is_one_line(tmp_path):
     [messages] = llm.complete_calls
     assert messages[0]["role"] == "system"
     assert messages[1]["content"] == (
-        "user: lamp on\nassistant called lamp_on {}\ntool result: ok\nassistant: Done."
+        "user: Sent Fri 2026-11-27 12:00\nlamp on\n"
+        "assistant called lamp_on {}\ntool result: ok\nassistant: Done."
     )
     assert summaries(m) == ["Turned on the lamp."]
 
@@ -608,3 +611,45 @@ def test_is_reminder_note():
         assert is_reminder_note(note)
     for other in ("remind me", " [Reminder due", None, ["[Timer done"]):
         assert not is_reminder_note(other)
+
+
+def test_user_message_is_stamped_in_local_time(tmp_path):
+    # 00:15 UTC on Dec 3 is still the evening of Dec 2 in New York
+    clock = Clock(datetime(2026, 12, 3, 0, 15, tzinfo=UTC))
+    m = manager(tmp_path, FakeLLM([]), clock=clock, timezone="America/New_York")
+    s = m.current()
+    s.add({"role": "user", "content": "rain tomorrow?"})
+    expected = "Sent Wed 2026-12-02 19:15\nrain tomorrow?"
+    assert s.history[-1]["content"] == expected
+    assert m.store.read(s.id) == [{"role": "user", "content": expected}]
+
+
+def test_other_roles_are_not_stamped(tmp_path):
+    m = manager(tmp_path, FakeLLM([]))
+    s = m.current()
+    s.add({"role": "assistant", "content": "Hi."})
+    s.add({"role": "tool", "tool_call_id": "c1", "content": "ok"})
+    assert [message["content"] for message in s.history] == ["Hi.", "ok"]
+
+
+def test_already_stamped_message_is_not_stamped_again(tmp_path):
+    m = manager(tmp_path, FakeLLM([]))
+    s = m.current()
+    s.add({"role": "user", "content": "Sent Fri 2026-11-27 11:00\nhello"})
+    assert s.history[-1]["content"] == "Sent Fri 2026-11-27 11:00\nhello"
+
+
+def test_non_string_user_content_is_unchanged(tmp_path):
+    m = manager(tmp_path, FakeLLM([]))
+    s = m.current()
+    s.add({"role": "user", "content": None})
+    assert s.history[-1]["content"] is None
+
+
+def test_stamped_note_still_counts_as_note(tmp_path):
+    m = manager(tmp_path, FakeLLM([]))
+    s = m.current()
+    s.add({"role": "user", "content": REMINDER_NOTE})
+    assert s.history[-1]["content"].startswith("Sent Fri 2026-11-27 12:00\n")
+    assert s.has_reminder_notes() is True
+    assert s.has_user_turns() is False

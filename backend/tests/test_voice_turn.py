@@ -28,6 +28,7 @@ from test_gateway_ws import (
 from companion import gateway, runtime
 from companion.gateway import create_app
 from companion.llm import Completion, TextDelta
+from companion.message_time import is_stamped, strip_stamp
 from companion.paths import Paths
 from companion.runtime import RuntimeHolder
 
@@ -108,7 +109,8 @@ def test_voice_turn_end_to_end(tmp_path):
         assert wav.readframes(wav.getnframes()) == b"".join(FRAMES)
     assert state.fields[0]["model"] == "whisper-1"
     messages, _ = llm.stream_calls[0]
-    assert messages[-1] == {"role": "user", "content": "what time is it"}
+    assert messages[-1]["role"] == "user" and is_stamped(messages[-1]["content"])
+    assert strip_stamp(messages[-1]["content"]) == "what time is it"
 
 
 def test_empty_transcript_goes_idle(tmp_path):

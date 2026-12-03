@@ -24,6 +24,7 @@ from fixtures.speech_server import SpeechState
 
 from companion.gateway import create_app
 from companion.llm import Completion, TextDelta
+from companion.message_time import is_stamped, strip_stamp
 from companion.runtime import Runtime, RuntimeHolder
 
 SAME_ORIGIN = {"Origin": "http://127.0.0.1"}
@@ -743,7 +744,9 @@ def test_debug_routes_require_admin_and_return_data(tmp_path, monkeypatch):
         assert set(round_["tokens"]) == {"system", "memory", "summaries", "tools", "conversation"}
         assert "tool_search" in round_["tools"]
         assert round_["messages"] == 1
-        assert turn["history"] == [{"role": "user", "content": "hello [secret HA_TOKEN]"}]
+        [message] = turn["history"]
+        assert message["role"] == "user" and is_stamped(message["content"])
+        assert strip_stamp(message["content"]) == "hello [secret HA_TOKEN]"
         logs = client.get("/api/debug/logs", auth=auth).json()
         [record] = [r for r in logs if r["logger"] == "companion.test"]
         assert record["message"] == "echo HA_TOKEN=[secret HA_TOKEN]"

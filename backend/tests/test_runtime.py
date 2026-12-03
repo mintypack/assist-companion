@@ -18,6 +18,7 @@ from companion.config import parse_config
 from companion.llm import Completion, TextDelta, ToolCall
 from companion.mcp_manager import McpTool, ServerStatus
 from companion.memory import MemoryStore
+from companion.message_time import is_stamped, strip_stamp
 from companion.oauth import OAuthLoginError
 from companion.runtime import (
     STT_MISSING,
@@ -624,7 +625,8 @@ async def test_announce_speaks_fixed_line_without_llm(tmp_path):
         IDLE,
     ]
     history = runner._sessions.current().history
-    assert history[-2:] == [
+    assert is_stamped(history[-2]["content"])
+    assert [{**history[-2], "content": strip_stamp(history[-2]["content"])}, history[-1]] == [
         {"role": "user", "content": NOTE},
         {"role": "assistant", "content": "Stove timer is done."},
     ]

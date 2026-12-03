@@ -13,6 +13,7 @@ from companion.llm import LLMClient
 from companion.mcp_manager import McpTool, ServerStatus
 from companion.media import MediaService
 from companion.memory import MemorySnapshot, MemoryStore
+from companion.message_time import is_stamped, stamp
 from companion.music_tools import music_tools
 from companion.prompt import build_prompt_sections, build_system_prompt
 from companion.quiet import QuietStore
@@ -106,6 +107,7 @@ class Session:
         summaries: list[str],
         store: SessionStore,
         clock: Callable[[], datetime],
+        tz: ZoneInfo,
     ) -> None:
         self.id = session_id
         self.started = started
@@ -119,6 +121,7 @@ class Session:
         self._deferred_index = deferred_index(registry.deferred_specs())
         self._store = store
         self._clock = clock
+        self._tz = tz
         # Whether the owner said something; reminder and timer notes do not count
         self._user_turns = False
         self._notes = False
@@ -145,6 +148,9 @@ class Session:
 
     def add(self, message: dict[str, Any]) -> None:
         now = self._clock()
+        content = message.get("content")
+        if message.get("role") == "user" and isinstance(content, str) and not is_stamped(content):
+            message = {**message, "content": stamp(content, now.astimezone(self._tz))}
         self.history.append(message)
         self._store.append(self.id, message, now)
         self.last_active = now
@@ -354,6 +360,7 @@ class SessionManager:
             summaries=summaries,
             store=self.store,
             clock=self._clock,
+            tz=ZoneInfo(self.config.timezone),
         )
 
     async def _summarize(self, messages: list[dict[str, Any]]) -> str | None:
