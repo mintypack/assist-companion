@@ -7,8 +7,11 @@ export async function createRenderer(
   host: HTMLElement,
 ): Promise<Renderer> {
   if (kind === "sprites") return new SpriteRenderer(host);
-  if (kind === "vrm") throw new Error("VRM characters are not supported yet");
-  // Loaded on demand so pixi.js stays out of the main bundle.
+  // Loaded on demand so three.js and pixi.js stay out of the main bundle.
+  if (kind === "vrm") {
+    const { VrmRenderer } = await import("./vrm");
+    return new VrmRenderer(host);
+  }
   const { Live2DRenderer } = await import("./live2d");
   return new Live2DRenderer(host);
 }

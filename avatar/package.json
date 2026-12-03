@@ -13,6 +13,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
+    "@types/three": "0.187.0",
     "jsdom": "29.1.1",
     "typescript": "7.0.2",
     "vite": "8.4.0",
@@ -20,7 +21,10 @@
     "yaml": "2.9.1"
   },
   "dependencies": {
+    "@pixiv/three-vrm": "3.6.1",
+    "@pixiv/three-vrm-animation": "3.6.1",
     "pixi-live2d-display": "0.4.0",
-    "pixi.js": "6.5.10"
+    "pixi.js": "6.5.10",
+    "three": "0.187.0"
   }
 }

@@ -1,0 +1,343 @@
+import { type VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+import {
+  AmbientLight,
+  Box3,
+  DirectionalLight,
+  Object3D,
+  PerspectiveCamera,
+  Scene,
+  Vector3,
+  WebGLRenderer,
+} from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import type { VisualState, VrmAvatar } from "../protocol";
+import type { Area, CharacterInfo, Framing, Renderer } from "./types";
+import { BlinkTimer, cameraFit, cutLines, expressionFor, mouthWeights, smooth } from "./vrm-logic";
+
+const FOV_DEG = 20;
+const MAX_PIXEL_RATIO = 1.5;
+const FRAME_MS = 1000 / 30;
+const EASE_MS = 300;
+const EXPRESSION_HALF_LIFE_MS = 60;
+const MOUTH_HALF_LIFE_MS = 30;
+const POSE_HALF_LIFE_MS = 250;
+const GLANCE_HALF_LIFE_MS = 120;
+
+interface Shot {
+  x: number;
+  y: number;
+  distance: number;
+  area: Area;
+}
+
+// Bone offsets in radians that a state adds to the idle motion.
+interface Lean {
+  spineX: number;
+  headX: number;
+  headY: number;
+  headZ: number;
+}
+
+const LEANS: Record<VisualState, Lean> = {
+  idle: { spineX: 0, headX: 0, headY: 0, headZ: 0 },
+  listening: { spineX: 0.06, headX: 0.04, headY: 0, headZ: 0 },
+  thinking: { spineX: 0, headX: -0.12, headY: 0.22, headZ: 0.08 },
+  working: { spineX: 0, headX: -0.12, headY: 0.22, headZ: 0.08 },
+  speaking: { spineX: 0.02, headX: 0, headY: 0, headZ: 0 },
+};
+
+function easeOut(t: number): number {
+  return 1 - (1 - t) ** 3;
+}
+
+function mixShot(from: Shot, to: Shot, t: number): Shot {
+  const mix = (a: number, b: number) => a + (b - a) * t;
+  return {
+    x: mix(from.x, to.x),
+    y: mix(from.y, to.y),
+    distance: mix(from.distance, to.distance),
+    area: {
+      x: mix(from.area.x, to.area.x),
+      y: mix(from.area.y, to.area.y),
+      width: mix(from.area.width, to.area.width),
+      height: mix(from.area.height, to.area.height),
+    },
+  };
+}
+
+export class VrmRenderer implements Renderer {
+  private readonly renderer: WebGLRenderer;
+  private readonly scene = new Scene();
+  private readonly camera = new PerspectiveCamera(FOV_DEG, 1, 0.01, 1000);
+  private readonly lookTarget = new Object3D();
+  private readonly blink = new BlinkTimer(Math.random);
+
+  private vrm: VRM | null = null;
+  private avatar: VrmAvatar | null = null;
+  private bounds = { minX: 0, maxX: 0, top: 0, bottom: 0, z: 0 };
+  private cuts: { knees: number; bust: number } | null = null;
+
+  private state: VisualState = "idle";
+  private emotion = "neutral";
+  private mouth = 0;
+  private mouthShown = 0;
+  private weights = new Map<string, number>();
+  private lean: Lean = { ...LEANS.idle };
+  private glance = { x: 0, y: 0 };
+  private glanceTarget = { x: 0, y: 0 };
+  private nextGlance = 0;
+
+  private area: Area = { x: 0, y: 0, width: 0, height: 0 };
+  private framing: Framing = "full";
+  private hasFrame = false;
+  private from: Shot | null = null;
+  private to: Shot | null = null;
+  private easeStart = 0;
+
+  private frame = 0;
+  private lastDraw = 0;
+  private destroyed = false;
+
+  constructor(private readonly host: HTMLElement) {
+    this.renderer = new WebGLRenderer({ alpha: true, antialias: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
+    this.renderer.setClearColor(0x000000, 0);
+    const canvas = this.renderer.domElement;
+    canvas.style.position = "absolute";
+    canvas.style.inset = "0";
+    canvas.style.width = "100%";
+    canvas.style.height = "100%";
+    host.appendChild(canvas);
+    const light = new DirectionalLight(0xffffff, Math.PI);
+    light.position.set(1, 1, 1).normalize();
+    this.scene.add(light, new AmbientLight(0xffffff, 0.4), this.lookTarget);
+  }
+
+  async load(pack: CharacterInfo): Promise<{ width: number; height: number }> {
+    const avatar = pack.avatar;
+    if (avatar?.kind !== "vrm") throw new Error("Character has no VRM avatar");
+    const url = new URL(avatar.model, document.baseURI).href;
+    const loader = new GLTFLoader();
+    loader.register((parser) => new VRMLoaderPlugin(parser));
+    let vrm: VRM | undefined;
+    try {
+      const gltf = await loader.loadAsync(url);
+      vrm = gltf.userData.vrm as VRM | undefined;
+      if (!vrm) {
+        VRMUtils.deepDispose(gltf.scene);
+        throw new Error("not a VRM file");
+      }
+    } catch (error) {
+      console.error(error);
+      throw new Error(`VRM model failed to load: ${url}`);
+    }
+    if (this.destroyed) {
+      VRMUtils.deepDispose(vrm.scene);
+      throw new Error("Renderer was destroyed");
+    }
+    VRMUtils.removeUnnecessaryVertices(vrm.scene);
+    VRMUtils.combineSkeletons(vrm.scene);
+    VRMUtils.rotateVRM0(vrm);
+    // Skinned meshes move outside their bind-pose bounds, so culling would hide parts.
+    vrm.scene.traverse((object) => {
+      object.frustumCulled = false;
+    });
+    this.scene.add(vrm.scene);
+    if (vrm.lookAt) vrm.lookAt.target = this.lookTarget;
+    // Measure and start hair and clothes physics in the rest pose, not the T-pose, so the
+    // arms do not widen the bounds or sweep through the hair on the first frames.
+    this.moveBody(vrm, performance.now(), 0);
+    vrm.humanoid.update();
+    vrm.scene.updateMatrixWorld(true);
+    vrm.springBoneManager?.reset();
+
+    const box = new Box3().setFromObject(vrm.scene);
+    this.bounds = {
+      minX: box.min.x,
+      maxX: box.max.x,
+      top: box.max.y,
+      bottom: box.min.y,
+      z: (box.min.z + box.max.z) / 2,
+    };
+    this.cuts = cutLines(this.bounds, {
+      knee: this.boneHeight(vrm, "leftLowerLeg"),
+      chest: this.boneHeight(vrm, "upperChest") ?? this.boneHeight(vrm, "chest"),
+    });
+
+    this.vrm = vrm;
+    this.avatar = avatar;
+    if (this.hasFrame) this.setFrame(this.area, this.framing);
+    this.lastDraw = 0;
+    cancelAnimationFrame(this.frame);
+    this.frame = requestAnimationFrame(this.tick);
+    return {
+      width: this.bounds.maxX - this.bounds.minX,
+      height: this.bounds.top - this.bounds.bottom,
+    };
+  }
+
+  setState(s: VisualState): void {
+    this.state = s;
+  }
+
+  setEmotion(e: string): void {
+    this.emotion = e;
+  }
+
+  setMouth(level: number): void {
+    this.mouth = level;
+  }
+
+  setFrame(area: Area, framing: Framing): void {
+    this.area = area;
+    this.framing = framing;
+    this.hasFrame = true;
+    if (!this.vrm) return;
+    const view = { width: this.host.clientWidth, height: this.host.clientHeight };
+    if (view.width === 0 || view.height === 0) return;
+    this.renderer.setSize(view.width, view.height, false);
+    this.camera.aspect = view.width / view.height;
+    this.camera.updateProjectionMatrix();
+    const fit = cameraFit(area, framing, this.cuts, this.bounds, view, FOV_DEG);
+    const target: Shot = { ...fit, area };
+    const now = performance.now();
+    this.from = this.to ? this.currentShot(now) : target;
+    this.to = target;
+    this.easeStart = now;
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    cancelAnimationFrame(this.frame);
+    if (this.vrm) {
+      this.scene.remove(this.vrm.scene);
+      VRMUtils.deepDispose(this.vrm.scene);
+    }
+    this.vrm = null;
+    this.avatar = null;
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
+    this.renderer.domElement.remove();
+  }
+
+  // World height of a bone in the rest pose, or null when the model lacks it.
+  private boneHeight(vrm: VRM, name: "leftLowerLeg" | "chest" | "upperChest"): number | null {
+    const node = vrm.humanoid.getNormalizedBoneNode(name);
+    return node ? node.getWorldPosition(new Vector3()).y : null;
+  }
+
+  private currentShot(now: number): Shot {
+    const from = this.from;
+    const to = this.to;
+    if (!from || !to) throw new Error("No framing yet");
+    return mixShot(from, to, easeOut(Math.min(1, (now - this.easeStart) / EASE_MS)));
+  }
+
+  private tick = (now: number): void => {
+    if (this.destroyed) return;
+    this.frame = requestAnimationFrame(this.tick);
+    if (document.hidden) {
+      this.lastDraw = 0;
+      return;
+    }
+    if (this.lastDraw !== 0 && now - this.lastDraw < FRAME_MS) return;
+    const dtMs = this.lastDraw === 0 ? FRAME_MS : Math.min(now - this.lastDraw, 100);
+    this.lastDraw = now;
+    const vrm = this.vrm;
+    if (!vrm || !this.to) return;
+
+    this.moveBody(vrm, now, dtMs);
+    this.moveEyes(now, dtMs);
+    this.showFace(vrm, now, dtMs);
+    vrm.update(dtMs / 1000);
+
+    const shot = this.currentShot(now);
+    this.camera.position.set(shot.x, shot.y, this.bounds.z + shot.distance);
+    this.camera.lookAt(shot.x, shot.y, this.bounds.z);
+    const view = this.host.clientHeight;
+    this.renderer.setScissorTest(true);
+    this.renderer.setScissor(
+      shot.area.x,
+      view - shot.area.y - shot.area.height,
+      shot.area.width,
+      shot.area.height,
+    );
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  // Breathing, sway and the state's lean, on the normalized bones.
+  private moveBody(vrm: VRM, now: number, dtMs: number): void {
+    const target = LEANS[this.state];
+    const lean = this.lean;
+    lean.spineX = smooth(lean.spineX, target.spineX, dtMs, POSE_HALF_LIFE_MS);
+    lean.headX = smooth(lean.headX, target.headX, dtMs, POSE_HALF_LIFE_MS);
+    lean.headY = smooth(lean.headY, target.headY, dtMs, POSE_HALF_LIFE_MS);
+    lean.headZ = smooth(lean.headZ, target.headZ, dtMs, POSE_HALF_LIFE_MS);
+    const t = now / 1000;
+    const breath = Math.sin(t * 1.6);
+    const sway = Math.sin(t * 0.5);
+    const nod = this.state === "speaking" ? this.mouthShown * 0.06 : 0;
+    const bone = (name: "spine" | "chest" | "neck" | "head") =>
+      vrm.humanoid.getNormalizedBoneNode(name);
+    bone("spine")?.rotation.set(lean.spineX + breath * 0.008, 0, sway * 0.015);
+    bone("chest")?.rotation.set(breath * 0.012, 0, 0);
+    bone("neck")?.rotation.set(0, sway * 0.02, -sway * 0.01);
+    bone("head")?.rotation.set(lean.headX + nod, lean.headY, lean.headZ + sway * 0.015);
+    // Arms down at the sides from the T-pose, elbows slightly bent, swinging a little.
+    const swing = breath * 0.01;
+    const humanoid = vrm.humanoid;
+    humanoid.getNormalizedBoneNode("leftUpperArm")?.rotation.set(0, 0, 1.2 + swing);
+    humanoid.getNormalizedBoneNode("rightUpperArm")?.rotation.set(0, 0, -1.2 - swing);
+    humanoid.getNormalizedBoneNode("leftLowerArm")?.rotation.set(0, -0.25, 0);
+    humanoid.getNormalizedBoneNode("rightLowerArm")?.rotation.set(0, 0.25, 0);
+  }
+
+  // Eyes on the camera with small random glances; thinking looks up and to the side.
+  private moveEyes(now: number, dtMs: number): void {
+    const height = this.bounds.top - this.bounds.bottom;
+    if (this.state === "thinking" || this.state === "working") {
+      this.glanceTarget = { x: 0.35 * height, y: 0.3 * height };
+      this.nextGlance = 0;
+    } else if (this.state === "listening") {
+      this.glanceTarget = { x: 0, y: 0 };
+      this.nextGlance = 0;
+    } else if (now >= this.nextGlance) {
+      const centred = this.nextGlance !== 0 && Math.random() < 0.5;
+      this.glanceTarget = centred
+        ? { x: 0, y: 0 }
+        : { x: (Math.random() - 0.5) * 0.3 * height, y: (Math.random() - 0.5) * 0.1 * height };
+      this.nextGlance = now + 1500 + Math.random() * 2500;
+    }
+    this.glance.x = smooth(this.glance.x, this.glanceTarget.x, dtMs, GLANCE_HALF_LIFE_MS);
+    this.glance.y = smooth(this.glance.y, this.glanceTarget.y, dtMs, GLANCE_HALF_LIFE_MS);
+    const cam = this.camera.position;
+    this.lookTarget.position.set(cam.x + this.glance.x, cam.y + this.glance.y, cam.z);
+  }
+
+  // Emotion or state expression, blinking and the talking mouth.
+  private showFace(vrm: VRM, now: number, dtMs: number): void {
+    const manager = vrm.expressionManager;
+    const avatar = this.avatar;
+    if (!manager || !avatar) return;
+    const wanted = expressionFor(avatar, this.state, this.emotion);
+    const expression = wanted ? manager.getExpression(wanted) : null;
+    const target = expression ? (wanted as string) : null;
+    if (target && !this.weights.has(target)) this.weights.set(target, 0);
+    this.mouthShown = smooth(this.mouthShown, this.mouth, dtMs, MOUTH_HALF_LIFE_MS);
+    for (const [name, weight] of this.weights) {
+      const next = smooth(weight, name === target ? 1 : 0, dtMs, EXPRESSION_HALF_LIFE_MS);
+      const overrides = manager.getExpression(name)?.overrideMouth !== "none";
+      const shown = mouthWeights(this.mouthShown, next, overrides).emotion;
+      manager.setValue(name, shown);
+      if (next < 0.001 && name !== target) {
+        manager.setValue(name, 0);
+        this.weights.delete(name);
+      } else {
+        this.weights.set(name, next);
+      }
+    }
+    manager.setValue("aa", this.mouthShown);
+    manager.setValue("blink", this.blink.next(now));
+  }
+}
