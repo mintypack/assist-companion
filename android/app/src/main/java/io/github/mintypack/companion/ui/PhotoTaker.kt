@@ -218,7 +218,7 @@ class PhotoTaker(
     private companion object {
         const val MAX_SIDE = 1024
         const val JPEG_QUALITY = 80
-        // Stage wait, countdown and both cameras stay under the backend's 15 s wait
+        // With the backend's 3 s countdown, stage wait, countdown and both cameras stay under its 15 s wait
         const val CAPTURE_TIMEOUT_MS = 3_000L
 
         // A little above the size sent, so the decoded photo stays small
