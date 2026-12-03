@@ -313,8 +313,10 @@ class TurnRunner:
         # A turn that is already sending its final messages is left to finish them
         if self._finishing is not task:
             # Tell the device to stop its countdown before the turn is cancelled
-            await self._look.cancel()
-            task.cancel()
+            try:
+                await self._look.cancel()
+            finally:
+                task.cancel()
         await asyncio.wait([task])
         if self._task is not task:
             return

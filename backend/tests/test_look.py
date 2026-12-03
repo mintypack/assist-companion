@@ -123,6 +123,36 @@ async def test_timeout_ignores_failed_look_cancel() -> None:
     assert await task == NO_ANSWER
 
 
+class TimeoutClient(FakeClient):
+    async def send(self, message: dict[str, Any]) -> None:
+        if self.fail:
+            raise TimeoutError("send timed out")
+        await super().send(message)
+
+
+@pytest.mark.anyio
+async def test_cancel_survives_send_timeout() -> None:
+    broker = LookBroker(new_id=lambda: "abc")
+    client = TimeoutClient(app=True, camera=True)
+    broker.device = client
+    task = asyncio.create_task(broker.take())
+    await wait_for_sent(client)
+    client.fail = True
+    await broker.cancel()
+    assert await task == NO_ANSWER
+
+
+@pytest.mark.anyio
+async def test_take_timeout_survives_cancel_send_timeout() -> None:
+    broker = LookBroker(timeout_s=0.05, new_id=lambda: "abc")
+    client = TimeoutClient(app=True, camera=True)
+    broker.device = client
+    task = asyncio.create_task(broker.take())
+    await wait_for_sent(client)
+    client.fail = True
+    assert await task == NO_ANSWER
+
+
 @pytest.mark.anyio
 async def test_foreign_or_unknown_result_ignored() -> None:
     broker, client = make_broker(timeout_s=0.1)

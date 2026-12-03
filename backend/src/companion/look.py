@@ -90,7 +90,7 @@ class LookBroker:
             # The device stops its countdown and turns the camera off
             try:
                 await device.send({"type": "look_cancel", "id": look_id})
-            except ConnectionError:
+            except Exception:
                 pass
             return NO_ANSWER
         if message is None:
@@ -132,7 +132,7 @@ class LookBroker:
         future.set_result(None)
         try:
             await client.send({"type": "look_cancel", "id": look_id})
-        except ConnectionError:
+        except Exception:
             pass
 
     def take_photo_message(self) -> dict[str, Any] | None:

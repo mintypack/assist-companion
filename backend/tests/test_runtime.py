@@ -1503,6 +1503,26 @@ async def test_cancel_during_look_sends_look_cancel(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_cancel_during_look_with_failing_send_still_cancels_turn(tmp_path):
+    llm = FakeLLM([look_call()])
+    look = LookBroker(new_id=lambda: "l1")
+    runner, _ = runner_with(tmp_path, llm, look=look)
+    app = FakeClient(app=True, camera=True)
+    runner.subscribe(app)
+    await runner.submit("look at this", app)
+    await wait_for(lambda: LOOK in app.messages)
+    task = runner._task
+    assert task is not None
+
+    async def failing_send(message: dict[str, Any]) -> None:
+        raise RuntimeError("disconnected")
+
+    app.send = failing_send  # type: ignore[method-assign]
+    await runner.cancel()
+    assert task.done()
+
+
+@pytest.mark.anyio
 async def test_look_end_to_end_with_fake_device(tmp_path):
     llm = FakeLLM([look_call(), [TextDelta("A cup."), Completion("A cup.", [])]])
     look = LookBroker(new_id=lambda: "l1")
