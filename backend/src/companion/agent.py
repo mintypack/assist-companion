@@ -8,7 +8,7 @@ import openai
 
 from companion.context import compact, estimate_tokens
 from companion.llm import Completion, LLMClient, StreamItem, TextDelta
-from companion.look import PHOTO_PLACEHOLDER, PHOTOS_NOT_SENT, is_photo_message
+from companion.look import LOOK_TOOL, PHOTO_PLACEHOLDER, PHOTOS_NOT_SENT, is_photo_message
 from companion.registry import ToolRegistry
 
 SUMMARIZE_PROMPT = (
@@ -211,6 +211,9 @@ class Agent:
             for _ in range(self.max_tool_rounds):
                 partial = []
                 replied = False
+                # Photos refused earlier in this turn mean look is no longer offered
+                if conv.images_refused:
+                    hidden = hidden | {LOOK_TOOL}
                 tools = conv.registry.openai_tools(hidden)
                 await self.compact_history(conv, tools)
                 system = {"role": "system", "content": conv.system_prompt()}
@@ -241,6 +244,8 @@ class Agent:
                             conv.replace_history(replace_photos(conv.history, note), conv.note)
                             if refused:
                                 conv.images_refused = True
+                                hidden = hidden | {LOOK_TOOL}
+                                tools = conv.registry.openai_tools(hidden)
                             continue
                         message = str(exc) or type(exc).__name__
                         if partial:

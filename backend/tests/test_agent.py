@@ -486,6 +486,32 @@ async def test_image_rejection_retries_without_photos_and_refuses():
 
 
 @pytest.mark.anyio
+async def test_look_hidden_for_rest_of_turn_after_image_refusal():
+    calls: list[dict[str, Any]] = []
+
+    async def look(arguments: dict[str, Any]) -> str:
+        calls.append(arguments)
+        return "looked"
+
+    error = status_error(404, "No endpoints found that support image input")
+    look_again: list[Any] = [Completion("", [ToolCall("t2", "look", "{}")])]
+    llm = FakeLLM([tool_round(), [error], look_again, [Completion("I cannot see", [])]])
+    c = conv()
+    c.registry.register(ToolSpec("look", "Look.", EMPTY_SCHEMA, look, "builtin"), loaded=True)
+    events = [e async for e in Agent(llm, 24000).run_turn(c, "look", photos=photos_once())]
+    assert events[-1] == TurnDone()
+    assert "look" in tool_names(llm.stream_calls[0][1])
+    assert "look" not in tool_names(llm.stream_calls[2][1])
+    assert "look" not in tool_names(llm.stream_calls[3][1])
+    assert calls == []
+    assert llm.stream_calls[3][0][-1] == {
+        "role": "tool",
+        "tool_call_id": "t2",
+        "content": "Error: look is not available right now.",
+    }
+
+
+@pytest.mark.anyio
 async def test_other_400_retries_and_keeps_tool():
     error = status_error(400, "Request too large")
     llm = FakeLLM([tool_round(), [error], [Completion("Too big", [])]])

@@ -6,6 +6,7 @@ from typing import Any
 from companion.registry import ToolSpec
 from companion.voice import Client
 
+LOOK_TOOL = "look"
 PHOTO_PLACEHOLDER = "[Photos from the look tool were here; removed after the turn]"
 # The start of the note that replaces photos the model provider refused
 PHOTOS_NOT_SENT = "[The photos could not be sent"
@@ -71,16 +72,27 @@ class LookBroker:
         self.pending_id = look_id
         self.pending_client = device
         self.future = future
+        message: dict[str, Any] | None = None
+        timed_out = False
         try:
             await device.send({"type": "look", "id": look_id, "countdown_s": self.countdown_s})
             async with asyncio.timeout(self.timeout_s):
                 message = await future
-        except (TimeoutError, ConnectionError):
+        except TimeoutError:
+            timed_out = True
+        except ConnectionError:
             return NO_ANSWER
         finally:
             self.pending_id = None
             self.pending_client = None
             self.future = None
+        if timed_out:
+            # The device stops its countdown and turns the camera off
+            try:
+                await device.send({"type": "look_cancel", "id": look_id})
+            except ConnectionError:
+                pass
+            return NO_ANSWER
         if message is None:
             return NO_ANSWER
         return self.describe(message)
@@ -134,7 +146,7 @@ def look_tool(broker: LookBroker) -> ToolSpec:
         return await broker.take()
 
     return ToolSpec(
-        name="look",
+        name=LOOK_TOOL,
         description=LOOK_DESCRIPTION,
         parameters={"type": "object", "properties": {}},
         handler=handler,

@@ -108,6 +108,22 @@ async def test_timeout() -> None:
 
 
 @pytest.mark.anyio
+async def test_timeout_sends_look_cancel() -> None:
+    broker, client = make_broker(timeout_s=0.05)
+    assert await broker.take() == NO_ANSWER
+    assert client.messages[-1] == {"type": "look_cancel", "id": "abc"}
+
+
+@pytest.mark.anyio
+async def test_timeout_ignores_failed_look_cancel() -> None:
+    broker, client = make_broker(timeout_s=0.05)
+    task = asyncio.create_task(broker.take())
+    await wait_for_sent(client)
+    client.fail = True
+    assert await task == NO_ANSWER
+
+
+@pytest.mark.anyio
 async def test_foreign_or_unknown_result_ignored() -> None:
     broker, client = make_broker(timeout_s=0.1)
     task = asyncio.create_task(broker.take())

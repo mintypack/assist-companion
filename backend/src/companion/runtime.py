@@ -24,7 +24,7 @@ from companion.debug import DebugLog, make_redactor
 from companion.delivery import ReminderDelivery
 from companion.ha_client import HaClient
 from companion.llm import LLMClient, OpenAIChatClient
-from companion.look import LookBroker
+from companion.look import LOOK_TOOL, LookBroker
 from companion.mcp_manager import McpManager
 from companion.media import MediaService
 from companion.memory import MemoryStore
@@ -56,7 +56,7 @@ SttFactory = Callable[[Config, SecretStore], Transcriber | None]
 INPUT_SAMPLE_RATE = 16000
 DOUBLE_WAKE_SECONDS = 0.5
 # Hidden from turns that cannot take photos
-LOOK_HIDDEN = frozenset({"look"})
+LOOK_HIDDEN = frozenset({LOOK_TOOL})
 
 LISTENING: dict[str, Any] = {"type": "state", "state": "listening"}
 THINKING: dict[str, Any] = {"type": "state", "state": "thinking"}
