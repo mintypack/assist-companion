@@ -38,6 +38,16 @@ def _time_block() -> str:
     )
 
 
+def _past_block() -> str:
+    return "\n".join(
+        [
+            "## Past conversations",
+            "For conversations older than the recent ones listed here, use session_search "
+            "before saying you do not remember.",
+        ]
+    )
+
+
 def _reminder_block() -> str:
     return "\n".join(
         [
@@ -97,6 +107,7 @@ def build_prompt_sections(
                 character.persona.strip(),
                 _voice_block(character.emotions),
                 _time_block(),
+                _past_block(),
                 _reminder_block(),
             ]
         ),

@@ -89,7 +89,12 @@ TIME = (
     "time when it was sent. Use it for today, tomorrow, weekdays and how long ago something "
     "was said. Never read it out or repeat it."
 )
-PERSONA = "You are Aria.\n\n" + VOICE + "\n\n" + TIME + "\n\n" + REMINDERS
+PAST = (
+    "## Past conversations\n"
+    "For conversations older than the recent ones listed here, use session_search before "
+    "saying you do not remember."
+)
+PERSONA = "You are Aria.\n\n" + VOICE + "\n\n" + TIME + "\n\n" + PAST + "\n\n" + REMINDERS
 
 SHARED = (
     "## Shared notes\nNotes kept by the assistant, shared by all characters; "
@@ -176,3 +181,8 @@ def test_shared_notes_heading():
         "- promised tea"
     )
     assert "Your notes" not in p
+
+
+def test_prompt_mentions_session_search():
+    prompt = build_system_prompt(Character(id="t", name="T", persona="P"), "", "", [], "", "")
+    assert "use session_search before saying you do not remember" in prompt

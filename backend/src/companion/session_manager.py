@@ -25,6 +25,7 @@ from companion.registry import ToolHandler, ToolRegistry, ToolSpec, deferred_ind
 from companion.reminder_tools import reminder_tools
 from companion.reminders import ReminderStore
 from companion.scheduler import is_reminder_note
+from companion.session_search import session_search_tool
 from companion.sessions import SessionStore, Summary
 from companion.tool_usage import ToolUsage
 
@@ -321,7 +322,7 @@ class SessionManager:
                 "uses": uses.get(spec.name, 0),
                 "description": spec.description,
             }
-            for spec in self._builtin_registry().loaded_specs()
+            for spec in self._builtin_registry(None).loaded_specs()
         ]
         enabled = {t.exposed_name: t for t in tools}
         for status in self.mcp.status():
@@ -343,13 +344,15 @@ class SessionManager:
                 )
         return entries
 
-    def _builtin_registry(self) -> ToolRegistry:
+    def _builtin_registry(self, session_id: str | None) -> ToolRegistry:
         registry = ToolRegistry([], set())
         registry.register(tool_search_tool(registry), loaded=True)
         for spec in memory_tools(self.memory):
             registry.register(spec, loaded=True)
         registry.register(datetime_tool(ZoneInfo(self.config.timezone), self._clock), loaded=True)
         registry.register(show_card_tool(self.cards), loaded=True)
+        search = session_search_tool(self.store, ZoneInfo(self.config.timezone), session_id)
+        registry.register(search, loaded=True)
         if self.reminders is not None:
             tz = ZoneInfo(self.config.timezone)
             for spec in reminder_tools(self.reminders, tz, self._clock):
@@ -393,7 +396,8 @@ class SessionManager:
 
     def _start(self, carry: SessionCarry | None = None) -> Session:
         now = self._clock()
-        registry = self._builtin_registry()
+        session_id = carry.id if carry is not None else self.store.new_id(now)
+        registry = self._builtin_registry(session_id)
         tools = self.mcp.tools()
         states = self._classify(tools)
         for t in tools:
@@ -410,7 +414,7 @@ class SessionManager:
             s.text for s in self.store.summaries_since(now - window) if s.text != REMINDERS_ONLY
         ]
         session = Session(
-            session_id=carry.id if carry is not None else self.store.new_id(now),
+            session_id=session_id,
             started=carry.started if carry is not None else now,
             registry=registry,
             character=self.character,

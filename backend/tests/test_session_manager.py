@@ -182,6 +182,7 @@ def test_loaded_set_always_all_promoted(tmp_path):
         "memory_remove",
         "get_datetime",
         "show_card",
+        "session_search",
         "ha__on",
         "cal__list",
         "web__search",
@@ -236,6 +237,7 @@ def test_tool_states_include_builtins_and_disabled(tmp_path):
         "get_datetime",
         "tool_search",
         "show_card",
+        "session_search",
     ):
         assert entries[name]["server"] == "built-in"
         assert entries[name]["state"] == "always"
@@ -246,6 +248,20 @@ def test_tool_states_include_builtins_and_disabled(tmp_path):
     registered = {spec.name for spec in m.current().registry.loaded_specs()}
     registered |= {spec.name for spec in m.current().registry.deferred_specs()}
     assert "ha__on" in registered and "ha__off" not in registered
+
+
+@pytest.mark.anyio
+async def test_session_search_is_loaded_and_skips_current(tmp_path):
+    m = manager(tmp_path, FakeLLM([], summary="Garage door fixed."))
+    first = m.current()
+    first.add({"role": "user", "content": "the garage door is fixed"})
+    await m.end_current()
+    s = m.current()
+    s.add({"role": "user", "content": "what about the garage?"})
+    assert "session_search" in {spec.name for spec in s.registry.loaded_specs()}
+    out = await s.registry.call("session_search", '{"query": "garage"}')
+    assert "Summary: Garage door fixed." in out
+    assert "what about the garage" not in out
 
 
 def test_promoted_total_is_capped_across_servers(tmp_path):
