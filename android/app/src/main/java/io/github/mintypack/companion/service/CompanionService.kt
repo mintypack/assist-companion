@@ -522,12 +522,15 @@ class CompanionService : Service() {
         waitForStage(request.copy(countdownS = clampCountdown(request.countdownS)), now())
     }
 
-    /** Starts the photos once the stage is in front; gives up after STAGE_WAIT_MS. */
+    /**
+     * Starts the photos once the stage is in front and its page is ready to show the countdown;
+     * gives up after STAGE_WAIT_MS, so the camera never runs without the countdown on screen.
+     */
     private fun waitForStage(request: LookRequest, startedMs: Long) {
         lookWait = null
         if (lookId != request.id) return
         val current = host
-        if (current != null && current.stageVisible()) {
+        if (current != null && pageReady && current.stageVisible()) {
             current.takePhotos(request) { photos, errors ->
                 worker.post { finishLook(request.id, photos, errors) }
             }

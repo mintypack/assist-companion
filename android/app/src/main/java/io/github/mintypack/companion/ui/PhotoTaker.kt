@@ -131,6 +131,8 @@ class PhotoTaker(
                     encode(image)
                 } catch (e: RuntimeException) {
                     null
+                } catch (e: OutOfMemoryError) {
+                    null
                 } finally {
                     image.close()
                 }
@@ -216,7 +218,8 @@ class PhotoTaker(
     private companion object {
         const val MAX_SIDE = 1024
         const val JPEG_QUALITY = 80
-        const val CAPTURE_TIMEOUT_MS = 5_000L
+        // Stage wait, countdown and both cameras stay under the backend's 15 s wait
+        const val CAPTURE_TIMEOUT_MS = 3_000L
 
         // A little above the size sent, so the decoded photo stays small
         val RESOLUTION: ResolutionSelector = ResolutionSelector.Builder()
@@ -229,17 +232,21 @@ class PhotoTaker(
         /** Scales the photo so its longest side is at most MAX_SIDE, turns it upright and encodes it as JPEG. */
         fun encode(image: ImageProxy): ByteArray {
             val source = image.toBitmap()
-            val (width, height) = fitLongestSide(source.width, source.height, MAX_SIDE)
-            val matrix = Matrix().apply {
-                postScale(width.toFloat() / source.width, height.toFloat() / source.height)
-                postRotate(image.imageInfo.rotationDegrees.toFloat())
+            var upright: Bitmap? = null
+            try {
+                val (width, height) = fitLongestSide(source.width, source.height, MAX_SIDE)
+                val matrix = Matrix().apply {
+                    postScale(width.toFloat() / source.width, height.toFloat() / source.height)
+                    postRotate(image.imageInfo.rotationDegrees.toFloat())
+                }
+                upright = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+                val out = ByteArrayOutputStream()
+                upright.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                return out.toByteArray()
+            } finally {
+                if (upright != null && upright !== source) upright.recycle()
+                source.recycle()
             }
-            val upright = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-            val out = ByteArrayOutputStream()
-            upright.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-            if (upright !== source) upright.recycle()
-            source.recycle()
-            return out.toByteArray()
         }
     }
 }

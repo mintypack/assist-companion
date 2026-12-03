@@ -63,6 +63,7 @@ dependencies {
     implementation(files("libs/sherpa-onnx.aar"))
     implementation(libs.okhttp)
     // CameraX takes the look photos; the stage owns a small LifecycleOwner for it
+    implementation(libs.camera.core)
     implementation(libs.camera.camera2)
     implementation(libs.camera.lifecycle)
     implementation(libs.lifecycle.runtime)
