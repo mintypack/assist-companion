@@ -451,6 +451,38 @@ async def test_run_retention_runs_first_and_survives_errors(tmp_path, monkeypatc
     assert "Session retention failed" in caplog.text
 
 
+def fill_user_memory(tmp_path: Path) -> Path:
+    path = tmp_path / "data" / "memory" / "USER.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("".join(f"- fact number {i} about the owner\n" for i in range(3)))
+    return path
+
+
+@pytest.mark.anyio
+async def test_session_end_compacts_full_memory(tmp_path):
+    path = fill_user_memory(tmp_path)
+    m = manager(tmp_path, FakeLLM([], summary="- short"), user_max_chars=100)
+    m.current().add({"role": "user", "content": "hi"})
+    await m.end_current()
+    assert summaries(m) == ["- short"]
+    assert path.read_text() == "- short\n"
+
+
+@pytest.mark.anyio
+async def test_compaction_failure_does_not_lose_summary(tmp_path, monkeypatch, caplog):
+    fill_user_memory(tmp_path)
+    m = manager(tmp_path, FakeLLM([], summary="Said hi."), user_max_chars=100)
+
+    async def broken(*args: object) -> list[str]:
+        raise RuntimeError("compaction broke")
+
+    monkeypatch.setattr("companion.session_manager.compact_memory", broken)
+    m.current().add({"role": "user", "content": "hi"})
+    await m.end_current()
+    assert summaries(m) == ["Said hi."]
+    assert "Memory compaction failed" in caplog.text
+
+
 def orphan(tmp_path: Path, messages: list[dict[str, Any]]) -> str:
     store = SessionStore(tmp_path / "data" / "sessions")
     sid = store.new_id(NOW)

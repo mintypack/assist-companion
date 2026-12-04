@@ -61,6 +61,22 @@ class MemoryStore:
         del lines[index]
         return self._commit(file, lines, "Removed.")
 
+    def read(self, file: MemoryFile) -> str:
+        return self._read(file)
+
+    def write_compacted(self, file: MemoryFile, before: str, after: str) -> bool:
+        """Replace the file with a compacted version, keeping the old one as a backup.
+
+        Nothing is written when the file no longer holds before, such as when an entry
+        was saved while the compacted version was being made.
+        """
+        if self._read(file) != before:
+            return False
+        path = self._path(file)
+        write_atomic(path.with_name(f"{path.name}.bak"), before)
+        write_atomic(path, after)
+        return True
+
     def fullness(self, file: MemoryFile) -> tuple[int, int]:
         """Return the file's length in characters and its cap."""
         return len(self._read(file)), self._caps[file]

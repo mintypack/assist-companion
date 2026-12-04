@@ -16,6 +16,7 @@ from companion.look import PHOTO_PLACEHOLDER, LookBroker, is_photo_message, look
 from companion.mcp_manager import McpTool, ServerStatus
 from companion.media import MediaService
 from companion.memory import MemorySnapshot, MemoryStore
+from companion.memory_compact import compact_memory
 from companion.message_time import is_stamped, stamp
 from companion.music_tools import music_tools
 from companion.prompt import build_prompt_sections, build_system_prompt
@@ -475,6 +476,10 @@ class SessionManager:
         ended = self._clock()
         self.store.add_summary(Summary(session.id, session.started, ended, text))
         self.usage.record_session(session.id, ended, session.registry.used())
+        try:
+            await compact_memory(self.memory, self.llm, self._summary_timeout)
+        except Exception:
+            logger.exception("Memory compaction failed")
 
     async def _recover_one(self, session_id: str) -> bool:
         try:
