@@ -27,7 +27,7 @@ import {
   WebGLRenderer,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import type { VisualState, VrmAvatar } from "../protocol";
+import type { VisualState, VrmAction, VrmAvatar } from "../protocol";
 import type { Area, CharacterInfo, Framing, Renderer } from "./types";
 import { ARM_BONES, armsUsed, faceForward, withoutTracks } from "./vrm-clips";
 import {
@@ -45,6 +45,7 @@ import {
   nextAnimation,
   smooth,
 } from "./vrm-logic";
+import { builtinClips } from "./vrm-motion";
 
 const FOV_DEG = 20;
 const MAX_PIXEL_RATIO = 1.5;
@@ -52,7 +53,7 @@ const FRAME_MS = 1000 / 30;
 const EASE_MS = 300;
 const EXPRESSION_HALF_LIFE_MS = 60;
 const MOUTH_HALF_LIFE_MS = 30;
-const POSE_HALF_LIFE_MS = 250;
+const NOD = 0.06;
 const GLANCE_HALF_LIFE_MS = 120;
 const CROSSFADE_S = 0.25;
 
@@ -62,22 +63,6 @@ interface Shot {
   distance: number;
   area: Area;
 }
-
-// Bone offsets in radians that a state adds to the idle motion.
-interface Lean {
-  spineX: number;
-  headX: number;
-  headY: number;
-  headZ: number;
-}
-
-const LEANS: Record<VisualState, Lean> = {
-  idle: { spineX: 0, headX: 0, headY: 0, headZ: 0 },
-  listening: { spineX: 0.06, headX: 0.04, headY: 0, headZ: 0 },
-  thinking: { spineX: 0, headX: -0.12, headY: 0.22, headZ: 0.08 },
-  working: { spineX: 0, headX: -0.12, headY: 0.22, headZ: 0.08 },
-  speaking: { spineX: 0.02, headX: 0, headY: 0, headZ: 0 },
-};
 
 function easeOut(t: number): number {
   return 1 - (1 - t) ** 3;
@@ -200,7 +185,6 @@ export class VrmRenderer implements Renderer {
   private mouth = 0;
   private mouthShown = 0;
   private weights = new Map<string, number>();
-  private lean: Lean = { ...LEANS.idle };
   private glance = { x: 0, y: 0 };
   private glanceTarget = { x: 0, y: 0 };
   private nextGlance = 0;
@@ -221,6 +205,9 @@ export class VrmRenderer implements Renderer {
   private readonly broken = new Set<string>();
   private hips: { name: string; x: number; z: number } | null = null;
   private skipped = new Set<string>();
+  private readonly builtin = new Map<string, AnimationClip>();
+  private builtinStates: Partial<Record<string, string[]>> = {};
+  private builtinEmotions: Partial<Record<string, string[]>> = {};
 
   private frame = 0;
   private lastDraw = 0;
@@ -274,7 +261,14 @@ export class VrmRenderer implements Renderer {
     if (vrm.lookAt) vrm.lookAt.target = this.lookTarget;
     // Measure and start hair and clothes physics in the rest pose, not the T-pose, so the
     // arms do not count toward the width or sweep through the hair on the first frames.
-    this.moveBody(vrm, performance.now(), 0);
+    const vrm0 = vrm.meta.metaVersion === "0";
+    const nodeName = (bone: VRMHumanBoneName) =>
+      vrm.humanoid.getNormalizedBoneNode(bone)?.name ?? null;
+    const builtin = builtinClips(nodeName, vrm0);
+    const posing = new AnimationMixer(vrm.scene);
+    posing.clipAction(builtin.states.idle[0] as AnimationClip).play();
+    posing.update(0);
+    posing.stopAllAction();
     vrm.humanoid.update();
     vrm.scene.updateMatrixWorld(true);
     vrm.springBoneManager?.reset();
@@ -304,6 +298,27 @@ export class VrmRenderer implements Renderer {
     const spans = this.cuts ? framingSpans(mesh, extents(body, lines)) : mesh.spans;
     this.model = { ...mesh, spans };
     this.modelZ = z;
+
+    // Built-in clips play wherever the pack lists none, under keys of their own.
+    this.builtin.clear();
+    const register = (group: string, name: string, clips: AnimationClip[]) =>
+      clips.map((clip, i) => {
+        const key = `builtin:${group}:${name}:${i}`;
+        this.builtin.set(key, this.prepare(clip));
+        return key;
+      });
+    this.builtinStates = Object.fromEntries(
+      Object.entries(builtin.states).map(([state, clips]) => [
+        state,
+        register("state", state, clips),
+      ]),
+    );
+    this.builtinEmotions = Object.fromEntries(
+      Object.entries(builtin.emotions).map(([emotion, clips]) => [
+        emotion,
+        register("emotion", emotion, clips),
+      ]),
+    );
 
     this.vrm = vrm;
     this.avatar = avatar;
@@ -391,10 +406,19 @@ export class VrmRenderer implements Renderer {
     this.renderer.domElement.remove();
   }
 
-  // The state's clips that have not failed to load.
+  // The pack's clips for a slot that have not failed to load, else the built-in ones.
+  private choices(
+    map: Partial<Record<string, VrmAction>>,
+    key: string,
+    builtin: Partial<Record<string, string[]>>,
+  ): string[] {
+    const pack = animationsFor(map, key).filter((url) => !this.broken.has(url));
+    return pack.length > 0 ? pack : (builtin[key] ?? []);
+  }
+
   private stateChoices(): string[] {
     if (!this.avatar) return [];
-    return animationsFor(this.avatar.states, this.state).filter((url) => !this.broken.has(url));
+    return this.choices(this.avatar.states, this.state, this.builtinStates);
   }
 
   private chooseStateClip(): void {
@@ -405,7 +429,7 @@ export class VrmRenderer implements Renderer {
     const avatar = this.avatar;
     const choices =
       avatar && this.emotion !== "neutral"
-        ? animationsFor(avatar.emotions, this.emotion).filter((url) => !this.broken.has(url))
+        ? this.choices(avatar.emotions, this.emotion, this.builtinEmotions)
         : [];
     this.emotionClip = chooseClip(choices, null, Math.random);
   }
@@ -455,6 +479,8 @@ export class VrmRenderer implements Renderer {
   // Load a .vrma file as a clip of humanoid bone tracks only; look-at and expression
   // tracks are left out so blinking, emotions and eye contact keep working.
   private clip(url: string): Promise<AnimationClip | null> {
+    const builtin = this.builtin.get(url);
+    if (builtin) return Promise.resolve(builtin);
     const cached = this.clips.get(url);
     if (cached) return cached;
     const vrm = this.vrm;
@@ -515,9 +541,8 @@ export class VrmRenderer implements Renderer {
     const vrm = this.vrm;
     if (!vrm || !this.to) return;
 
-    this.moveBody(vrm, now, dtMs);
-    // A playing clip overrides the code motion on the bones it animates.
     this.mixer?.update(dtMs / 1000);
+    this.nod(vrm);
     this.moveEyes(now, dtMs);
     this.showFace(vrm, now, dtMs);
     vrm.update(dtMs / 1000);
@@ -536,31 +561,11 @@ export class VrmRenderer implements Renderer {
     this.renderer.render(this.scene, this.camera);
   };
 
-  // Breathing, sway and the state's lean, on the normalized bones.
-  private moveBody(vrm: VRM, now: number, dtMs: number): void {
-    const target = LEANS[this.state];
-    const lean = this.lean;
-    lean.spineX = smooth(lean.spineX, target.spineX, dtMs, POSE_HALF_LIFE_MS);
-    lean.headX = smooth(lean.headX, target.headX, dtMs, POSE_HALF_LIFE_MS);
-    lean.headY = smooth(lean.headY, target.headY, dtMs, POSE_HALF_LIFE_MS);
-    lean.headZ = smooth(lean.headZ, target.headZ, dtMs, POSE_HALF_LIFE_MS);
-    const t = now / 1000;
-    const breath = Math.sin(t * 1.6);
-    const sway = Math.sin(t * 0.5);
-    const nod = this.state === "speaking" ? this.mouthShown * 0.06 : 0;
-    const bone = (name: "spine" | "chest" | "neck" | "head") =>
-      vrm.humanoid.getNormalizedBoneNode(name);
-    bone("spine")?.rotation.set(lean.spineX + breath * 0.008, 0, sway * 0.015);
-    bone("chest")?.rotation.set(breath * 0.012, 0, 0);
-    bone("neck")?.rotation.set(0, sway * 0.02, -sway * 0.01);
-    bone("head")?.rotation.set(lean.headX + nod, lean.headY, lean.headZ + sway * 0.015);
-    // Arms down at the sides from the T-pose, elbows slightly bent, swinging a little.
-    const swing = breath * 0.01;
-    const humanoid = vrm.humanoid;
-    humanoid.getNormalizedBoneNode("leftUpperArm")?.rotation.set(0, 0, 1.2 + swing);
-    humanoid.getNormalizedBoneNode("rightUpperArm")?.rotation.set(0, 0, -1.2 - swing);
-    humanoid.getNormalizedBoneNode("leftLowerArm")?.rotation.set(0, -0.25, 0);
-    humanoid.getNormalizedBoneNode("rightLowerArm")?.rotation.set(0, 0.25, 0);
+  // A small nod with the voice while speaking, on top of the playing clip.
+  private nod(vrm: VRM): void {
+    if (this.state !== "speaking") return;
+    const sign = vrm.meta.metaVersion === "0" ? -1 : 1;
+    vrm.humanoid.getNormalizedBoneNode("head")?.rotateX(sign * this.mouthShown * NOD);
   }
 
   // Eyes on the camera with small random glances; thinking looks up and to the side.
