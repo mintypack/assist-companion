@@ -500,6 +500,8 @@ const LABELS = {
   "home_assistant": "Home Assistant",
   "home_assistant.url": "Home Assistant address",
   "home_assistant.media_player": "Music player",
+  "home_assistant.calendars": "Calendars to scan",
+  "home_assistant.calendar_scan_time": "Calendar scan time",
 };
 const DESCRIPTIONS = {
   "llm.api_key": "Secret sent as the bearer token. Its value is never shown here.",
@@ -585,7 +587,7 @@ const state = {
   mcp: { view: "list", add: null, addErrors: [], confirmRemove: "", rows: {}, flows: {}, cancelling: new Set(), tests: {}, oauthOpen: {}, picked: { server: "", names: new Set(), anchor: "" } },
   // Token form and confirm dialogs of the Home Assistant section.
   // phone holds the notify services Home Assistant offers and the state of the test button.
-  homeAssistant: { tokenOpen: false, tokenValue: "", tokenError: "", confirmToken: false, confirmRemove: false, phone: { connected: false, services: [], testing: false, testNote: null } },
+  homeAssistant: { tokenOpen: false, tokenValue: "", tokenError: "", confirmToken: false, confirmRemove: false, phone: { connected: false, services: [], testing: false, testNote: null }, calendars: { list: null, error: "" } },
   // personaDrafts holds the personality text being typed, by character id.
   characters: { personaDrafts: {} },
   tools: { q: "", server: "all", state: "all" },
@@ -1200,7 +1202,7 @@ async function load(resetDraft) {
     loadReminders();
     loadMedia("alarm");
     loadMedia("reminder");
-    if (state.section === HA_ID) loadNotifyServices();
+    if (state.section === HA_ID) { loadNotifyServices(); loadCalendars(); }
   } catch (exc) {
     if (state.data === null) {
       state.loadError = "Could not load settings: " + exc.message;
@@ -1236,7 +1238,7 @@ function go(section) {
     stopLogStream();
   }
   if (section === "general") autoLoadModels();
-  if (section === HA_ID) loadNotifyServices();
+  if (section === HA_ID) { loadNotifyServices(); loadCalendars(); }
   render();
   window.scrollTo(0, 0);
 }
@@ -3681,6 +3683,80 @@ async function sendPhoneTest(service) {
   render();
 }
 
+async function loadCalendars() {
+  const calendars = state.homeAssistant.calendars;
+  try {
+    const result = await api("GET", "/api/settings/calendars");
+    if (result.ok && Array.isArray(result.body.calendars)) {
+      calendars.list = result.body.calendars.filter(isObject).map((c) => ({ id: String(c.id), name: String(c.name || c.id) }));
+      calendars.error = "";
+    } else {
+      calendars.list = null;
+      calendars.error = result.ok ? String(result.body.error || "Cannot list calendars.") : apiError(result);
+    }
+  } catch (exc) {
+    calendars.list = null;
+    calendars.error = exc.message;
+  }
+  render();
+}
+
+// Last calendar scan, from the running backend.
+function calendarScanStatus() {
+  const status = state.data && state.data.calendar_scan;
+  if (!isObject(status)) return "Tick a calendar and save to start the nightly scan.";
+  if (!status.last_run) return "Not scanned yet.";
+  const when = fmtDate(status.last_run);
+  return status.ok ? "Last scan: " + when + ", " + status.message : "Last scan failed (" + when + "): " + status.message;
+}
+
+// Calendar checkboxes, scan time and last scan status of the Home Assistant section.
+function calendarRows(section, errors) {
+  const calendars = state.homeAssistant.calendars;
+  const listPath = HA_ID + ".calendars";
+  const timePath = HA_ID + ".calendar_scan_time";
+  const ticked = Array.isArray(section.calendars) ? section.calendars.map(String) : [];
+  const savedTicked = getAt(state.saved, listPath);
+  const known = calendars.list || [];
+  const entries = known.map((c) => ({ id: c.id, label: c.name + " (" + c.id + ")" }));
+  for (const id of ticked) {
+    if (!known.some((c) => c.id === id)) entries.push({ id, label: id + (calendars.list ? " (not found)" : "") });
+  }
+  const toggle = (id, on) => {
+    const next = on ? ticked.concat([id]) : ticked.filter((t) => t !== id);
+    editDraft(listPath, next.length ? next : undefined);
+  };
+  const listError = errors.filter((e) => ownsPath(listPath, e.path)).map((e) => e.message).join("; ");
+  const timeError = errors.filter((e) => ownsPath(timePath, e.path)).map((e) => e.message).join("; ");
+  const time = typeof section.calendar_scan_time === "string" ? section.calendar_scan_time : "01:00";
+  return [
+    fieldRow({
+      id: "ha-calendars",
+      label: "Calendars to scan",
+      desc: "Each night Nova turns the day's timed events from these calendars into reminders, and picks how early each one comes. Ask her to scan your calendar after adding an event during the day.",
+      changed: !same(ticked, Array.isArray(savedTicked) ? savedTicked.map(String) : []),
+      error: [calendars.error, listError].filter(Boolean).join("; "),
+      control: el("div", { class: "actions", style: "flex-direction: column; align-items: flex-start" },
+        entries.length
+          ? entries.map((c) => toolSwitch("ha-calendar-" + c.id, c.label, ticked.includes(c.id), false, (on) => toggle(c.id, on)))
+          : el("span", { class: "muted", text: calendars.list ? "Home Assistant has no calendars." : "Loading calendars..." })),
+    }),
+    fieldRow({
+      id: "ha-calendar-time",
+      label: "Scan time",
+      desc: "When the nightly scan runs, in the configured timezone.",
+      changed: !same(section.calendar_scan_time, getAt(state.saved, timePath)),
+      error: timeError,
+      control: el("input", {
+        id: "ha-calendar-time", class: "input mono" + (timeError ? " invalid" : ""), type: "time", style: "max-width: 140px", value: time,
+        "aria-invalid": timeError ? "true" : null,
+        onchange: (e) => editDraft(timePath, e.target.value === "" || e.target.value === "01:00" ? undefined : e.target.value),
+      }),
+    }),
+    el("div", { class: "card-body" }, el("p", { id: "ha-calendar-status", class: "muted", text: calendarScanStatus() })),
+  ];
+}
+
 // Phone notification dropdown, priority switches and test button of the Home Assistant section.
 function phoneRows(section) {
   const phone = state.homeAssistant.phone;
@@ -3850,7 +3926,8 @@ function renderHomeAssistant() {
   const playerPath = HA_ID + ".media_player";
   const playerError = errors.filter((e) => ownsPath(playerPath, e.path)).map((e) => e.message).join("; ");
   const other = errors.filter((e) => e.path !== HA_ID && !ownsPath(urlPath, e.path) && !ownsPath(playerPath, e.path)
-    && !ownsPath(HA_ID + ".phone_notify", e.path) && !ownsPath(HA_ID + ".phone_notify_high", e.path));
+    && !ownsPath(HA_ID + ".phone_notify", e.path) && !ownsPath(HA_ID + ".phone_notify_high", e.path)
+    && !ownsPath(HA_ID + ".calendars", e.path) && !ownsPath(HA_ID + ".calendar_scan_time", e.path));
   nodes.push(testNote(HA_ID), el("section", { class: "card" },
     cardHead("Connection", "The token saves right away"),
     fieldRow({
@@ -3880,6 +3957,7 @@ function renderHomeAssistant() {
       }),
     }),
     phoneRows(section),
+    calendarRows(section, errors),
     haTokenRow(errors.filter((e) => e.path === HA_ID)),
     el("div", { class: "card-body" },
       other.length ? el("ul", { class: "errlist" }, other.map((e) => el("li", null,
