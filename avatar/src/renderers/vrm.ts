@@ -24,10 +24,12 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { VisualState, VrmAvatar } from "../protocol";
 import type { Area, CharacterInfo, Framing, Renderer } from "./types";
 import {
-  animationFor,
+  animationsFor,
   BlinkTimer,
   cameraFit,
+  chooseClip,
   cutLines,
+  cyclesFor,
   expressionFor,
   extents,
   framingSpans,
@@ -198,8 +200,10 @@ export class VrmRenderer implements Renderer {
   private mixer: AnimationMixer | null = null;
   private readonly clips = new Map<string, Promise<AnimationClip | null>>();
   private playing: { url: string; action: AnimationAction } | null = null;
+  private stateClip: string | null = null;
   private emotionClip: string | null = null;
   private emotionDone = false;
+  private readonly broken = new Set<string>();
 
   private frame = 0;
   private lastDraw = 0;
@@ -273,11 +277,23 @@ export class VrmRenderer implements Renderer {
     this.avatar = avatar;
     this.mixer = new AnimationMixer(vrm.scene);
     this.mixer.addEventListener("finished", (event) => {
-      if (this.playing?.action === event.action && this.playing.url === this.emotionClip) {
+      if (this.playing?.action !== event.action) return;
+      if (this.playing.url === this.emotionClip && !this.emotionDone) {
         this.emotionDone = true;
-        this.updateAnimation();
+      } else {
+        this.chooseStateClip();
+        if (this.stateClip === this.playing.url) {
+          // The rotation landed on the clip that just ended, so it plays on.
+          const loops =
+            this.stateChoices().length > 1 ? cyclesFor(event.action.getClip().duration) : Infinity;
+          event.action.reset().setLoop(LoopRepeat, loops).play();
+          return;
+        }
       }
+      this.updateAnimation();
     });
+    this.chooseStateClip();
+    this.chooseEmotionClip();
     this.updateAnimation();
     if (this.hasFrame) this.setFrame(this.area, this.framing);
     this.lastDraw = 0;
@@ -292,14 +308,14 @@ export class VrmRenderer implements Renderer {
   setState(s: VisualState): void {
     if (s === this.state) return;
     this.state = s;
+    this.chooseStateClip();
     this.updateAnimation();
   }
 
   setEmotion(e: string): void {
     if (e === this.emotion) return;
     this.emotion = e;
-    this.emotionClip =
-      this.avatar && e !== "neutral" ? animationFor(this.avatar.emotions, e) : null;
+    this.chooseEmotionClip();
     this.emotionDone = false;
     this.updateAnimation();
   }
@@ -343,16 +359,32 @@ export class VrmRenderer implements Renderer {
     this.renderer.domElement.remove();
   }
 
-  // Crossfade to the clip that the state and emotion call for, loading it on first use.
-  private updateAnimation(): void {
+  // The state's clips that have not failed to load.
+  private stateChoices(): string[] {
+    if (!this.avatar) return [];
+    return animationsFor(this.avatar.states, this.state).filter((url) => !this.broken.has(url));
+  }
+
+  private chooseStateClip(): void {
+    this.stateClip = chooseClip(this.stateChoices(), this.stateClip, Math.random);
+  }
+
+  private chooseEmotionClip(): void {
     const avatar = this.avatar;
+    const choices =
+      avatar && this.emotion !== "neutral"
+        ? animationsFor(avatar.emotions, this.emotion).filter((url) => !this.broken.has(url))
+        : [];
+    this.emotionClip = chooseClip(choices, null, Math.random);
+  }
+
+  // Crossfade to the clip that the state and emotion call for, loading it on first use.
+  // A state clip with others to rotate to plays whole cycles for a while, then the
+  // finished event picks the next one; a lone state clip loops for as long as it lasts.
+  private updateAnimation(): void {
     const mixer = this.mixer;
-    if (!avatar || !mixer) return;
-    const want = nextAnimation(
-      animationFor(avatar.states, this.state),
-      this.emotionClip,
-      this.emotionDone,
-    );
+    if (!this.avatar || !mixer) return;
+    const want = nextAnimation(this.stateClip, this.emotionClip, this.emotionDone);
     if (want.clip === (this.playing?.url ?? null)) return;
     if (want.clip === null) {
       this.playing?.action.fadeOut(CROSSFADE_S);
@@ -362,23 +394,25 @@ export class VrmRenderer implements Renderer {
     const url = want.clip;
     void this.clip(url).then((clip) => {
       if (this.mixer !== mixer || this.destroyed) return;
-      const still = nextAnimation(
-        animationFor(avatar.states, this.state),
-        this.emotionClip,
-        this.emotionDone,
-      );
-      if (still.clip !== url) return;
       if (clip === null) {
-        // A broken emotion clip counts as played, so the state's clip can take over.
-        if (url === this.emotionClip) {
-          this.emotionDone = true;
-          this.updateAnimation();
-        }
+        // A clip that fails to load is dropped and another from its slot is chosen.
+        this.broken.add(url);
+        if (url === this.emotionClip) this.chooseEmotionClip();
+        if (url === this.stateClip) this.chooseStateClip();
+        this.updateAnimation();
         return;
       }
+      const still = nextAnimation(this.stateClip, this.emotionClip, this.emotionDone);
+      if (still.clip !== url || this.playing?.url === url) return;
       const action = mixer.clipAction(clip);
       action.reset();
-      action.setLoop(still.loop ? LoopRepeat : LoopOnce, Infinity);
+      if (!still.loop) {
+        action.setLoop(LoopOnce, 1);
+      } else if (this.stateChoices().length > 1) {
+        action.setLoop(LoopRepeat, cyclesFor(clip.duration));
+      } else {
+        action.setLoop(LoopRepeat, Infinity);
+      }
       action.clampWhenFinished = false;
       action.fadeIn(CROSSFADE_S).play();
       this.playing?.action.fadeOut(CROSSFADE_S);

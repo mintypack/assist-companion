@@ -123,8 +123,11 @@ def test_stage_character_vrm_urls(tmp_path: Path) -> None:
     avatar = {
         "kind": "vrm",
         "model": "m.vrm",
-        "states": {"listening": {"animation": "lean.vrma"}},
-        "emotions": {"joy": {"expression": "happy", "animation": "a/wave.vrma"}},
+        "states": {
+            "listening": {"animations": ["lean.vrma", "b/nod.vrma"]},
+            "thinking": {"expression": "relaxed"},
+        },
+        "emotions": {"joy": {"expression": "happy", "animations": ["a/wave.vrma"]}},
     }
     (paths.characters / "default" / "character.yaml").write_text(
         yaml.safe_dump({"name": "Nova", "avatar": avatar})
@@ -132,13 +135,14 @@ def test_stage_character_vrm_urls(tmp_path: Path) -> None:
     with client:
         body = client.get("/api/stage/character").json()
     assert body["avatar"]["model"] == "/characters/default/avatar/m.vrm"
-    assert (
-        body["avatar"]["emotions"]["joy"]["animation"] == "/characters/default/avatar/a/wave.vrma"
-    )
+    base = "/characters/default/avatar/"
+    assert body["avatar"]["emotions"]["joy"]["animations"] == [base + "a/wave.vrma"]
     assert body["avatar"]["emotions"]["joy"]["expression"] == "happy"
-    assert (
-        body["avatar"]["states"]["listening"]["animation"] == "/characters/default/avatar/lean.vrma"
-    )
+    assert body["avatar"]["states"]["listening"]["animations"] == [
+        base + "lean.vrma",
+        base + "b/nod.vrma",
+    ]
+    assert body["avatar"]["states"]["thinking"]["animations"] == []
 
 
 def test_stage_character_unconfigured(tmp_path: Path) -> None:

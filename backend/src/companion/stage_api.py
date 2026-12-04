@@ -131,8 +131,7 @@ def stage_router(holder: RuntimeHolder) -> APIRouter:
             if character.avatar.kind == "vrm":
                 for group in ("states", "emotions"):
                     for action in avatar[group].values():
-                        if action["animation"] is not None:
-                            action["animation"] = base + action["animation"]
+                        action["animations"] = [base + path for path in action["animations"]]
         chime = current_chime(holder.paths.data)
         return JSONResponse(
             {

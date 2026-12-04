@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { VrmAvatar } from "../src/protocol";
 import {
-  animationFor,
+  animationsFor,
   BlinkTimer,
   cameraFit,
+  chooseClip,
   cutLines,
+  cyclesFor,
   expressionFor,
   extents,
   framingSpans,
@@ -31,23 +33,23 @@ describe("expressionFor", () => {
   });
 
   it("lets a pack replace one emotion", () => {
-    const a = avatar({ emotions: { joy: { expression: "smile", animation: null } } });
+    const a = avatar({ emotions: { joy: { expression: "smile", animations: [] } } });
     expect(expressionFor(a, "speaking", "joy")).toBe("smile");
     expect(expressionFor(a, "speaking", "sad")).toBe("sad");
   });
 
   it("keeps the default when the entry only has an animation", () => {
-    const a = avatar({ emotions: { joy: { expression: null, animation: "/w.vrma" } } });
+    const a = avatar({ emotions: { joy: { expression: null, animations: ["/w.vrma"] } } });
     expect(expressionFor(a, "speaking", "joy")).toBe("happy");
   });
 
   it("turns an emotion off with neutral", () => {
-    const a = avatar({ emotions: { joy: { expression: "neutral", animation: null } } });
+    const a = avatar({ emotions: { joy: { expression: "neutral", animations: [] } } });
     expect(expressionFor(a, "speaking", "joy")).toBeNull();
   });
 
   it("falls back to the state, working to thinking", () => {
-    const a = avatar({ states: { thinking: { expression: "relaxed", animation: null } } });
+    const a = avatar({ states: { thinking: { expression: "relaxed", animations: [] } } });
     expect(expressionFor(a, "working", "confused")).toBe("relaxed");
     expect(expressionFor(a, "working", "neutral")).toBe("relaxed");
   });
@@ -58,17 +60,46 @@ describe("expressionFor", () => {
   });
 });
 
-describe("animationFor", () => {
-  const map = { thinking: { expression: null, animation: "/t.vrma" } };
+describe("animationsFor", () => {
+  const map = { thinking: { expression: null, animations: ["/t.vrma", "/u.vrma"] } };
 
-  it("returns the mapped clip and falls back from working to thinking", () => {
-    expect(animationFor(map, "thinking")).toBe("/t.vrma");
-    expect(animationFor(map, "working")).toBe("/t.vrma");
+  it("returns the mapped clips and falls back from working to thinking", () => {
+    expect(animationsFor(map, "thinking")).toEqual(["/t.vrma", "/u.vrma"]);
+    expect(animationsFor(map, "working")).toEqual(["/t.vrma", "/u.vrma"]);
   });
 
-  it("is null when missing", () => {
-    expect(animationFor(map, "idle")).toBeNull();
-    expect(animationFor({ idle: { expression: "x", animation: null } }, "idle")).toBeNull();
+  it("is empty when missing", () => {
+    expect(animationsFor(map, "idle")).toEqual([]);
+    expect(animationsFor({ idle: { expression: "x", animations: [] } }, "idle")).toEqual([]);
+  });
+});
+
+describe("chooseClip", () => {
+  it("is null without clips", () => {
+    expect(chooseClip([], null, () => 0)).toBeNull();
+  });
+
+  it("repeats the only clip", () => {
+    expect(chooseClip(["a"], "a", () => 0.5)).toBe("a");
+  });
+
+  it("never picks the last clip again when there are others", () => {
+    for (const r of [0, 0.5, 0.999]) {
+      expect(chooseClip(["a", "b", "c"], "b", () => r)).not.toBe("b");
+    }
+  });
+
+  it("covers every other clip across the random range", () => {
+    const picks = [0, 0.5, 0.999].map((r) => chooseClip(["a", "b", "c"], "b", () => r));
+    expect(new Set(picks)).toEqual(new Set(["a", "c"]));
+  });
+});
+
+describe("cyclesFor", () => {
+  it("plays whole cycles for at least eight seconds", () => {
+    expect(cyclesFor(10)).toBe(1);
+    expect(cyclesFor(2)).toBe(4);
+    expect(cyclesFor(3)).toBe(3);
   });
 });
 

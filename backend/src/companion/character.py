@@ -65,7 +65,7 @@ class Live2DAvatar(_Forbid):
 
 class VrmAction(_Forbid):
     expression: str | None = None
-    animation: AvatarPath | None = None
+    animations: list[AvatarPath] = Field(default_factory=list)
 
 
 class VrmFraming(_Forbid):

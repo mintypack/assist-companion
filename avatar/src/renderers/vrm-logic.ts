@@ -16,6 +16,7 @@ const BLINK_GAP_MIN_MS = 2000;
 const BLINK_GAP_MAX_MS = 6000;
 const MOUTH_OPEN = 0.05;
 const EMOTION_WHILE_TALKING = 0.4;
+const MIN_PLAY_S = 8;
 
 function actionFor(map: Partial<Record<string, VrmAction>>, key: string): VrmAction | undefined {
   return map[key] ?? (key === "working" ? map.thinking : undefined);
@@ -35,9 +36,21 @@ export function expressionFor(
   return name === "neutral" ? null : name;
 }
 
-// The animation clip URL for a state or emotion; working falls back to thinking.
-export function animationFor(map: Partial<Record<string, VrmAction>>, key: string): string | null {
-  return actionFor(map, key)?.animation ?? null;
+// The animation clip URLs for a state or emotion; working falls back to thinking.
+export function animationsFor(map: Partial<Record<string, VrmAction>>, key: string): string[] {
+  return actionFor(map, key)?.animations ?? [];
+}
+
+// A random clip, never the last one again while there are others.
+export function chooseClip<T>(clips: readonly T[], last: T | null, rand: () => number): T | null {
+  const options = clips.length > 1 ? clips.filter((clip) => clip !== last) : clips;
+  if (options.length === 0) return null;
+  return options[Math.min(options.length - 1, Math.floor(rand() * options.length))] ?? null;
+}
+
+// Whole cycles of a looping clip that last at least MIN_PLAY_S.
+export function cyclesFor(durationS: number): number {
+  return Math.max(1, Math.ceil(MIN_PLAY_S / durationS));
 }
 
 // Knee and bust cut lines as fractions of the model's height from its top.

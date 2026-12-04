@@ -184,8 +184,8 @@ def test_override_wake_phrases_win(tmp_path: Path) -> None:
 VRM_AVATAR = {
     "kind": "vrm",
     "model": "m.vrm",
-    "states": {"listening": {"animation": "lean.vrma"}},
-    "emotions": {"joy": {"expression": "happy", "animation": "a/wave.vrma"}},
+    "states": {"listening": {"animations": ["lean.vrma", "nod.vrma"]}},
+    "emotions": {"joy": {"expression": "happy", "animations": ["a/wave.vrma"]}},
     "framing": {"portrait": "bust"},
 }
 
@@ -195,10 +195,10 @@ def test_character_vrm_avatar(tmp_path: Path) -> None:
     avatar = load_character(chars, "c").avatar
     assert isinstance(avatar, VrmAvatar)
     assert avatar.model == "m.vrm"
-    assert avatar.states["listening"].animation == "lean.vrma"
+    assert avatar.states["listening"].animations == ["lean.vrma", "nod.vrma"]
     assert avatar.states["listening"].expression is None
     assert avatar.emotions["joy"].expression == "happy"
-    assert avatar.emotions["joy"].animation == "a/wave.vrma"
+    assert avatar.emotions["joy"].animations == ["a/wave.vrma"]
     assert (avatar.framing.landscape, avatar.framing.portrait) == ("full", "bust")
 
 
@@ -208,7 +208,8 @@ def test_character_vrm_avatar(tmp_path: Path) -> None:
         {"kind": "vrm", "model": "../x.vrm"},
         {"kind": "vrm", "model": "m.vrm", "states": {"dancing": {}}},
         {"kind": "vrm", "model": "m.vrm", "framing": {"knees": 0.8}},
-        {"kind": "vrm", "model": "m.vrm", "emotions": {"joy": {"animation": "/abs.vrma"}}},
+        {"kind": "vrm", "model": "m.vrm", "emotions": {"joy": {"animations": ["/abs.vrma"]}}},
+        {"kind": "vrm", "model": "m.vrm", "emotions": {"joy": {"animation": "a.vrma"}}},
     ],
 )
 def test_character_vrm_rejects_bad_fields(tmp_path: Path, avatar: dict) -> None:

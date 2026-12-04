@@ -301,7 +301,7 @@ export interface Live2DAvatar {
 
 export interface VrmAction {
   expression: string | null;
-  animation: string | null;
+  animations: string[];
 }
 
 // Cut lines come from the model's bones, so only the choice per orientation is set.
