@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IdleFace, MouthShapes } from "../src/renderers/vrm-face";
+import { blendMouthOverrides, IdleFace, MouthShapes } from "../src/renderers/vrm-face";
 
 describe("MouthShapes", () => {
   it("keeps one shape while the mouth stays open", () => {
@@ -50,5 +50,17 @@ describe("IdleFace", () => {
     expect(face.next(11100, true)).toBeNull();
     expect(face.next(21099, true)).toBeNull();
     expect(face.next(21100, true)).not.toBeNull();
+  });
+});
+
+describe("blendMouthOverrides", () => {
+  it("lets talking show through expressions that would block the mouth", () => {
+    const expressions = [
+      { overrideMouth: "block" as const },
+      { overrideMouth: "none" as const },
+      { overrideMouth: "blend" as const },
+    ];
+    blendMouthOverrides(expressions);
+    expect(expressions.map((e) => e.overrideMouth)).toEqual(["blend", "none", "blend"]);
   });
 });

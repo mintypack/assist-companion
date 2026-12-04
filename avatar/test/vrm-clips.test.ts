@@ -1,12 +1,23 @@
 import {
   AnimationClip,
+  AnimationMixer,
   Euler,
+  Group,
+  LoopOnce,
+  Object3D,
   Quaternion,
   QuaternionKeyframeTrack,
   VectorKeyframeTrack,
 } from "three";
 import { describe, expect, it } from "vitest";
-import { ARM_BONES, armsUsed, faceForward, withoutTracks } from "../src/renderers/vrm-clips";
+import {
+  ARM_BONES,
+  armsUsed,
+  faceForward,
+  poseFromStart,
+  startAction,
+  withoutTracks,
+} from "../src/renderers/vrm-clips";
 
 function quaternionTrack(name: string, ...rotations: Quaternion[]): QuaternionKeyframeTrack {
   return new QuaternionKeyframeTrack(
@@ -78,5 +89,36 @@ describe("withoutTracks", () => {
     const result = withoutTracks(clip, new Set(["arm"]));
     expect(result.tracks.map((t) => t.name)).toEqual(["head.quaternion"]);
     expect(result.duration).toBe(3);
+  });
+});
+
+function rig(): { root: Group; head: Object3D } {
+  const root = new Group();
+  const head = new Object3D();
+  head.name = "head";
+  root.add(head);
+  return { root, head };
+}
+
+const TILT = new Quaternion().setFromEuler(new Euler(0.5, 0, 0));
+
+describe("poseFromStart", () => {
+  it("leaves each bone in its clip's first pose", () => {
+    const { root, head } = rig();
+    const clip = new AnimationClip("c", 1, [quaternionTrack("head", TILT, new Quaternion())]);
+    poseFromStart(clip, root);
+    expect(head.quaternion.toArray()).toEqual(close(TILT.toArray()));
+  });
+});
+
+describe("startAction", () => {
+  it("holds the last frame when a clip that plays once ends", () => {
+    const { root, head } = rig();
+    const clip = new AnimationClip("c", 1, [quaternionTrack("head", new Quaternion(), TILT)]);
+    const mixer = new AnimationMixer(root);
+    startAction(mixer, clip, LoopOnce, 1, 0);
+    mixer.update(0.5);
+    mixer.update(1);
+    expect(head.quaternion.toArray()).toEqual(close(TILT.toArray()));
   });
 });

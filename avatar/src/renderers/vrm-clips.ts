@@ -1,5 +1,12 @@
 import type { VRMHumanBoneName } from "@pixiv/three-vrm";
-import { type AnimationClip, Quaternion } from "three";
+import {
+  type AnimationAction,
+  type AnimationActionLoopStyles,
+  type AnimationClip,
+  type AnimationMixer,
+  type Object3D,
+  Quaternion,
+} from "three";
 
 // Share of the mesh that must mainly follow the arm bones for arm motion to show.
 const ARM_SHARE = 0.02;
@@ -72,4 +79,29 @@ export function withoutTracks(clip: AnimationClip, nodes: ReadonlySet<string>): 
   const result = clip.clone();
   result.tracks = result.tracks.filter((track) => !nodes.has(trackNode(track.name)));
   return result;
+}
+
+// Puts each bone the clip rotates in the clip's first pose, without a mixer, so the
+// pose stays when nothing is playing yet.
+export function poseFromStart(clip: AnimationClip, root: Object3D): void {
+  for (const track of clip.tracks) {
+    if (!track.name.endsWith(".quaternion")) continue;
+    root.getObjectByName(trackNode(track.name))?.quaternion.fromArray(track.values, 0);
+  }
+}
+
+// Starts a clip fading in. A finished clip holds its last frame, so the next clip fades
+// from that pose rather than snapping to the model's original pose first.
+export function startAction(
+  mixer: AnimationMixer,
+  clip: AnimationClip,
+  loop: AnimationActionLoopStyles,
+  repetitions: number,
+  fadeS: number,
+): AnimationAction {
+  const action = mixer.clipAction(clip);
+  action.reset();
+  action.setLoop(loop, repetitions);
+  action.clampWhenFinished = true;
+  return action.fadeIn(fadeS).play();
 }

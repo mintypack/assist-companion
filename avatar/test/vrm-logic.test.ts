@@ -7,10 +7,10 @@ import {
   chooseClip,
   cutLines,
   cyclesFor,
+  emotionWeight,
   expressionFor,
   extents,
   framingSpans,
-  mouthWeights,
   nextAnimation,
   smooth,
 } from "../src/renderers/vrm-logic";
@@ -256,14 +256,15 @@ describe("smooth", () => {
   });
 });
 
-describe("mouthWeights", () => {
-  it("lowers a mouth-overriding emotion while talking", () => {
-    expect(mouthWeights(0.8, 1, true)).toEqual({ aa: 0.8, emotion: 0.4 });
+describe("emotionWeight", () => {
+  it("lowers a mouth-overriding emotion for the whole reply, not per syllable", () => {
+    expect(emotionWeight(1, true, true)).toBe(0.4);
   });
 
-  it("keeps the emotion when it leaves the mouth alone or the mouth is shut", () => {
-    expect(mouthWeights(0.8, 1, false)).toEqual({ aa: 0.8, emotion: 1 });
-    expect(mouthWeights(0, 1, true)).toEqual({ aa: 0, emotion: 1 });
+  it("keeps the emotion when it leaves the mouth alone or she is not speaking", () => {
+    expect(emotionWeight(1, true, false)).toBe(1);
+    expect(emotionWeight(1, false, true)).toBe(1);
+    expect(emotionWeight(0.3, true, true)).toBe(0.3);
   });
 });
 

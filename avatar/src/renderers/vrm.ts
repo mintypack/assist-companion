@@ -29,8 +29,15 @@ import {
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { VisualState, VrmAction, VrmAvatar } from "../protocol";
 import type { Area, CharacterInfo, Framing, Renderer } from "./types";
-import { ARM_BONES, armsUsed, faceForward, withoutTracks } from "./vrm-clips";
-import { IdleFace, MOUTH_SHAPES, MouthShapes } from "./vrm-face";
+import {
+  ARM_BONES,
+  armsUsed,
+  faceForward,
+  poseFromStart,
+  startAction,
+  withoutTracks,
+} from "./vrm-clips";
+import { blendMouthOverrides, IdleFace, MOUTH_SHAPES, MouthShapes } from "./vrm-face";
 import {
   animationsFor,
   BlinkTimer,
@@ -38,11 +45,11 @@ import {
   chooseClip,
   cutLines,
   cyclesFor,
+  emotionWeight,
   expressionFor,
   extents,
   framingSpans,
   type ModelExtents,
-  mouthWeights,
   nextAnimation,
   smooth,
 } from "./vrm-logic";
@@ -258,6 +265,7 @@ export class VrmRenderer implements Renderer {
     VRMUtils.removeUnnecessaryVertices(vrm.scene);
     VRMUtils.combineSkeletons(vrm.scene);
     VRMUtils.rotateVRM0(vrm);
+    if (vrm.expressionManager) blendMouthOverrides(vrm.expressionManager.expressions);
     // Skinned meshes move outside their bind-pose bounds, so culling would hide parts.
     vrm.scene.traverse((object) => {
       object.frustumCulled = false;
@@ -270,10 +278,8 @@ export class VrmRenderer implements Renderer {
     const nodeName = (bone: VRMHumanBoneName) =>
       vrm.humanoid.getNormalizedBoneNode(bone)?.name ?? null;
     const builtin = builtinClips(nodeName, vrm0);
-    const posing = new AnimationMixer(vrm.scene);
-    posing.clipAction(builtin.states.idle[0] as AnimationClip).play();
-    posing.update(0);
-    posing.stopAllAction();
+    const rest = builtin.states.idle[0];
+    if (rest) poseFromStart(rest, vrm.scene);
     vrm.humanoid.update();
     vrm.scene.updateMatrixWorld(true);
     vrm.springBoneManager?.reset();
@@ -465,17 +471,15 @@ export class VrmRenderer implements Renderer {
       }
       const still = nextAnimation(this.stateClip, this.emotionClip, this.emotionDone);
       if (still.clip !== url || this.playing?.url === url) return;
-      const action = mixer.clipAction(clip);
-      action.reset();
-      if (!still.loop) {
-        action.setLoop(LoopOnce, 1);
-      } else if (this.stateChoices().length > 1) {
-        action.setLoop(LoopRepeat, cyclesFor(clip.duration));
-      } else {
-        action.setLoop(LoopRepeat, Infinity);
-      }
-      action.clampWhenFinished = false;
-      action.fadeIn(CROSSFADE_S).play();
+      let loops = 1;
+      if (still.loop) loops = this.stateChoices().length > 1 ? cyclesFor(clip.duration) : Infinity;
+      const action = startAction(
+        mixer,
+        clip,
+        still.loop ? LoopRepeat : LoopOnce,
+        loops,
+        CROSSFADE_S,
+      );
       this.playing?.action.fadeOut(CROSSFADE_S);
       this.playing = { url, action };
     });
@@ -613,11 +617,11 @@ export class VrmRenderer implements Renderer {
     if (target && !this.weights.has(target.name)) this.weights.set(target.name, 0);
     this.mouthShown = smooth(this.mouthShown, this.mouth, dtMs, MOUTH_HALF_LIFE_MS);
     for (const [name, weight] of this.weights) {
-      const goal = name === target?.name ? target.weight : 0;
-      const next = smooth(weight, goal, dtMs, EXPRESSION_HALF_LIFE_MS);
       const overrides = manager.getExpression(name)?.overrideMouth !== "none";
-      const shown = mouthWeights(this.mouthShown, next, overrides).emotion;
-      manager.setValue(name, shown);
+      const speaking = this.state === "speaking";
+      const goal = name === target?.name ? emotionWeight(target.weight, speaking, overrides) : 0;
+      const next = smooth(weight, goal, dtMs, EXPRESSION_HALF_LIFE_MS);
+      manager.setValue(name, next);
       if (next < 0.001 && goal === 0) {
         manager.setValue(name, 0);
         this.weights.delete(name);

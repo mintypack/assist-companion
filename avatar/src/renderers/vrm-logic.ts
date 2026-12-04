@@ -170,17 +170,10 @@ export function smooth(current: number, target: number, dtMs: number, halfLifeMs
   return target + (current - target) * 0.5 ** (dtMs / halfLifeMs);
 }
 
-// Mouth and emotion weights; an emotion that overrides the mouth is lowered while talking.
-export function mouthWeights(
-  mouth: number,
-  emotionWeight: number,
-  overridesMouth: boolean,
-): { aa: number; emotion: number } {
-  const talking = overridesMouth && mouth > MOUTH_OPEN;
-  return {
-    aa: mouth,
-    emotion: talking ? Math.min(emotionWeight, EMOTION_WHILE_TALKING) : emotionWeight,
-  };
+// The weight to show an emotion at: one that overrides the mouth is lowered for the whole
+// reply, so lip sync shows through without the face pulsing with each syllable.
+export function emotionWeight(weight: number, speaking: boolean, overridesMouth: boolean): number {
+  return speaking && overridesMouth ? Math.min(weight, EMOTION_WHILE_TALKING) : weight;
 }
 
 // The clip to play: an unfinished emotion clip once, else the state's clip on a loop.

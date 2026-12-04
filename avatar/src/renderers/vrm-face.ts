@@ -29,6 +29,14 @@ export class MouthShapes {
   }
 }
 
+// Expressions set to block the mouth would stop lip sync whenever they show at all;
+// blending lowers the mouth only as much as the expression shows.
+export function blendMouthOverrides(expressions: { overrideMouth: string }[]): void {
+  for (const expression of expressions) {
+    if (expression.overrideMouth === "block") expression.overrideMouth = "blend";
+  }
+}
+
 export type IdleFaceEvent =
   | { expression: "happy" | "relaxed"; weight: number }
   | { lookAside: true };
