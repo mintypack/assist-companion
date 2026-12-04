@@ -8,6 +8,8 @@ MemoryFile = Literal["user", "memory"]
 
 FILE_NAMES: dict[str, str] = {"user": "USER.md", "memory": "MEMORY.md"}
 ENTRY_PREFIX = "- "
+# Share of the cap at which a file counts as nearly full
+FULL_SHARE = 0.9
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,30 @@ class MemoryStore:
         del lines[index]
         return self._commit(file, lines, "Removed.")
 
+    def read(self, file: MemoryFile) -> str:
+        return self._read(file)
+
+    def write_compacted(self, file: MemoryFile, before: str, after: str) -> bool:
+        """Replace the file with a compacted version, keeping the old one as a backup.
+
+        Nothing is written when the file no longer holds before, such as when an entry
+        was saved while the compacted version was being made.
+        """
+        if self._read(file) != before:
+            return False
+        path = self._path(file)
+        write_atomic(path.with_name(f"{path.name}.bak"), before)
+        write_atomic(path, after)
+        return True
+
+    def fullness(self, file: MemoryFile) -> tuple[int, int]:
+        """Return the file's length in characters and its cap."""
+        return len(self._read(file)), self._caps[file]
+
+    def is_full(self, file: MemoryFile) -> bool:
+        length, cap = self.fullness(file)
+        return length >= FULL_SHARE * cap
+
     def _path(self, file: str) -> Path:
         return self._dir / FILE_NAMES[file]
 
@@ -91,4 +117,10 @@ class MemoryStore:
                 "Merge or remove entries first."
             )
         write_atomic(self._path(file), content)
-        return success
+        # A removal only shrinks the file, so it never needs the nearly-full note
+        if success == "Removed." or len(content) < FULL_SHARE * cap:
+            return success
+        return (
+            f"{success} {FILE_NAMES[file]} is now {round(100 * len(content) / cap)}% full "
+            f"({len(content)} of {cap} characters). Merge or drop entries before adding more."
+        )

@@ -42,6 +42,8 @@ session:
   idle_timeout_minutes: 25
   # How far back session summaries are included in the prompt.
   summary_window_hours: 36
+  # Days a session's transcript and summary are kept.
+  retention_days: 180
   # Approximate token budget for the conversation context.
   context_budget_tokens: 100000
 

@@ -766,6 +766,7 @@ class Runtime:
         self._calendar_task: asyncio.Task[None] | None = None
         self._media_task: asyncio.Task[None] | None = None
         self._idle_task: asyncio.Task[None] | None = None
+        self._retention_task: asyncio.Task[None] | None = None
         self._reminder_task: asyncio.Task[None] | None = None
         self._stopped = False
 
@@ -902,6 +903,9 @@ class Runtime:
             calendar=calendar,
         )
         runtime._idle_task = asyncio.create_task(sessions.run_idle_watch(), name="idle-watch")
+        runtime._retention_task = asyncio.create_task(
+            sessions.run_retention(), name="session-retention"
+        )
         runtime._reminder_task = asyncio.create_task(scheduler.run(), name="reminders")
         if media is not None:
             runtime._media_task = asyncio.create_task(media.run(turns.broadcast), name="media")
@@ -936,12 +940,16 @@ class Runtime:
         if self._idle_task is not None:
             self._idle_task.cancel()
             await asyncio.wait([self._idle_task])
+        if self._retention_task is not None:
+            self._retention_task.cancel()
+            await asyncio.wait([self._retention_task])
         carry = None
         if self.sessions is not None:
             if keep_session:
                 carry = self.sessions.carry()
             else:
-                await self.sessions.end_current()
+                # Settings saves and shutdown wait for this; compaction waits for an idle end
+                await self.sessions.end_current(compact=False)
         if self.mcp is not None:
             await self.mcp.aclose()
         return carry

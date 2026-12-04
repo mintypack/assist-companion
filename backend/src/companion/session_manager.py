@@ -17,6 +17,7 @@ from companion.look import PHOTO_PLACEHOLDER, LookBroker, is_photo_message, look
 from companion.mcp_manager import McpTool, ServerStatus
 from companion.media import MediaService
 from companion.memory import MemorySnapshot, MemoryStore
+from companion.memory_compact import compact_memory
 from companion.message_time import is_stamped, stamp
 from companion.music_tools import music_tools
 from companion.prompt import build_prompt_sections, build_system_prompt
@@ -266,7 +267,8 @@ class SessionManager:
         self._current = self._start(carry)
         return self._current
 
-    async def end_current(self) -> None:
+    async def end_current(self, compact: bool = True) -> None:
+        """End the open session; compact=False skips memory compaction, for a quick stop."""
         session = self._current
         if session is None:
             return
@@ -275,7 +277,7 @@ class SessionManager:
         if not session.has_user_turns() and not session.has_reminder_notes():
             return
         try:
-            await self._finish(session)
+            await self._finish(session, compact)
         except Exception:
             logger.exception("Failed to end session %s", session.id)
 
@@ -296,6 +298,22 @@ class SessionManager:
                 await self.end_if_idle()
             except Exception:
                 logger.exception("Idle check failed")
+
+    def expire_old(self) -> list[str]:
+        """Delete sessions that ended longer ago than the retention period."""
+        before = self._clock() - timedelta(days=self.config.session.retention_days)
+        expired = self.store.expire(before)
+        if expired:
+            logger.info("Expired %d old sessions", len(expired))
+        return expired
+
+    async def run_retention(self, interval_s: float = 86400) -> None:
+        while True:
+            try:
+                self.expire_old()
+            except Exception:
+                logger.exception("Session retention failed")
+            await asyncio.sleep(interval_s)
 
     async def recover(self, skip: str | None = None) -> None:
         """Summarize every unsummarized transcript except the open one and skip."""
@@ -456,7 +474,7 @@ class SessionManager:
             return None
         return " ".join(text.split()) or SUMMARY_FAILED
 
-    async def _finish(self, session: Session) -> None:
+    async def _finish(self, session: Session, compact: bool) -> None:
         if session.has_user_turns():
             text = await self._summarize(self.store.read(session.id)) or SUMMARY_FAILED
         else:
@@ -464,6 +482,12 @@ class SessionManager:
         ended = self._clock()
         self.store.add_summary(Summary(session.id, session.started, ended, text))
         self.usage.record_session(session.id, ended, session.registry.used())
+        if not compact:
+            return
+        try:
+            await compact_memory(self.memory, self.llm, self._summary_timeout)
+        except Exception:
+            logger.exception("Memory compaction failed")
 
     async def _recover_one(self, session_id: str) -> bool:
         try:
