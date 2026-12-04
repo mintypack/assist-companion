@@ -1351,3 +1351,36 @@ def test_settings_page_has_phone_notification_controls(tmp_path):
             "Phone notification needs Home Assistant.",
         ):
             assert text in page
+
+
+HA_CONFIG = VALID + "home_assistant:\n  url: http://ha.local:8123\n"
+
+
+def test_settings_lists_calendars(tmp_path, monkeypatch):
+    import httpx
+
+    from companion import settings_api
+    from companion.calendars import CalendarClient
+
+    def handle(request):
+        assert request.headers["Authorization"] == "Bearer tok"
+        return httpx.Response(200, json=[{"entity_id": "calendar.work", "name": "Work"}])
+
+    class Fake(CalendarClient):
+        def __init__(self, url, token):
+            super().__init__(url, token, transport=httpx.MockTransport(handle))
+
+    monkeypatch.setattr(settings_api, "CalendarClient", Fake)
+    with app_client(tmp_path, FakeLLM([]), HA_CONFIG, secrets={"HA_TOKEN": "tok"}) as client:
+        r = client.get("/api/settings/calendars")
+        assert r.json() == {"calendars": [{"id": "calendar.work", "name": "Work"}]}
+
+
+def test_settings_calendars_without_home_assistant(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        assert "error" in client.get("/api/settings/calendars").json()
+
+
+def test_settings_calendars_without_token(tmp_path):
+    with app_client(tmp_path, FakeLLM([]), HA_CONFIG) as client:
+        assert "HA_TOKEN" in client.get("/api/settings/calendars").json()["error"]

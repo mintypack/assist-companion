@@ -40,6 +40,7 @@ from companion.alarm_media import MAX_BYTES as MEDIA_MAX_BYTES
 from companion.alarm_media import TOO_BIG as MEDIA_TOO_BIG
 from companion.alarm_media import clean_name as clean_media_name
 from companion.builtin_tools import utc_now
+from companion.calendars import CalendarClient, CalendarError
 from companion.character import installed_characters
 from companion.chime import MAX_BYTES as CHIME_MAX_BYTES
 from companion.chime import TOO_BIG as CHIME_TOO_BIG
@@ -518,6 +519,22 @@ def settings_router(holder: RuntimeHolder) -> APIRouter:
             return {"connected": True, "services": await media.client.notify_services()}
         except HaError:
             return {"connected": False, "services": []}
+
+    @router.get("/api/settings/calendars")
+    async def calendars() -> dict[str, Any]:
+        runtime = holder.current
+        ha = runtime.config.home_assistant if runtime.config is not None else None
+        if ha is None:
+            return {"error": "Set up Home Assistant first."}
+        try:
+            token = runtime.secrets.resolve(f"${{{HA_TOKEN_SECRET}}}")
+        except MissingSecretError:
+            return {"error": f"Set the {HA_TOKEN_SECRET} secret first."}
+        try:
+            found = await CalendarClient(ha.url, token).calendars()
+        except CalendarError as exc:
+            return {"error": str(exc)}
+        return {"calendars": [{"id": id, "name": name} for id, name in found]}
 
     @router.post("/api/settings/home-assistant/notify-test", response_model=None)
     async def notify_test(body: NotifyTestBody) -> dict[str, Any] | JSONResponse:

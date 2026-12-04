@@ -1,6 +1,7 @@
 import re
 import stat
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
@@ -313,6 +314,32 @@ class HomeAssistantConfig(_Strict):
         default_factory=lambda: ["important", "timer"],
         description="Kinds sent to the phone as high priority notifications.",
     )
+
+    calendars: list[str] = Field(
+        default_factory=list,
+        description="Calendar entities the nightly scan turns into reminders; empty turns it off.",
+    )
+    calendar_scan_time: str = Field(
+        default="01:00",
+        description="Local time (HH:MM) of the nightly calendar scan.",
+    )
+
+    @field_validator("calendars")
+    @classmethod
+    def _check_calendars(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value]
+        for item in cleaned:
+            if not item.startswith("calendar."):
+                raise ValueError(f"{item!r} must be a calendar entity id, like calendar.work")
+        return list(dict.fromkeys(cleaned))
+
+    @field_validator("calendar_scan_time")
+    @classmethod
+    def _check_calendar_scan_time(cls, value: str) -> str:
+        try:
+            return datetime.strptime(value.strip(), "%H:%M").strftime("%H:%M")
+        except ValueError:
+            raise ValueError("must be a time as HH:MM, like 01:00") from None
 
     @field_validator("phone_notify")
     @classmethod
