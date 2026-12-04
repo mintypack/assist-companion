@@ -7,6 +7,7 @@ from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
 from companion.builtin_tools import datetime_tool, memory_tools, tool_search_tool, utc_now
+from companion.calendar_scan import CalendarNightly, scan_calendar_tool
 from companion.cards import CardBoard, show_card_tool
 from companion.character import Character
 from companion.character_switch import CharacterSwitch, is_takeover_note, switch_character_tool
@@ -218,6 +219,7 @@ class SessionManager:
         quiet: QuietStore | None = None,
         look: LookBroker | None = None,
         switch: CharacterSwitch | None = None,
+        calendar: CalendarNightly | None = None,
     ) -> None:
         self.config = config
         self.llm = llm
@@ -232,6 +234,7 @@ class SessionManager:
         self.quiet = quiet
         self.look = look
         self.switch = switch
+        self.calendar = calendar
         self._clock = clock
         self._summary_timeout = summary_timeout
         self._current: Session | None = None
@@ -367,6 +370,8 @@ class SessionManager:
             registry.register(look_tool(self.look), loaded=True)
         if self.switch is not None:
             registry.register(switch_character_tool(self.switch), loaded=True)
+        if self.calendar is not None:
+            registry.register(scan_calendar_tool(self.calendar), loaded=True)
         return registry
 
     def _classify(self, tools: list[McpTool]) -> dict[str, ToolState]:

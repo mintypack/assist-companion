@@ -1651,3 +1651,43 @@ async def test_proactive_turn_hides_switch(tmp_path):
     assert "switch_character" not in names[0] and "look" not in names[0]
     assert "switch_character" in names[1]
     await holder.current.stop()
+
+
+def builtin_names(rt: Runtime) -> set[str]:
+    assert rt.sessions is not None
+    return {spec.name for spec in rt.sessions._builtin_registry(None).loaded_specs()}
+
+
+@pytest.mark.anyio
+async def test_feature_off_without_calendars(tmp_path, ha_ws):
+    text = f"{VALID}home_assistant:\n  url: {ha_ws.base_url}\n"
+    paths = write_paths(tmp_path, config_text=text, secrets={"HA_TOKEN": ha_ws.token})
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.calendar is None and rt._calendar_task is None
+    assert "scan_calendar" not in builtin_names(rt)
+    await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_calendar_scan_off_without_token(tmp_path):
+    text = f"{VALID}home_assistant:\n  url: http://ha.invalid:8123\n  calendars: [calendar.work]\n"
+    rt = await Runtime.start(
+        write_paths(tmp_path, config_text=text), llm_factory=lambda c, s: FakeLLM([])
+    )
+    assert rt.error is None and rt.calendar is None
+    await rt.stop()
+
+
+@pytest.mark.anyio
+async def test_runtime_starts_and_stops_calendar_scan(tmp_path, ha_ws):
+    text = (
+        f"{VALID}home_assistant:\n  url: {ha_ws.base_url}\n"
+        "  calendars: [calendar.work]\n  calendar_scan_time: '03:00'\n"
+    )
+    paths = write_paths(tmp_path, config_text=text, secrets={"HA_TOKEN": ha_ws.token})
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.calendar is not None and "scan_calendar" in builtin_names(rt)
+    task = rt._calendar_task
+    assert task is not None and not task.done()
+    await rt.stop()
+    assert task.done()

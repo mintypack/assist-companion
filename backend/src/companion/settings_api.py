@@ -339,6 +339,7 @@ def settings_state(holder: RuntimeHolder, clients: int) -> dict[str, Any]:
         "tools": runtime.sessions.tool_states() if runtime.sessions else [],
         "characters": character_entries(holder.paths.characters),
         "timezones": timezones(),
+        "calendar_scan": runtime.calendar.status() if runtime.calendar is not None else None,
     }
     return jsonable_encoder(state)
 

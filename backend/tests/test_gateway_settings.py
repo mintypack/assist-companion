@@ -36,6 +36,7 @@ FIXTURE_AUTH = {"Authorization": "Bearer fixture-token"}
 SETTINGS_KEYS = {
     "auth_enabled",
     "chat_token_enabled",
+    "calendar_scan",
     "version",
     "started_at",
     "config_loaded_at",
@@ -1384,3 +1385,13 @@ def test_settings_calendars_without_home_assistant(tmp_path):
 def test_settings_calendars_without_token(tmp_path):
     with app_client(tmp_path, FakeLLM([]), HA_CONFIG) as client:
         assert "HA_TOKEN" in client.get("/api/settings/calendars").json()["error"]
+
+
+def test_settings_state_has_calendar_scan_status(tmp_path):
+    with app_client(tmp_path, FakeLLM([])) as client:
+        assert client.get("/api/settings").json()["calendar_scan"] is None
+    text = HA_CONFIG + "  calendars: [calendar.work]\n"
+    (tmp_path / "on").mkdir()
+    with app_client(tmp_path / "on", FakeLLM([]), text, secrets={"HA_TOKEN": "tok"}) as client:
+        status = client.get("/api/settings").json()["calendar_scan"]
+        assert set(status) == {"last_run", "ok", "message"}

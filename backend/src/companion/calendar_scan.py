@@ -1,22 +1,26 @@
 """Turns the day's calendar events into reminders: code keeps them in sync, the model picks
 the lead time, text and importance of each new event."""
 
+import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from companion.atomic import write_atomic
 from companion.calendars import CalendarError, CalendarEvent
+from companion.registry import ToolSpec
 from companion.reminders import CalendarSource, Reminder, ReminderError, ReminderStore
 
 logger = logging.getLogger(__name__)
 
 MAX_LEAD_MINUTES = 180
+RETRY_SECONDS = 15 * 60
+RETRIES = 4
 DESCRIPTION_LIMIT = 300
 
 PROMPT = """\
@@ -162,6 +166,7 @@ class CalendarScanner:
         self._state_path = state_path
         self._tz = tz
         self._clock = clock
+        self._lock = asyncio.Lock()
 
     def _label(self, title: str, start: datetime) -> str:
         return f"{title} at {start.astimezone(self._tz).strftime('%H:%M')}"
@@ -262,6 +267,11 @@ class CalendarScanner:
 
     async def scan(self, start: datetime, end: datetime) -> ScanResult:
         """Bring the window's calendar reminders in line with the calendars."""
+        # Two scans at once would both ask the model and add the same reminders
+        async with self._lock:
+            return await self._scan(start, end)
+
+    async def _scan(self, start: datetime, end: datetime) -> ScanResult:
         now = self._clock().astimezone(self._tz)
         day = start.astimezone(self._tz).date().isoformat()
         result = ScanResult()
@@ -333,3 +343,131 @@ class CalendarScanner:
                 state.pop(key)
         self._save_state(raw, day, state)
         return result
+
+
+class Scanner(Protocol):
+    async def scan(self, start: datetime, end: datetime) -> ScanResult: ...
+
+
+def _local(day: date, at: time, tz: ZoneInfo) -> datetime:
+    """A local wall time; one in a DST gap moves forward."""
+    return datetime.combine(day, at, tzinfo=tz).astimezone(UTC).astimezone(tz)
+
+
+class CalendarNightly:
+    """Runs the scan once a night, catches up after downtime, and keeps the last status."""
+
+    def __init__(
+        self,
+        scanner: Scanner,
+        scan_time: time,
+        tz: ZoneInfo,
+        clock: Callable[[], datetime],
+        sleep: Callable[[float], Awaitable[None]],
+        state_path: Path,
+    ) -> None:
+        self._scanner = scanner
+        self._scan_time = scan_time
+        self._tz = tz
+        self._clock = clock
+        self._sleep = sleep
+        self._state_path = state_path
+
+    def _now(self) -> datetime:
+        return self._clock().astimezone(self._tz)
+
+    def _read(self) -> dict[str, Any]:
+        try:
+            raw = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def _update(self, **changes: Any) -> None:
+        raw = self._read()
+        raw.update(changes)
+        try:
+            write_atomic(self._state_path, json.dumps(raw, indent=2))
+        except OSError as exc:
+            logger.warning("Cannot write %s: %s", self._state_path.name, exc)
+
+    def _ran_on(self, day: date) -> bool:
+        return self._read().get("nightly_date") == day.isoformat()
+
+    def status(self) -> dict[str, Any]:
+        """The last scan for the settings page: when, whether it worked, and what it did."""
+        status = self._read().get("status")
+        if not isinstance(status, dict):
+            return {"last_run": None, "ok": False, "message": "Not scanned yet."}
+        return {
+            "last_run": status.get("last_run"),
+            "ok": status.get("ok") is True,
+            "message": str(status.get("message", "")),
+        }
+
+    async def _scan(self, start: datetime, end: datetime) -> ScanResult | str:
+        """One scan; the result, or the error message. The status is recorded either way."""
+        when = self._clock().astimezone(UTC).isoformat()
+        try:
+            result = await self._scanner.scan(start, end)
+        except Exception as exc:
+            if not isinstance(exc, CalendarError):
+                logger.exception("Calendar scan failed")
+            message = str(exc) or type(exc).__name__
+            self._update(status={"last_run": when, "ok": False, "message": message})
+            return message
+        self._update(status={"last_run": when, "ok": True, "message": result.summary()})
+        return result
+
+    async def scan_now(self) -> ScanResult | str:
+        """A requested scan from now to the end of today."""
+        now = self._now()
+        end = _local(now.date() + timedelta(days=1), time(0, 0), self._tz)
+        return await self._scan(now, end)
+
+    async def _nightly(self, day: date, start: datetime) -> None:
+        """The night's scan with its retries; the day counts as done only after a success."""
+        end = _local(day + timedelta(days=1), time(0, 0), self._tz)
+        for attempt in range(RETRIES + 1):
+            if attempt:
+                await self._sleep(RETRY_SECONDS)
+            outcome = await self._scan(start, end)
+            if isinstance(outcome, ScanResult):
+                self._update(nightly_date=day.isoformat())
+                return
+            logger.warning("Nightly calendar scan failed (try %d): %s", attempt + 1, outcome)
+
+    async def run(self) -> None:
+        now = self._now()
+        today = now.date()
+        if now >= _local(today, self._scan_time, self._tz) and not self._ran_on(today):
+            await self._nightly(today, now)
+        while True:
+            now = self._now()
+            day = now.date()
+            target = _local(day, self._scan_time, self._tz)
+            if target <= now or self._ran_on(day):
+                day += timedelta(days=1)
+                target = _local(day, self._scan_time, self._tz)
+            await self._sleep(max(0.0, (target - now).total_seconds()))
+            await self._nightly(day, _local(day, time(0, 0), self._tz))
+
+
+def scan_calendar_tool(nightly: CalendarNightly) -> ToolSpec:
+    async def handler(args: dict[str, Any]) -> str:
+        outcome = await nightly.scan_now()
+        if isinstance(outcome, str):
+            return f"Calendar scan failed: {outcome}"
+        return outcome.summary()
+
+    return ToolSpec(
+        name="scan_calendar",
+        description=(
+            "Scan the owner's calendars for the rest of today and add, move or remove the "
+            "reminders for their events. Use it when the owner asks you to check or scan "
+            "their calendar, for example after adding an event. Returns what changed."
+        ),
+        parameters={"type": "object", "properties": {}, "required": []},
+        handler=handler,
+        source="builtin",
+    )

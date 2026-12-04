@@ -1,10 +1,15 @@
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from companion.calendar_scan import CalendarScanner, ScanResult
+from companion.calendar_scan import (
+    CalendarNightly,
+    CalendarScanner,
+    ScanResult,
+    scan_calendar_tool,
+)
 from companion.calendars import CalendarError, CalendarEvent
 from companion.reminders import CalendarSource, ReminderStore
 
@@ -346,3 +351,134 @@ async def test_damaged_state_entries_are_asked_again(client, store, tmp_path, cl
     llm = FakeLLM()
     await scanner(client, store, llm, tmp_path, clock).scan(DAY_START, DAY_END)
     assert len(store.all()) == 1
+
+
+class Stop(Exception):
+    pass
+
+
+class FakeScanner:
+    """Records scan windows; fails the first `fail` scans."""
+
+    def __init__(self, clock, fail=0):
+        self.clock = clock
+        self.fail = fail
+        self.windows: list[tuple[datetime, datetime, datetime]] = []
+
+    async def scan(self, start, end):
+        self.windows.append((self.clock().astimezone(TZ), start, end))
+        if len(self.windows) <= self.fail:
+            raise CalendarError("Home Assistant is down")
+        return ScanResult(added=["Standup at 14:00"], events=1)
+
+
+class Sleeper:
+    """Moves the clock forward instead of waiting; stops the loop after `limit` sleeps."""
+
+    def __init__(self, clock, limit):
+        self.clock = clock
+        self.limit = limit
+        self.slept: list[float] = []
+
+    async def __call__(self, seconds):
+        if len(self.slept) >= self.limit:
+            raise Stop
+        self.slept.append(seconds)
+        self.clock.now = self.clock.now + timedelta(seconds=seconds)
+
+
+def nightly(scanner, clock, sleeper, tmp_path, at=time(1, 0)):
+    return CalendarNightly(scanner, at, TZ, clock, sleeper, tmp_path / "calendar_scan.json")
+
+
+async def run_until_stopped(runner):
+    with pytest.raises(Stop):
+        await runner.run()
+
+
+async def test_runs_at_scan_time(tmp_path):
+    clock = Clock(local(0, 30))
+    scanner = FakeScanner(clock)
+    runner = nightly(scanner, clock, Sleeper(clock, 2), tmp_path)
+    await run_until_stopped(runner)
+    assert [w[0] for w in scanner.windows] == [local(1), local(1, day=4)]
+    assert scanner.windows[0][1:] == (DAY_START, DAY_END)
+
+
+async def test_catch_up_at_startup(tmp_path):
+    clock = Clock(local(9))
+    scanner = FakeScanner(clock)
+    runner = nightly(scanner, clock, Sleeper(clock, 1), tmp_path)
+    await run_until_stopped(runner)
+    assert scanner.windows[0] == (local(9), local(9), DAY_END)
+    assert scanner.windows[1][0] == local(1, day=4)
+
+
+async def test_no_catch_up_when_already_ran(tmp_path):
+    clock = Clock(local(0, 30))
+    first = FakeScanner(clock)
+    await run_until_stopped(nightly(first, clock, Sleeper(clock, 1), tmp_path))
+    clock.now = local(9)
+    again = FakeScanner(clock)
+    await run_until_stopped(nightly(again, clock, Sleeper(clock, 0), tmp_path))
+    assert again.windows == []
+
+
+async def test_retries_four_times_then_waits_for_next_day(tmp_path):
+    clock = Clock(local(0, 30))
+    scanner = FakeScanner(clock, fail=99)
+    sleeper = Sleeper(clock, 6)
+    runner = nightly(scanner, clock, sleeper, tmp_path)
+    await run_until_stopped(runner)
+    assert [w[0] for w in scanner.windows] == [
+        local(1),
+        local(1, 15),
+        local(1, 30),
+        local(1, 45),
+        local(2),
+        local(1, day=4),
+    ]
+    assert sleeper.slept[1:5] == [900, 900, 900, 900]
+
+
+async def test_status_after_success_and_failure(tmp_path):
+    clock = Clock(local(0, 30))
+    runner = nightly(FakeScanner(clock), clock, Sleeper(clock, 1), tmp_path)
+    assert runner.status() == {"last_run": None, "ok": False, "message": "Not scanned yet."}
+    await run_until_stopped(runner)
+    assert runner.status() == {
+        "last_run": local(1).astimezone(UTC).isoformat(),
+        "ok": True,
+        "message": "Added 1 reminder: Standup at 14:00.",
+    }
+    failing = nightly(FakeScanner(clock, fail=1), clock, Sleeper(clock, 0), tmp_path)
+    await failing.scan_now()
+    status = failing.status()
+    assert status["ok"] is False and status["message"] == "Home Assistant is down"
+
+
+async def test_tool_scans_rest_of_today(tmp_path):
+    clock = Clock(local(15, 20))
+    scanner = FakeScanner(clock)
+    spec = scan_calendar_tool(nightly(scanner, clock, Sleeper(clock, 0), tmp_path))
+    assert spec.name == "scan_calendar" and spec.parameters["properties"] == {}
+    reply = await spec.handler({})
+    assert scanner.windows == [(local(15, 20), local(15, 20), DAY_END)]
+    assert reply == "Added 1 reminder: Standup at 14:00."
+
+
+async def test_tool_reports_error(tmp_path):
+    clock = Clock(local(15, 20))
+    spec = scan_calendar_tool(
+        nightly(FakeScanner(clock, fail=1), clock, Sleeper(clock, 0), tmp_path)
+    )
+    assert await spec.handler({}) == "Calendar scan failed: Home Assistant is down"
+
+
+async def test_status_survives_a_scan(client, store, tmp_path, clock):
+    client.calendars_events["calendar.work"] = [event("Standup", local(14))]
+    real = scanner(client, store, FakeLLM(), tmp_path, clock)
+    runner = nightly(real, clock, Sleeper(clock, 0), tmp_path)
+    await runner.scan_now()
+    again = nightly(real, clock, Sleeper(clock, 0), tmp_path)
+    assert again.status()["ok"] is True

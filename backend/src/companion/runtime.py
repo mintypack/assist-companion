@@ -16,6 +16,9 @@ from companion.agent import (
     ToolStarted,
     TurnError,
 )
+from companion.builtin_tools import utc_now
+from companion.calendar_scan import CalendarNightly, CalendarScanner
+from companion.calendars import CalendarClient
 from companion.cards import CardBoard, card_message
 from companion.character import Character, installed_characters, resolve_character
 from companion.character_switch import SWITCH_TOOL, CharacterSwitch, takeover_note
@@ -715,6 +718,21 @@ def _describe(exc: Exception) -> str:
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
+def _calendar_nightly(
+    config: Config, ha_token: str, reminders: ReminderStore, llm: LLMClient, paths: Paths
+) -> CalendarNightly | None:
+    """The nightly calendar scan, or None when no calendar is ticked."""
+    ha = config.home_assistant
+    if ha is None or not ha.calendars:
+        return None
+    tz = ZoneInfo(config.timezone)
+    state = paths.data / "calendar_scan.json"
+    client = CalendarClient(ha.url, ha_token)
+    scanner = CalendarScanner(client, ha.calendars, reminders, llm, state, tz, utc_now)
+    at = datetime.strptime(ha.calendar_scan_time, "%H:%M").time()
+    return CalendarNightly(scanner, at, tz, utc_now, asyncio.sleep, state)
+
+
 class Runtime:
     def __init__(
         self,
@@ -730,6 +748,7 @@ class Runtime:
         scheduler: ReminderScheduler | None = None,
         media: MediaService | None = None,
         look: LookBroker | None = None,
+        calendar: CalendarNightly | None = None,
     ) -> None:
         self.error = error
         self.config = config
@@ -743,6 +762,8 @@ class Runtime:
         self.scheduler = scheduler
         self.media = media
         self.look = look
+        self.calendar = calendar
+        self._calendar_task: asyncio.Task[None] | None = None
         self._media_task: asyncio.Task[None] | None = None
         self._idle_task: asyncio.Task[None] | None = None
         self._reminder_task: asyncio.Task[None] | None = None
@@ -790,6 +811,7 @@ class Runtime:
             reminders = ReminderStore(paths.data / "reminders.json", ZoneInfo(config.timezone))
             quiet = QuietStore(paths.data / "quiet.json", ZoneInfo(config.timezone))
             media = None
+            calendar = None
             if config.home_assistant is not None:
                 ha_url = config.home_assistant.url
                 try:
@@ -803,6 +825,7 @@ class Runtime:
                         ha_url,
                         ha_token,
                     )
+                    calendar = _calendar_nightly(config, ha_token, reminders, llm, paths)
             look = LookBroker()
             switch = None
             if on_switch is not None and len(installed_characters(paths.characters)) >= 2:
@@ -821,6 +844,7 @@ class Runtime:
                 quiet=quiet,
                 look=look,
                 switch=switch,
+                calendar=calendar,
             )
             # A carried session stays open, so recover leaves its transcript alone
             await sessions.recover(skip=carry.id if carry is not None else None)
@@ -875,11 +899,14 @@ class Runtime:
             scheduler=scheduler,
             media=media,
             look=look,
+            calendar=calendar,
         )
         runtime._idle_task = asyncio.create_task(sessions.run_idle_watch(), name="idle-watch")
         runtime._reminder_task = asyncio.create_task(scheduler.run(), name="reminders")
         if media is not None:
             runtime._media_task = asyncio.create_task(media.run(turns.broadcast), name="media")
+        if calendar is not None:
+            runtime._calendar_task = asyncio.create_task(calendar.run(), name="calendar-scan")
         return runtime
 
     @property
@@ -900,6 +927,9 @@ class Runtime:
         if self._media_task is not None:
             self._media_task.cancel()
             await asyncio.wait([self._media_task])
+        if self._calendar_task is not None:
+            self._calendar_task.cancel()
+            await asyncio.wait([self._calendar_task])
         if self.turns is not None:
             self.turns.close()
             await self.turns.cancel()
