@@ -745,6 +745,7 @@ class Runtime:
         self.look = look
         self._media_task: asyncio.Task[None] | None = None
         self._idle_task: asyncio.Task[None] | None = None
+        self._retention_task: asyncio.Task[None] | None = None
         self._reminder_task: asyncio.Task[None] | None = None
         self._stopped = False
 
@@ -877,6 +878,9 @@ class Runtime:
             look=look,
         )
         runtime._idle_task = asyncio.create_task(sessions.run_idle_watch(), name="idle-watch")
+        runtime._retention_task = asyncio.create_task(
+            sessions.run_retention(), name="session-retention"
+        )
         runtime._reminder_task = asyncio.create_task(scheduler.run(), name="reminders")
         if media is not None:
             runtime._media_task = asyncio.create_task(media.run(turns.broadcast), name="media")
@@ -906,6 +910,9 @@ class Runtime:
         if self._idle_task is not None:
             self._idle_task.cancel()
             await asyncio.wait([self._idle_task])
+        if self._retention_task is not None:
+            self._retention_task.cancel()
+            await asyncio.wait([self._retention_task])
         carry = None
         if self.sessions is not None:
             if keep_session:

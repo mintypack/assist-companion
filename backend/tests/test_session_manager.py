@@ -9,7 +9,7 @@ import pytest
 from fakes import FakeLLM
 
 from companion.character import Character
-from companion.config import Config, LLMConfig, McpServerConfig
+from companion.config import Config, LLMConfig, McpServerConfig, SessionConfig
 from companion.look import PHOTO_PLACEHOLDER
 from companion.mcp_manager import McpTool, ServerStatus, ToolInfo
 from companion.media import MediaService
@@ -19,7 +19,7 @@ from companion.quiet import QuietStore
 from companion.reminders import ReminderStore
 from companion.scheduler import is_reminder_note
 from companion.session_manager import SUMMARY_FAILED, SessionManager, transcript_text
-from companion.sessions import SessionStore
+from companion.sessions import SessionStore, Summary
 from companion.tool_usage import ToolUsage
 
 NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
@@ -85,12 +85,15 @@ def manager(
     media: MediaService | None = None,
     quiet: QuietStore | None = None,
     timezone: str = "UTC",
+    retention_days: int = 180,
+    user_max_chars: int = 1500,
 ) -> SessionManager:
     data = tmp_path / "data"
     config = Config(
         llm=LLMConfig(base_url="http://llm.test", model="m"),
         mcpServers=servers if servers is not None else {"ha": server(None)},
         timezone=timezone,
+        session=SessionConfig(retention_days=retention_days),
     )
     return SessionManager(
         config=config,
@@ -99,7 +102,7 @@ def manager(
         mcp=mcp or StubMcp([tool("ha", "on")]),
         store=SessionStore(data / "sessions"),
         usage=ToolUsage(data / "tool_usage.json"),
-        memory=MemoryStore(data / "memory", user_max_chars=1500, memory_max_chars=2500),
+        memory=MemoryStore(data / "memory", user_max_chars=user_max_chars, memory_max_chars=2500),
         clock=clock or Clock(NOW),
         summary_timeout=summary_timeout,
         reminders=reminders,
@@ -404,6 +407,48 @@ async def test_idle_watch_ends_idle_session(tmp_path):
     with pytest.raises(asyncio.CancelledError):
         await watch
     assert summaries(m) == ["Chatted."]
+
+
+def ended_session(m: SessionManager, days_ago: int) -> str:
+    ended = NOW - timedelta(days=days_ago)
+    sid = m.store.new_id(ended)
+    m.store.append(sid, {"role": "user", "content": "hi"}, ended)
+    m.store.add_summary(Summary(sid, ended, ended, "Said hi."))
+    return sid
+
+
+def test_expire_old_uses_retention_days(tmp_path):
+    m = manager(tmp_path, FakeLLM([]), retention_days=30)
+    old = ended_session(m, 31)
+    ended_session(m, 29)
+    assert m.expire_old() == [old]
+
+
+@pytest.mark.anyio
+async def test_run_retention_runs_first_and_survives_errors(tmp_path, monkeypatch, caplog):
+    m = manager(tmp_path, FakeLLM([]), retention_days=30)
+    old = ended_session(m, 31)
+    expire = m.store.expire
+    calls: list[datetime] = []
+
+    def flaky(before: datetime) -> list[str]:
+        calls.append(before)
+        if len(calls) == 1:
+            raise OSError("disk")
+        return expire(before)
+
+    monkeypatch.setattr(m.store, "expire", flaky)
+    task = asyncio.create_task(m.run_retention(interval_s=0.001))
+    for _ in range(100):
+        if len(calls) >= 2:
+            break
+        await asyncio.sleep(0.005)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(calls) >= 2
+    assert not (tmp_path / "data" / "sessions" / f"{old}.jsonl").exists()
+    assert "Session retention failed" in caplog.text
 
 
 def orphan(tmp_path: Path, messages: list[dict[str, Any]]) -> str:

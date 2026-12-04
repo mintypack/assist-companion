@@ -294,6 +294,22 @@ class SessionManager:
             except Exception:
                 logger.exception("Idle check failed")
 
+    def expire_old(self) -> list[str]:
+        """Delete sessions that ended longer ago than the retention period."""
+        before = self._clock() - timedelta(days=self.config.session.retention_days)
+        expired = self.store.expire(before)
+        if expired:
+            logger.info("Expired %d old sessions", len(expired))
+        return expired
+
+    async def run_retention(self, interval_s: float = 86400) -> None:
+        while True:
+            try:
+                self.expire_old()
+            except Exception:
+                logger.exception("Session retention failed")
+            await asyncio.sleep(interval_s)
+
     async def recover(self, skip: str | None = None) -> None:
         """Summarize every unsummarized transcript except the open one and skip."""
         open_id = self._current.id if self._current is not None else None

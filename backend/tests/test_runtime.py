@@ -829,6 +829,17 @@ async def test_runtime_starts_and_stops_scheduler(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_runtime_starts_and_stops_retention_task(tmp_path):
+    paths = write_paths(tmp_path, config_text=VALID)
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    task = rt._retention_task
+    assert task is not None and not task.done()
+    assert task.get_name() == "session-retention"
+    await rt.stop()
+    assert task.done()
+
+
+@pytest.mark.anyio
 async def test_stop_summarizes_open_session(tmp_path):
     paths = write_paths(tmp_path, config_text=VALID)
     llm = FakeLLM([[TextDelta("hi"), Completion("hi", [])]], summary="Said hi.")
