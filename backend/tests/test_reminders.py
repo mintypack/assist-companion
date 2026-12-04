@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from companion.reminders import (
+    CalendarSource,
     ReminderError,
     ReminderStore,
     Repeat,
@@ -395,3 +396,46 @@ def test_write_error_is_a_reminder_error(store, monkeypatch):
     monkeypatch.setattr("companion.reminders.write_atomic", fail)
     with pytest.raises(ReminderError, match=r"reminders\.json.*disk full"):
         store.create("tea", in_minutes=5)
+
+
+def _source(start):
+    return CalendarSource(calendar="calendar.work", uid="u1", recurrence_id="", start=start)
+
+
+def test_source_round_trips(store, tmp_path, clock):
+    start = local(2026, 12, 1, 14, 0)
+    made = store.create("Standup soon", at=local(2026, 12, 1, 13, 50), source=_source(start))
+    reloaded = ReminderStore(tmp_path / "reminders.json", TZ, clock).get(made.id)
+    assert reloaded is not None
+    assert reloaded.source == _source(start)
+
+
+def test_old_file_without_source_loads(store, tmp_path):
+    store.create("Water", in_minutes=5)
+    raw = json.loads((tmp_path / "reminders.json").read_text())
+    for entry in raw["reminders"]:
+        entry.pop("source", None)
+    (tmp_path / "reminders.json").write_text(json.dumps(raw))
+    assert store.all()[0].source is None
+
+
+def test_shift_moves_due_and_start(store):
+    start = local(2026, 12, 1, 14, 0)
+    made = store.create("Standup soon", at=local(2026, 12, 1, 13, 50), source=_source(start))
+    moved = store.shift(made.id, timedelta(minutes=30), local(2026, 12, 1, 14, 30))
+    assert moved.due == local(2026, 12, 1, 14, 20)
+    assert moved.source == _source(local(2026, 12, 1, 14, 30))
+    assert store.get(made.id) == moved
+
+
+def test_calendar_pending_excludes_ringing_snoozed_past_and_own(store, clock):
+    start = local(2026, 12, 1, 14, 0)
+    pending = store.create("Pending", at=local(2026, 12, 1, 13, 0), source=_source(start))
+    ringing = store.create("Ringing", at=local(2026, 12, 1, 13, 0), source=_source(start))
+    store.ring(ringing.id)
+    snoozed = store.create("Snoozed", at=local(2026, 12, 1, 13, 0), source=_source(start))
+    store.snooze(snoozed.id, 10)
+    store.create("Past soon", at=local(2026, 12, 1, 10, 5), source=_source(start))
+    store.create("Own", at=local(2026, 12, 1, 13, 0))
+    clock.set(local(2026, 12, 1, 10, 10))
+    assert [r.id for r in store.calendar_pending()] == [pending.id]

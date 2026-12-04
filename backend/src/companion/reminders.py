@@ -40,6 +40,16 @@ class Repeat:
 
 
 @dataclass(frozen=True)
+class CalendarSource:
+    """The calendar event a reminder was made for by the calendar scan."""
+
+    calendar: str  # calendar entity id
+    uid: str
+    recurrence_id: str  # empty for a one-off event
+    start: datetime  # the event start the reminder was timed from
+
+
+@dataclass(frozen=True)
 class Reminder:
     id: str
     kind: Kind
@@ -51,6 +61,7 @@ class Reminder:
     created: datetime
     done_on: date | None
     rang_at: datetime | None
+    source: CalendarSource | None = None
 
 
 def parse_repeat(value: object) -> Repeat:
@@ -145,7 +156,35 @@ def _to_json(item: Reminder) -> dict[str, Any]:
         "created": item.created.isoformat(),
         "done_on": item.done_on.isoformat() if item.done_on else None,
         "rang_at": item.rang_at.isoformat() if item.rang_at else None,
+        "source": _source_json(item.source),
     }
+
+
+def _source_json(source: CalendarSource | None) -> dict[str, Any] | None:
+    if source is None:
+        return None
+    return {
+        "calendar": source.calendar,
+        "uid": source.uid,
+        "recurrence_id": source.recurrence_id,
+        "start": source.start.isoformat(),
+    }
+
+
+def _read_source(value: object, tz: ZoneInfo) -> CalendarSource | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise TypeError("source is not an object")
+    calendar, uid, recurrence_id = value["calendar"], value["uid"], value["recurrence_id"]
+    if not all(isinstance(part, str) for part in (calendar, uid, recurrence_id)):
+        raise TypeError("source fields are not strings")
+    return CalendarSource(
+        calendar=calendar,
+        uid=uid,
+        recurrence_id=recurrence_id,
+        start=_read_time(value["start"], tz),
+    )
 
 
 def _repeat_json(repeat: Repeat | None) -> dict[str, Any] | None:
@@ -206,6 +245,7 @@ def _from_json(entry: object, tz: ZoneInfo) -> Reminder:
         created=_read_time(entry["created"], tz),
         done_on=None if raw_done is None else date.fromisoformat(raw_done),
         rang_at=None if raw_rang is None else _read_time(raw_rang, tz),
+        source=_read_source(entry.get("source"), tz),
     )
 
 
@@ -280,6 +320,7 @@ class ReminderStore:
         repeat: Repeat | None = None,
         important: bool = False,
         kind: Kind = "reminder",
+        source: CalendarSource | None = None,
     ) -> Reminder:
         text = text.strip()
         if not 1 <= len(text) <= TEXT_LIMIT:
@@ -321,6 +362,7 @@ class ReminderStore:
             created=now,
             done_on=None,
             rang_at=None,
+            source=source,
         )
         self._save(next_id + 1, [*items, reminder])
         return reminder
@@ -377,6 +419,23 @@ class ReminderStore:
         return self._replace(
             next_id, items, replace(item, due=item.due + timedelta(minutes=minutes))
         )
+
+    def shift(self, id: str, delta: timedelta, start: datetime) -> Reminder:
+        """Move a calendar reminder with its event: due moves by delta, the source gets start."""
+        next_id, items, item = self._find(id)
+        if item.source is None:
+            raise ReminderError(f"Reminder {id} is not from the calendar.")
+        source = replace(item.source, start=start.astimezone(self._tz))
+        return self._replace(next_id, items, replace(item, due=item.due + delta, source=source))
+
+    def calendar_pending(self) -> list[Reminder]:
+        """Calendar reminders that have not gone off: pending and due in the future."""
+        now = self._now()
+        return [
+            item
+            for item in self.all()
+            if item.source is not None and item.status == "pending" and item.due > now
+        ]
 
     def ring(self, id: str) -> Reminder:
         next_id, items, item = self._find(id)
