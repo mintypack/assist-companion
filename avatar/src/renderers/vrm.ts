@@ -30,6 +30,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { VisualState, VrmAction, VrmAvatar } from "../protocol";
 import type { Area, CharacterInfo, Framing, Renderer } from "./types";
 import { ARM_BONES, armsUsed, faceForward, withoutTracks } from "./vrm-clips";
+import { IdleFace, MOUTH_SHAPES, MouthShapes } from "./vrm-face";
 import {
   animationsFor,
   BlinkTimer,
@@ -185,6 +186,10 @@ export class VrmRenderer implements Renderer {
   private mouth = 0;
   private mouthShown = 0;
   private weights = new Map<string, number>();
+  private readonly mouthShapes = new MouthShapes(Math.random);
+  private readonly shapes = new Map<string, number>();
+  private readonly idleFace = new IdleFace(Math.random);
+  private lookAside = false;
   private glance = { x: 0, y: 0 };
   private glanceTarget = { x: 0, y: 0 };
   private nextGlance = 0;
@@ -574,6 +579,9 @@ export class VrmRenderer implements Renderer {
     if (this.state === "thinking" || this.state === "working") {
       this.glanceTarget = { x: 0.35 * height, y: 0.3 * height };
       this.nextGlance = 0;
+    } else if (this.lookAside) {
+      this.glanceTarget = { x: 0.45 * height, y: -0.05 * height };
+      this.nextGlance = 0;
     } else if (this.state === "listening") {
       this.glanceTarget = { x: 0, y: 0 };
       this.nextGlance = 0;
@@ -590,29 +598,43 @@ export class VrmRenderer implements Renderer {
     this.lookTarget.position.set(cam.x + this.glance.x, cam.y + this.glance.y, cam.z);
   }
 
-  // Emotion or state expression, blinking and the talking mouth.
+  // Emotion or state expression, idle face events, blinking and the talking mouth.
   private showFace(vrm: VRM, now: number, dtMs: number): void {
     const manager = vrm.expressionManager;
     const avatar = this.avatar;
     if (!manager || !avatar) return;
     const wanted = expressionFor(avatar, this.state, this.emotion);
-    const expression = wanted ? manager.getExpression(wanted) : null;
-    const target = expression ? (wanted as string) : null;
-    if (target && !this.weights.has(target)) this.weights.set(target, 0);
+    let target = wanted && manager.getExpression(wanted.name) ? wanted : null;
+    const idle = this.idleFace.next(now, this.state === "idle" && this.emotion === "neutral");
+    this.lookAside = idle !== null && "lookAside" in idle;
+    if (!target && idle && "expression" in idle && manager.getExpression(idle.expression)) {
+      target = { name: idle.expression, weight: idle.weight };
+    }
+    if (target && !this.weights.has(target.name)) this.weights.set(target.name, 0);
     this.mouthShown = smooth(this.mouthShown, this.mouth, dtMs, MOUTH_HALF_LIFE_MS);
     for (const [name, weight] of this.weights) {
-      const next = smooth(weight, name === target ? 1 : 0, dtMs, EXPRESSION_HALF_LIFE_MS);
+      const goal = name === target?.name ? target.weight : 0;
+      const next = smooth(weight, goal, dtMs, EXPRESSION_HALF_LIFE_MS);
       const overrides = manager.getExpression(name)?.overrideMouth !== "none";
       const shown = mouthWeights(this.mouthShown, next, overrides).emotion;
       manager.setValue(name, shown);
-      if (next < 0.001 && name !== target) {
+      if (next < 0.001 && goal === 0) {
         manager.setValue(name, 0);
         this.weights.delete(name);
       } else {
         this.weights.set(name, next);
       }
     }
-    manager.setValue("aa", this.mouthShown);
+    // Each opening of the mouth takes a new shape; a shape the model lacks falls back to aa.
+    const picked = this.mouthShapes.next(this.mouthShown);
+    const shape = manager.getExpression(picked) ? picked : "aa";
+    for (const name of MOUTH_SHAPES) {
+      if (!manager.getExpression(name)) continue;
+      const goal = name === shape ? this.mouthShown : 0;
+      const next = smooth(this.shapes.get(name) ?? 0, goal, dtMs, MOUTH_HALF_LIFE_MS);
+      this.shapes.set(name, next);
+      manager.setValue(name, next);
+    }
     manager.setValue("blink", this.blink.next(now));
   }
 }

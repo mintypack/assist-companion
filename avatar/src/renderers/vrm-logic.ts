@@ -14,7 +14,9 @@ export const DEFAULT_EMOTION_EXPRESSIONS: Record<string, string> = {
 const BLINK_MS = 150;
 const BLINK_GAP_MIN_MS = 2000;
 const BLINK_GAP_MAX_MS = 6000;
-const MOUTH_OPEN = 0.05;
+export const MOUTH_OPEN = 0.05;
+// Weight of the light expression shown during replies without an emotion.
+const TALK_WEIGHT = 0.3;
 const EMOTION_WHILE_TALKING = 0.4;
 const MIN_PLAY_S = 8;
 
@@ -22,18 +24,22 @@ function actionFor(map: Partial<Record<string, VrmAction>>, key: string): VrmAct
   return map[key] ?? (key === "working" ? map.thinking : undefined);
 }
 
-// The expression to show: the emotion's (pack entry, then default), else the state's.
+// The expression to show and its weight: the emotion's (pack entry, then default), else
+// the state's; speaking falls back to a light relaxed face. neutral turns either off.
 export function expressionFor(
   avatar: VrmAvatar,
   state: VisualState,
   emotion: string,
-): string | null {
+): { name: string; weight: number } | null {
   let name: string | null = null;
   if (emotion !== "neutral") {
     name = avatar.emotions[emotion]?.expression ?? DEFAULT_EMOTION_EXPRESSIONS[emotion] ?? null;
   }
-  name ??= actionFor(avatar.states, state)?.expression ?? null;
-  return name === "neutral" ? null : name;
+  if (name === null) {
+    name = actionFor(avatar.states, state)?.expression ?? null;
+    if (name === null && state === "speaking") return { name: "relaxed", weight: TALK_WEIGHT };
+  }
+  return name === null || name === "neutral" ? null : { name, weight: 1 };
 }
 
 // The animation clip URLs for a state or emotion; working falls back to thinking.

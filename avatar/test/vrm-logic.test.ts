@@ -27,20 +27,22 @@ function avatar(parts: Partial<VrmAvatar> = {}): VrmAvatar {
 }
 
 describe("expressionFor", () => {
+  const full = (name: string) => ({ name, weight: 1 });
+
   it("uses the default for a known emotion", () => {
-    expect(expressionFor(avatar(), "speaking", "joy")).toBe("happy");
-    expect(expressionFor(avatar(), "speaking", "embarrassed")).toBe("relaxed");
+    expect(expressionFor(avatar(), "speaking", "joy")).toEqual(full("happy"));
+    expect(expressionFor(avatar(), "speaking", "embarrassed")).toEqual(full("relaxed"));
   });
 
   it("lets a pack replace one emotion", () => {
     const a = avatar({ emotions: { joy: { expression: "smile", animations: [] } } });
-    expect(expressionFor(a, "speaking", "joy")).toBe("smile");
-    expect(expressionFor(a, "speaking", "sad")).toBe("sad");
+    expect(expressionFor(a, "speaking", "joy")).toEqual(full("smile"));
+    expect(expressionFor(a, "speaking", "sad")).toEqual(full("sad"));
   });
 
   it("keeps the default when the entry only has an animation", () => {
     const a = avatar({ emotions: { joy: { expression: null, animations: ["/w.vrma"] } } });
-    expect(expressionFor(a, "speaking", "joy")).toBe("happy");
+    expect(expressionFor(a, "speaking", "joy")).toEqual(full("happy"));
   });
 
   it("turns an emotion off with neutral", () => {
@@ -50,13 +52,27 @@ describe("expressionFor", () => {
 
   it("falls back to the state, working to thinking", () => {
     const a = avatar({ states: { thinking: { expression: "relaxed", animations: [] } } });
-    expect(expressionFor(a, "working", "confused")).toBe("relaxed");
-    expect(expressionFor(a, "working", "neutral")).toBe("relaxed");
+    expect(expressionFor(a, "working", "confused")).toEqual(full("relaxed"));
+    expect(expressionFor(a, "working", "neutral")).toEqual(full("relaxed"));
   });
 
   it("is null with nothing mapped", () => {
     expect(expressionFor(avatar(), "idle", "neutral")).toBeNull();
     expect(expressionFor(avatar(), "idle", "confused")).toBeNull();
+  });
+
+  it("shows a light talking face during neutral replies", () => {
+    expect(expressionFor(avatar(), "speaking", "neutral")).toEqual({
+      name: "relaxed",
+      weight: 0.3,
+    });
+  });
+
+  it("lets a pack replace or turn off the talking face", () => {
+    const smile = avatar({ states: { speaking: { expression: "smile", animations: [] } } });
+    expect(expressionFor(smile, "speaking", "neutral")).toEqual(full("smile"));
+    const off = avatar({ states: { speaking: { expression: "neutral", animations: [] } } });
+    expect(expressionFor(off, "speaking", "neutral")).toBeNull();
   });
 });
 
