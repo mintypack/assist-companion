@@ -4,6 +4,7 @@ import { attachSettingsSheet } from "../src/ui/settings";
 
 let root: HTMLElement;
 let taps: number;
+let lastTap: PointerEvent | null;
 
 function pointer(type: string, x: number, y: number): void {
   const event = new Event(type, { bubbles: true });
@@ -16,8 +17,10 @@ beforeEach(() => {
   root = document.createElement("div");
   document.body.append(root);
   taps = 0;
-  attachSettingsSheet(root, document.createElement("div"), () => {
+  lastTap = null;
+  attachSettingsSheet(root, document.createElement("div"), (event) => {
     taps += 1;
+    lastTap = event;
   });
 });
 
@@ -32,6 +35,12 @@ describe("attachSettingsSheet short tap", () => {
     vi.advanceTimersByTime(200);
     pointer("pointerup", 5, 5);
     expect(taps).toBe(1);
+  });
+
+  it("passes the release event to onShortTap", () => {
+    pointer("pointerdown", 5, 5);
+    pointer("pointerup", 7, 6);
+    expect(lastTap?.clientX).toBe(7);
   });
 
   it("does not call it after a long press, which opens the sheet", () => {

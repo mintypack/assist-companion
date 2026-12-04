@@ -79,6 +79,11 @@ export class BridgeTransport implements Transport {
     this.saveSettings({ ...this.settings, token });
   }
 
+  // A double tap on the stage: the app treats it as the wake phrase.
+  wake(): void {
+    this.post({ kind: "wake" });
+  }
+
   playback(event: "started" | "drained"): void {
     this.post({ kind: "playback", event });
   }

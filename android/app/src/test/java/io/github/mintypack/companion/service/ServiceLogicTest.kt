@@ -96,6 +96,11 @@ class ServiceLogicTest {
     }
 
     @Test
+    fun wakeFromThePageIsTheWakeWord() {
+        assertEquals(PageAction.Loop(LoopEvent.WakeWord), pageAction("""{"kind":"wake"}""", current))
+    }
+
+    @Test
     fun playbackEventsMapToLoopEvents() {
         assertEquals(
             PageAction.Loop(LoopEvent.PlaybackStarted),

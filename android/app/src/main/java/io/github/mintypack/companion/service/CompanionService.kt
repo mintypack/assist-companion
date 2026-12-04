@@ -403,6 +403,7 @@ class CompanionService : Service() {
         when (val action = pageAction(json, settings) ?: return) {
             is PageAction.Loop -> {
                 val event = action.event
+                if (event == LoopEvent.WakeWord) Log.i(WAKE_TAG, "wake by double tap while ${loop.state}")
                 if (event == LoopEvent.PlaybackStarted || event == LoopEvent.PlaybackDrained) {
                     lastPlaybackEventMs = now()
                 }

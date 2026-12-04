@@ -75,6 +75,12 @@ describe("BridgeTransport", () => {
     ).toBe("function");
   });
 
+  it("posts a wake for a double tap", () => {
+    const { transport, posted } = setup();
+    transport.wake();
+    expect(posted.at(-1)).toEqual({ kind: "wake" });
+  });
+
   it("delivers server messages", () => {
     const { receive, messages } = setup();
     receive({ kind: "server", message: { type: "state", state: "idle" } });

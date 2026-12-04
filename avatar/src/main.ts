@@ -6,6 +6,7 @@ import { type SocketStatus, StageSocket } from "./socket";
 import { Stage } from "./stage";
 import type { Transport } from "./transport";
 import { DesktopPanel } from "./ui/desktop";
+import { stageTaps } from "./ui/double-tap";
 import {
   applyTheme,
   attachSettingsSheet,
@@ -127,6 +128,7 @@ async function boot(): Promise<void> {
   const tabletSection = el("div", { class: "tablet-settings", hidden: true });
   let tablet: TabletSettings | null = null;
   let transport: Transport;
+  let app: BridgeTransport | null = null;
   if (bridge !== null) {
     const bridged = new BridgeTransport(bridge, {
       ...handlers,
@@ -148,6 +150,7 @@ async function boot(): Promise<void> {
     });
     stage.onPlayback((event) => bridged.playback(event));
     transport = bridged;
+    app = bridged;
   } else {
     transport = new StageSocket({
       ...handlers,
@@ -170,10 +173,16 @@ async function boot(): Promise<void> {
   if (layout === "app") {
     root.append(frame, connection);
     const sheetForm = el("div", {}, form, tabletSection);
-    // A tap while the character is busy or still speaking cancels the turn (bridge only).
-    const onShortTap = () => {
-      if (stage.interrupt()) transport.send({ type: "cancel" });
-    };
+    // A tap while the character is busy or still speaking cancels the turn, and a double tap on
+    // the stage starts listening like the wake phrase (bridge only).
+    const onTap = stageTaps({
+      interrupt: () => stage.interrupt(),
+      cancel: () => transport.send({ type: "cancel" }),
+      wake: () => app?.wake(),
+      now: () => performance.now(),
+    });
+    const onShortTap = (event: PointerEvent) =>
+      onTap(event.target as Element, event.clientX, event.clientY);
     attachSettingsSheet(root, sheetForm, bridge === null ? undefined : onShortTap);
     if (bridge === null) tapToStart(resumeAudio);
   } else {
