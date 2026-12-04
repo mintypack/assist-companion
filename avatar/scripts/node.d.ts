@@ -9,7 +9,7 @@ declare module "node:fs" {
   export function existsSync(path: string): boolean;
   export function readdirSync(path: string): string[];
   export function realpathSync(path: string): string;
-  export function statSync(path: string): { isFile(): boolean };
+  export function statSync(path: string): { isFile(): boolean; isDirectory(): boolean };
 }
 
 declare module "node:os" {
@@ -20,6 +20,7 @@ declare module "node:path" {
   export const sep: string;
   export function join(...parts: string[]): string;
   export function extname(path: string): string;
+  export function basename(path: string, suffix?: string): string;
 }
 
 declare module "node:url" {
@@ -32,4 +33,8 @@ declare module "node:zlib" {
   export function crc32(data: Uint8Array, value?: number): number;
 }
 
-declare const process: { env: Record<string, string | undefined> };
+declare const process: {
+  env: Record<string, string | undefined>;
+  argv: string[];
+  exitCode?: number;
+};

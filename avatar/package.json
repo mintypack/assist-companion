@@ -9,6 +9,7 @@
     "lint": "biome check .",
     "test": "vitest run",
     "nova": "node scripts/nova.ts",
+    "fbx2vrma": "node scripts/fbx2vrma.ts",
     "sprite-preview": "vite --open /stage/preview.html"
   },
   "devDependencies": {
