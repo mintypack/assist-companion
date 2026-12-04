@@ -57,6 +57,11 @@ class BridgeEnvelopeTest {
     }
 
     @Test
+    fun parsesWake() {
+        assertEquals(PageMessage.Wake, BridgeEnvelope.parsePage("""{"kind":"wake"}"""))
+    }
+
+    @Test
     fun malformedInputIsNull() {
         assertNull(BridgeEnvelope.parsePage("{}"))
         assertNull(BridgeEnvelope.parsePage("[]"))

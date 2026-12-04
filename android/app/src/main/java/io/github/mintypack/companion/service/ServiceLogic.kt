@@ -120,6 +120,7 @@ fun pageAction(json: String, current: TabletSettings): PageAction? {
             PageAction.Save(mergeSettings(current, raw))
         }
         PageMessage.Ready -> PageAction.Ready
+        PageMessage.Wake -> PageAction.Loop(LoopEvent.WakeWord)
     }
 }
 

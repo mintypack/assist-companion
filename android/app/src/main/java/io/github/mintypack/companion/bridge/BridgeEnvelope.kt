@@ -13,6 +13,9 @@ sealed interface PageMessage {
     data class Device(val name: String) : PageMessage
     data class SaveSettings(val settings: TabletSettings) : PageMessage
     data object Ready : PageMessage
+
+    // A double tap on the stage, which counts as the wake phrase
+    data object Wake : PageMessage
 }
 
 // JSON strings exchanged with the stage page through the JavaScript bridge
@@ -36,6 +39,7 @@ object BridgeEnvelope {
                 PageMessage.SaveSettings(TabletSettings.fromJsonObject(it))
             }
             "ready" -> PageMessage.Ready
+            "wake" -> PageMessage.Wake
             else -> null
         }
     }

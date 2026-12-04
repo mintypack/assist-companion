@@ -51,6 +51,14 @@ class FrameRouterTest {
         FrameRouter(LateWakeEngine(delayFrames), NoSpeech(), wakeTailSamples = 10 * FRAME, ringCapacitySamples = 50 * FRAME)
 
     @Test
+    fun speechWithoutAWakePhraseSendsNoWakeTail() {
+        val router = router()
+        (1..20).forEach { assertFalse(router.accept(frame(it)).wakeHeard) }
+        router.setMode(MicMode.SPEECH)
+        assertEquals(0, router.audioStart().size)
+    }
+
+    @Test
     fun wordsBetweenThePhraseAndTheDetectionFollowAudioStart() {
         val router = router(delayFrames = 3)
         (1..20).forEach { assertFalse(router.accept(frame(it)).wakeHeard) }
