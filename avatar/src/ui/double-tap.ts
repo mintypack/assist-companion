@@ -28,3 +28,34 @@ export class DoubleTap {
     this.last = null;
   }
 }
+
+export interface StageTapActions {
+  // Stops whatever the character is doing; true when there was something to stop
+  interrupt: () => boolean;
+  cancel: () => void;
+  wake: () => void;
+  now: () => number;
+}
+
+// The short tap rules of the tablet stage: a tap stops a turn, a double tap on the stage wakes.
+// Taps right after a wake are ignored, so a third quick tap does not cancel the listening.
+export function stageTaps(
+  actions: StageTapActions,
+  windowMs = 350,
+): (target: Element, x: number, y: number) => void {
+  const doubleTap = new DoubleTap(windowMs);
+  let wokeAt = Number.NEGATIVE_INFINITY;
+  return (target, x, y) => {
+    const at = actions.now();
+    if (at - wokeAt <= windowMs) return;
+    if (actions.interrupt()) actions.cancel();
+    if (target.closest(NOT_A_STAGE_TAP) !== null) {
+      doubleTap.reset();
+      return;
+    }
+    if (doubleTap.tap(x, y, at)) {
+      wokeAt = at;
+      actions.wake();
+    }
+  };
+}
