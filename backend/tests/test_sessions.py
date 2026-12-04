@@ -324,3 +324,12 @@ def test_expire_without_summaries_file_is_noop(tmp_path: Path) -> None:
     s = SessionStore(tmp_path / "sessions")
     assert s.expire(NOW) == []
     assert not (tmp_path / "sessions").exists()
+
+
+def test_expire_keeps_summary_with_unicode_line_separator(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    old = NOW - timedelta(days=200)
+    s.add_summary(Summary("2026-05-01-0123abcd", old, old, "old"))
+    s.add_summary(Summary("2026-11-26-0123abcd", NOW, NOW, "lamp\u2028on"))
+    assert s.expire(NOW - timedelta(days=180)) == ["2026-05-01-0123abcd"]
+    assert [x.text for x in s.summaries_since(NOW - timedelta(days=1))] == ["lamp\u2028on"]

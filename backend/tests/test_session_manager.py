@@ -461,11 +461,12 @@ def fill_user_memory(tmp_path: Path) -> Path:
 @pytest.mark.anyio
 async def test_session_end_compacts_full_memory(tmp_path):
     path = fill_user_memory(tmp_path)
-    m = manager(tmp_path, FakeLLM([], summary="- short"), user_max_chars=100)
+    merged = "- the owner has three facts on file"
+    m = manager(tmp_path, FakeLLM([], summary=merged), user_max_chars=100)
     m.current().add({"role": "user", "content": "hi"})
     await m.end_current()
-    assert summaries(m) == ["- short"]
-    assert path.read_text() == "- short\n"
+    assert summaries(m) == [merged]
+    assert path.read_text() == merged + "\n"
 
 
 @pytest.mark.anyio
@@ -481,6 +482,17 @@ async def test_compaction_failure_does_not_lose_summary(tmp_path, monkeypatch, c
     await m.end_current()
     assert summaries(m) == ["Said hi."]
     assert "Memory compaction failed" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_end_without_compaction_leaves_full_memory(tmp_path):
+    path = fill_user_memory(tmp_path)
+    before = path.read_text()
+    m = manager(tmp_path, FakeLLM([], summary="Said hi."), user_max_chars=100)
+    m.current().add({"role": "user", "content": "hi"})
+    await m.end_current(compact=False)
+    assert summaries(m) == ["Said hi."]
+    assert path.read_text() == before
 
 
 def orphan(tmp_path: Path, messages: list[dict[str, Any]]) -> str:

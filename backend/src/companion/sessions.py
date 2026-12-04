@@ -94,6 +94,14 @@ def _parse_aware(value: object) -> datetime | None:
     return parsed
 
 
+def _lines(text: str) -> list[str]:
+    # Split on newlines only: JSON text may hold raw Unicode line separators such as U+2028
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def _json_lines(path: Path) -> list[dict[str, Any]]:
     # Lines that are not valid JSON objects (such as a truncated last line) are skipped
     try:
@@ -101,7 +109,7 @@ def _json_lines(path: Path) -> list[dict[str, Any]]:
     except FileNotFoundError:
         return []
     records: list[dict[str, Any]] = []
-    for line in text.splitlines():
+    for line in _lines(text):
         try:
             record = json.loads(line)
         except ValueError:
@@ -183,7 +191,7 @@ class SessionStore:
         _require_aware(before)
         path = self._dir / SUMMARIES_FILE
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = _lines(path.read_text(encoding="utf-8", errors="replace"))
         except FileNotFoundError:
             return []
         kept: list[str] = []

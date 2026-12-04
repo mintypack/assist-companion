@@ -264,7 +264,8 @@ class SessionManager:
         self._current = self._start(carry)
         return self._current
 
-    async def end_current(self) -> None:
+    async def end_current(self, compact: bool = True) -> None:
+        """End the open session; compact=False skips memory compaction, for a quick stop."""
         session = self._current
         if session is None:
             return
@@ -273,7 +274,7 @@ class SessionManager:
         if not session.has_user_turns() and not session.has_reminder_notes():
             return
         try:
-            await self._finish(session)
+            await self._finish(session, compact)
         except Exception:
             logger.exception("Failed to end session %s", session.id)
 
@@ -468,7 +469,7 @@ class SessionManager:
             return None
         return " ".join(text.split()) or SUMMARY_FAILED
 
-    async def _finish(self, session: Session) -> None:
+    async def _finish(self, session: Session, compact: bool) -> None:
         if session.has_user_turns():
             text = await self._summarize(self.store.read(session.id)) or SUMMARY_FAILED
         else:
@@ -476,6 +477,8 @@ class SessionManager:
         ended = self._clock()
         self.store.add_summary(Summary(session.id, session.started, ended, text))
         self.usage.record_session(session.id, ended, session.registry.used())
+        if not compact:
+            return
         try:
             await compact_memory(self.memory, self.llm, self._summary_timeout)
         except Exception:

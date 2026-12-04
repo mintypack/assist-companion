@@ -13,6 +13,8 @@ class Completer(Protocol):
 
 # Share of the cap a compacted file aims for
 TARGET_SHARE = 0.7
+# A result under this share of the cap dropped too much to trust; the old file is kept
+MIN_SHARE = 0.35
 FENCE = "```"
 
 INSTRUCTION = (
@@ -46,6 +48,10 @@ async def _compact_one(
 ) -> bool:
     name = FILE_NAMES[file]
     before = store.read(file)
+    if any(line.strip() and not is_entry(line) for line in before.splitlines()):
+        # Headings or notes added by hand would be lost, since only entries come back
+        logger.warning("Not compacting %s: it has lines that are not entries", name)
+        return False
     _, cap = store.fullness(file)
     messages = [
         {"role": "system", "content": INSTRUCTION.format(target=int(TARGET_SHARE * cap))},
@@ -72,6 +78,11 @@ async def _compact_one(
             len(after),
             len(before),
             cap,
+        )
+        return False
+    if len(after) < MIN_SHARE * cap:
+        logger.warning(
+            "Compacting %s gave %d characters, too short for a cap of %d", name, len(after), cap
         )
         return False
     if not store.write_compacted(file, before, after):

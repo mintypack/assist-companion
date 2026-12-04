@@ -918,7 +918,8 @@ class Runtime:
             if keep_session:
                 carry = self.sessions.carry()
             else:
-                await self.sessions.end_current()
+                # Settings saves and shutdown wait for this; compaction waits for an idle end
+                await self.sessions.end_current(compact=False)
         if self.mcp is not None:
             await self.mcp.aclose()
         return carry

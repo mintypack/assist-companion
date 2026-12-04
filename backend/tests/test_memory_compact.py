@@ -48,9 +48,9 @@ def test_full_file_fixture_is_at_ninety_six_percent() -> None:
 @pytest.mark.anyio
 async def test_full_file_is_compacted_and_backed_up(tmp_path):
     store = full_store(tmp_path)
-    llm = CompactLLM("- fact 0\n- facts 1 and 2")
+    llm = CompactLLM("- fact 0 about the owner\n- facts 1 and 2 too")
     assert await compact_memory(store, llm, 5) == ["user"]
-    assert user(tmp_path) == "- fact 0\n- facts 1 and 2\n"
+    assert user(tmp_path) == "- fact 0 about the owner\n- facts 1 and 2 too\n"
     assert (tmp_path / "USER.md.bak").read_text() == FULL
 
 
@@ -75,8 +75,9 @@ async def test_instruction_names_target(tmp_path):
 @pytest.mark.anyio
 async def test_fenced_answer_is_accepted(tmp_path):
     store = full_store(tmp_path)
-    assert await compact_memory(store, CompactLLM("```\n- one\n\n- two\n```"), 5) == ["user"]
-    assert user(tmp_path) == "- one\n- two\n"
+    llm = CompactLLM("```\n- one fact about the owner\n\n- two facts\n```")
+    assert await compact_memory(store, llm, 5) == ["user"]
+    assert user(tmp_path) == "- one fact about the owner\n- two facts\n"
 
 
 @pytest.mark.anyio
@@ -98,7 +99,8 @@ async def test_answer_over_cap_or_not_shorter_is_rejected(tmp_path, answer):
 @pytest.mark.anyio
 async def test_file_changed_meanwhile_is_left(tmp_path):
     store = full_store(tmp_path, cap=200, content=FULL + "- more " + "y" * 80 + "\n")
-    llm = CompactLLM("- merged", before=lambda: store.add("user", "new fact"))
+    merged = "- merged facts about the owner, " + "z" * 50
+    llm = CompactLLM(merged, before=lambda: store.add("user", "new fact"))
     assert await compact_memory(store, llm, 5) == []
     assert user(tmp_path).endswith("- new fact\n")
     assert not (tmp_path / "USER.md.bak").exists()
@@ -121,9 +123,9 @@ async def test_model_timeout_leaves_file(tmp_path):
 @pytest.mark.anyio
 async def test_cap_lowered_below_size_still_compacts(tmp_path):
     store = full_store(tmp_path, cap=60)
-    llm = CompactLLM("- all three facts")
+    llm = CompactLLM("- all three facts about the owner")
     assert await compact_memory(store, llm, 5) == ["user"]
-    assert user(tmp_path) == "- all three facts\n"
+    assert user(tmp_path) == "- all three facts about the owner\n"
     assert "42 characters" in llm.calls[0][0]["content"]
 
 
@@ -134,3 +136,23 @@ def test_parse_entries_normalizes_and_rejects() -> None:
     assert parse_entries("```\n```") is None
     assert parse_entries("- a\nnote") is None
     assert parse_entries("- ") is None
+
+
+@pytest.mark.anyio
+async def test_answer_far_below_target_is_rejected(tmp_path, caplog):
+    store = full_store(tmp_path)
+    assert await compact_memory(store, CompactLLM("- the owner"), 5) == []
+    assert user(tmp_path) == FULL
+    assert not (tmp_path / "USER.md.bak").exists()
+    assert "too short" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_file_with_non_entry_lines_is_not_compacted(tmp_path, caplog):
+    content = "# Owner\n" + FULL
+    store = full_store(tmp_path, cap=110, content=content)
+    llm = CompactLLM("- fact 0 about the owner\n- facts 1 and 2 too")
+    assert await compact_memory(store, llm, 5) == []
+    assert llm.calls == []
+    assert user(tmp_path) == content
+    assert "lines that are not entries" in caplog.text
