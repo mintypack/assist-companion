@@ -234,6 +234,10 @@ def test_allowed_hosts_must_be_bare_host_names(bad):
     assert "host name" in error.message
 
 
+def test_retention_default():
+    assert parse_config(minimal()).session.retention_days == 180
+
+
 def test_zero_idle_timeout_rejected():
     with pytest.raises(ConfigError, match=r"session\.idle_timeout_minutes: .*greater than 0"):
         parse_config(minimal(extra={"session": {"idle_timeout_minutes": 0}}))
@@ -243,6 +247,7 @@ def test_zero_idle_timeout_rejected():
     ("section", "field", "value", "ok"),
     [
         ("session", "summary_window_hours", 0, False),
+        ("session", "retention_days", 0, False),
         ("session", "context_budget_tokens", 0, False),
         ("memory", "user_max_chars", 0, False),
         ("memory", "memory_max_chars", 0, False),

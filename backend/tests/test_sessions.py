@@ -273,3 +273,54 @@ def test_search_unicode_excerpt_keeps_match(tmp_path: Path) -> None:
     write_session(s, "2026-11-20-aaaaaaaa", NOW, [user(f"{filler} garage {filler}")])
     excerpt = s.search(["garage"], None, None, None)[0].excerpt
     assert excerpt is not None and "garage" in excerpt
+
+
+def _session_with_summary(s: SessionStore, ended: datetime) -> str:
+    sid = s.new_id(ended)
+    s.append(sid, {"role": "user", "content": "hi"}, ended)
+    s.add_summary(Summary(sid, ended, ended, f"summary {sid}"))
+    return sid
+
+
+EVER = datetime.min.replace(tzinfo=UTC)
+
+
+def test_expire_removes_old_transcript_and_summary(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    old = _session_with_summary(s, NOW - timedelta(days=200))
+    recent = _session_with_summary(s, NOW - timedelta(days=10))
+    assert s.expire(NOW - timedelta(days=180)) == [old]
+    assert not (tmp_path / f"{old}.jsonl").exists()
+    assert [x.session_id for x in s.summaries_since(EVER)] == [recent]
+    assert s.read(recent) == [{"role": "user", "content": "hi"}]
+
+
+def test_expire_keeps_unsummarized_transcripts(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    sid = s.new_id(NOW - timedelta(days=200))
+    s.append(sid, {"role": "user", "content": "hi"}, NOW - timedelta(days=200))
+    assert s.expire(NOW - timedelta(days=180)) == []
+    assert (tmp_path / f"{sid}.jsonl").exists()
+
+
+def test_expire_drops_summary_without_transcript(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    ended = NOW - timedelta(days=200)
+    s.add_summary(Summary("2026-05-01-0123abcd", ended, ended, "gone"))
+    assert s.expire(NOW - timedelta(days=180)) == ["2026-05-01-0123abcd"]
+    assert s.summaries_since(EVER) == []
+
+
+def test_expire_keeps_unparseable_summary_lines(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path)
+    _session_with_summary(s, NOW - timedelta(days=200))
+    with (tmp_path / "summaries.jsonl").open("a", encoding="utf-8") as f:
+        f.write("not json\n")
+    s.expire(NOW - timedelta(days=180))
+    assert "not json" in (tmp_path / "summaries.jsonl").read_text()
+
+
+def test_expire_without_summaries_file_is_noop(tmp_path: Path) -> None:
+    s = SessionStore(tmp_path / "sessions")
+    assert s.expire(NOW) == []
+    assert not (tmp_path / "sessions").exists()

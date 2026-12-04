@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from companion.atomic import write_atomic
 from companion.look import is_look_note
 from companion.message_time import strip_stamp
 
@@ -110,6 +111,23 @@ def _json_lines(path: Path) -> list[dict[str, Any]]:
     return records
 
 
+def _summary_from(record: object) -> Summary | None:
+    if not isinstance(record, dict):
+        return None
+    session_id = record.get("session_id")
+    text = record.get("text")
+    started = _parse_aware(record.get("started"))
+    ended = _parse_aware(record.get("ended"))
+    if (
+        isinstance(session_id, str)
+        and isinstance(text, str)
+        and started is not None
+        and ended is not None
+    ):
+        return Summary(session_id, started, ended, text)
+    return None
+
+
 def _append_line(path: Path, record: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
@@ -155,6 +173,37 @@ class SessionStore:
     def summaries_since(self, t: datetime) -> list[Summary]:
         found = [s for s in self._summaries() if s.started >= t]
         return sorted(found, key=lambda s: (s.started, s.session_id))
+
+    def expire(self, before: datetime) -> list[str]:
+        """Delete sessions whose summary ended before the given time, transcript and summary.
+
+        Transcripts without a summary are left for recovery. Summary lines that cannot be
+        read are kept as they are. Returns the expired session ids.
+        """
+        _require_aware(before)
+        path = self._dir / SUMMARIES_FILE
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except FileNotFoundError:
+            return []
+        kept: list[str] = []
+        expired: list[str] = []
+        for line in lines:
+            try:
+                summary = _summary_from(json.loads(line))
+            except ValueError:
+                summary = None
+            if summary is not None and summary.ended < before:
+                expired.append(summary.session_id)
+            else:
+                kept.append(line)
+        if not expired:
+            return []
+        write_atomic(path, "".join(f"{line}\n" for line in kept))
+        for session_id in expired:
+            if TRANSCRIPT_ID.fullmatch(session_id):
+                self._transcript(session_id).unlink(missing_ok=True)
+        return expired
 
     def unsummarized(self) -> list[str]:
         if not self._dir.is_dir():
@@ -235,17 +284,5 @@ class SessionStore:
         return entries
 
     def _summaries(self) -> list[Summary]:
-        summaries: list[Summary] = []
-        for record in _json_lines(self._dir / SUMMARIES_FILE):
-            session_id = record.get("session_id")
-            text = record.get("text")
-            started = _parse_aware(record.get("started"))
-            ended = _parse_aware(record.get("ended"))
-            if (
-                isinstance(session_id, str)
-                and isinstance(text, str)
-                and started is not None
-                and ended is not None
-            ):
-                summaries.append(Summary(session_id, started, ended, text))
-        return summaries
+        records = _json_lines(self._dir / SUMMARIES_FILE)
+        return [s for record in records if (s := _summary_from(record)) is not None]

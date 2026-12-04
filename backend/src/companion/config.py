@@ -150,6 +150,9 @@ class SessionConfig(_Strict):
     summary_window_hours: int = Field(
         default=36, gt=0, description="How far back session summaries are included in the prompt."
     )
+    retention_days: int = Field(
+        default=180, gt=0, description="Days a session's transcript and summary are kept."
+    )
     context_budget_tokens: int = Field(
         default=100000, gt=0, description="Approximate token budget for the conversation context."
     )
