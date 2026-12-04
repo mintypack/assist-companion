@@ -98,7 +98,7 @@ def test_non_entry_lines_never_match(tmp_path):
 def over_cap_store(tmp_path):
     roomy = MemoryStore(tmp_path, user_max_chars=100, memory_max_chars=100)
     for letter in "abc":
-        assert roomy.add("user", letter * 30) == "Saved."
+        assert roomy.add("user", letter * 30).startswith("Saved.")
     assert len(roomy.snapshot().user) == 99
     return MemoryStore(tmp_path, user_max_chars=60, memory_max_chars=60)
 
@@ -111,7 +111,9 @@ def test_remove_works_when_file_is_over_a_lowered_cap(tmp_path):
 
 def test_shrinking_replace_works_when_file_is_over_a_lowered_cap(tmp_path):
     m = over_cap_store(tmp_path)
-    assert m.replace("user", "b", "short") == "Replaced."
+    assert m.replace("user", "b", "short").startswith(
+        "Replaced. USER.md is now 123% full (74 of 60 characters)."
+    )
     assert m.snapshot().user == f"- {'a' * 30}\n- short\n- {'c' * 30}\n"
 
 
@@ -122,3 +124,41 @@ def test_growth_past_a_lowered_cap_is_rejected(tmp_path):
     assert result.startswith("Error: user would be 100 chars, cap is 60.")
     assert m.add("user", "x").startswith("Error: user would be 103 chars, cap is 60.")
     assert m.snapshot().user == before
+
+
+def test_add_reports_fullness_at_ninety_percent(tmp_path):
+    m = MemoryStore(tmp_path, 100, 100)
+    assert m.add("user", "a" * 88) == (
+        "Saved. USER.md is now 91% full (91 of 100 characters). "
+        "Merge or drop entries before adding more."
+    )
+
+
+def test_add_below_ninety_percent_is_plain(tmp_path):
+    m = MemoryStore(tmp_path, 100, 100)
+    assert m.add("user", "a" * 86) == "Saved."
+
+
+def test_replace_reports_fullness(tmp_path):
+    m = MemoryStore(tmp_path, 100, 100)
+    m.add("memory", "short")
+    assert m.replace("memory", "short", "b" * 88) == (
+        "Replaced. MEMORY.md is now 91% full (91 of 100 characters). "
+        "Merge or drop entries before adding more."
+    )
+
+
+def test_remove_never_reports_fullness(tmp_path):
+    m = MemoryStore(tmp_path, 100, 100)
+    m.add("user", "a" * 60)
+    m.add("user", "b" * 30)
+    assert m.remove("user", "b") == "Removed."
+
+
+def test_fullness_and_is_full(tmp_path):
+    m = MemoryStore(tmp_path, 100, 100)
+    assert m.fullness("memory") == (0, 100)
+    assert m.is_full("memory") is False
+    m.add("memory", "a" * 87)
+    assert m.fullness("memory") == (90, 100)
+    assert m.is_full("memory") is True
