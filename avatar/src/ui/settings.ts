@@ -127,7 +127,7 @@ export function settingsForm(
 export function attachSettingsSheet(
   root: HTMLElement,
   form: HTMLElement,
-  onShortTap?: () => void,
+  onShortTap?: (event: PointerEvent) => void,
 ): void {
   const sheet = el(
     "div",
@@ -179,10 +179,10 @@ export function attachSettingsSheet(
   root.addEventListener("pointermove", (event) => {
     if (Math.hypot(event.clientX - startX, event.clientY - startY) > LONG_PRESS_SLOP) cancel();
   });
-  root.addEventListener("pointerup", () => {
+  root.addEventListener("pointerup", (event) => {
     const shortTap = pressing;
     cancel();
-    if (shortTap) onShortTap?.();
+    if (shortTap) onShortTap?.(event);
   });
   root.addEventListener("pointercancel", cancel);
 }
