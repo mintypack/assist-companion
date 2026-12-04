@@ -1,4 +1,10 @@
-import { type VRM, VRMHumanBoneList, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+import {
+  type VRM,
+  VRMHumanBoneList,
+  type VRMHumanBoneName,
+  VRMLoaderPlugin,
+  VRMUtils,
+} from "@pixiv/three-vrm";
 import {
   createVRMAnimationHumanoidTracks,
   type VRMAnimation,
@@ -23,6 +29,7 @@ import {
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { VisualState, VrmAvatar } from "../protocol";
 import type { Area, CharacterInfo, Framing, Renderer } from "./types";
+import { ARM_BONES, armsUsed, faceForward, withoutTracks } from "./vrm-clips";
 import {
   animationsFor,
   BlinkTimer,
@@ -112,11 +119,13 @@ function followsBones(mesh: Mesh, v: number, bones: Set<Object3D>): boolean {
 }
 
 // World x, y pairs of every mesh vertex in its current pose (skinning and morphs applied),
-// the pairs of the vertices that follow the given bones, and the middle of the model's depth.
+// the pairs of the vertices that follow the given bones, how many vertices follow the arm
+// bones, and the middle of the model's depth.
 function posedPoints(
   root: Object3D,
   bones: Set<Object3D>,
-): { points: Float32Array; body: number[]; z: number } {
+  arms: Set<Object3D>,
+): { points: Float32Array; body: number[]; armVertices: number; z: number } {
   const meshes: Mesh[] = [];
   let count = 0;
   root.traverse((object) => {
@@ -127,6 +136,7 @@ function posedPoints(
   });
   const points = new Float32Array(count * 2);
   const body: number[] = [];
+  let armVertices = 0;
   const vertex = new Vector3();
   let minZ = Infinity;
   let maxZ = -Infinity;
@@ -138,6 +148,7 @@ function posedPoints(
       points[i++] = vertex.x;
       points[i++] = vertex.y;
       if (followsBones(mesh, v, bones)) body.push(vertex.x, vertex.y);
+      if (followsBones(mesh, v, arms)) armVertices++;
       minZ = Math.min(minZ, vertex.z);
       maxZ = Math.max(maxZ, vertex.z);
     }
@@ -145,14 +156,18 @@ function posedPoints(
   return {
     points: points.subarray(0, i),
     body,
+    armVertices,
     z: Number.isFinite(minZ) ? (minZ + maxZ) / 2 : 0,
   };
 }
 
-// The model's humanoid bone nodes.
-function humanoidBones(vrm: VRM): Set<Object3D> {
+// The model's humanoid bone nodes, or only the named ones.
+function humanoidBones(
+  vrm: VRM,
+  names: readonly VRMHumanBoneName[] = VRMHumanBoneList,
+): Set<Object3D> {
   const nodes = new Set<Object3D>();
-  for (const name of VRMHumanBoneList) {
+  for (const name of names) {
     const node = vrm.humanoid.getRawBoneNode(name);
     if (node) nodes.add(node);
   }
@@ -204,6 +219,8 @@ export class VrmRenderer implements Renderer {
   private emotionClip: string | null = null;
   private emotionDone = false;
   private readonly broken = new Set<string>();
+  private hips: { name: string; x: number; z: number } | null = null;
+  private skipped = new Set<string>();
 
   private frame = 0;
   private lastDraw = 0;
@@ -266,7 +283,22 @@ export class VrmRenderer implements Renderer {
       knee: this.boneHeight(vrm, "leftLowerLeg"),
       chest: this.boneHeight(vrm, "upperChest") ?? this.boneHeight(vrm, "chest"),
     };
-    const { points, body, z } = posedPoints(vrm.scene, humanoidBones(vrm));
+    const { points, body, armVertices, z } = posedPoints(
+      vrm.scene,
+      humanoidBones(vrm),
+      humanoidBones(vrm, ARM_BONES),
+    );
+    // Clips keep the hips over their rest spot, and skip the arms when the mesh barely
+    // follows them, as with a mascot whose arms are hidden inside its body.
+    const hips = vrm.humanoid.getNormalizedBoneNode("hips");
+    this.hips = hips ? { name: hips.name, x: hips.position.x, z: hips.position.z } : null;
+    this.skipped = new Set<string>();
+    if (!armsUsed(armVertices, points.length / 2)) {
+      for (const name of ARM_BONES) {
+        const node = vrm.humanoid.getNormalizedBoneNode(name);
+        if (node) this.skipped.add(node.name);
+      }
+    }
     const mesh = extents(points, lines);
     this.cuts = cutLines(mesh, lines);
     const spans = this.cuts ? framingSpans(mesh, extents(body, lines)) : mesh.spans;
@@ -436,10 +468,12 @@ export class VrmRenderer implements Renderer {
         if (!animation) throw new Error("no VRM animation in file");
         const version = vrm.meta.metaVersion === "0" ? "0" : "1";
         const tracks = createVRMAnimationHumanoidTracks(animation, vrm.humanoid, version);
-        return new AnimationClip(url, animation.duration, [
-          ...tracks.translation.values(),
-          ...tracks.rotation.values(),
-        ]);
+        return this.prepare(
+          new AnimationClip(url, animation.duration, [
+            ...tracks.translation.values(),
+            ...tracks.rotation.values(),
+          ]),
+        );
       })
       .catch((error: unknown) => {
         console.warn(`VRM animation skipped: ${url}`, error);
@@ -447,6 +481,12 @@ export class VrmRenderer implements Renderer {
       });
     this.clips.set(url, pending);
     return pending;
+  }
+
+  // Keep the character facing forward in place, and drop arm tracks the model cannot show.
+  private prepare(clip: AnimationClip): AnimationClip {
+    const forward = this.hips ? faceForward(clip, this.hips.name, this.hips) : clip;
+    return this.skipped.size > 0 ? withoutTracks(forward, this.skipped) : forward;
   }
 
   // World height of a bone in the rest pose, or null when the model lacks it.
