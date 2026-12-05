@@ -52,6 +52,10 @@ memory:
   user_max_chars: 1500
   memory_max_chars: 2500
 
+look:
+  # Seconds the tablet counts down before the look tool takes its photo (1 to 10).
+  countdown_s: 5
+
 tool_loading:
   # A deferred tool is promoted when used in this many of the last promote_window sessions.
   promote_min_sessions: 3

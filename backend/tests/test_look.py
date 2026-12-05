@@ -42,7 +42,7 @@ async def test_take_sends_look_and_returns_photo() -> None:
     task = asyncio.create_task(broker.take("back"))
     await wait_for_sent(client)
     assert client.messages == [
-        {"type": "look", "id": "abc", "countdown_s": 3, "camera": "back", "timeout_s": 30}
+        {"type": "look", "id": "abc", "countdown_s": 5, "camera": "back", "timeout_s": 30}
     ]
     broker.resolve(client, {"id": "abc", "photos": [photo("back", "BBB")]})
     assert await task == "Took a photo with the back camera; it follows."
@@ -62,7 +62,10 @@ async def test_result_names_the_camera_used() -> None:
     task = asyncio.create_task(broker.take("back"))
     await wait_for_sent(client)
     broker.resolve(client, {"id": "abc", "photos": [photo("front", "AAA")]})
-    assert await task == "Took a photo with the front camera; it follows."
+    assert await task == (
+        "The owner switched from the back camera to the front camera. "
+        "Took a photo with the front camera; it follows."
+    )
 
 
 @pytest.mark.anyio
@@ -110,8 +113,8 @@ async def test_timeout() -> None:
     assert broker.take_photo_message() is None
     task = asyncio.create_task(broker.take())
     await asyncio.sleep(0.01)
-    broker.resolve(client, {"id": "abc", "photos": [photo("back", "BBB")]})
-    assert await task == "Took a photo with the back camera; it follows."
+    broker.resolve(client, {"id": "abc", "photos": [photo("front", "AAA")]})
+    assert await task == "Took a photo with the front camera; it follows."
 
 
 @pytest.mark.anyio
@@ -214,6 +217,13 @@ async def test_look_tool_runs_take() -> None:
     tool = look_tool(broker)
     assert tool.name == "look"
     assert await tool.handler({}) == NO_CAMERA
+
+
+def test_look_tool_description_names_countdown_and_switching() -> None:
+    description = look_tool(LookBroker(countdown_s=7)).description
+    assert "7 second countdown" in description
+    assert "switch" in description
+    assert "camera the owner chose" in description
 
 
 def test_look_tool_schema() -> None:

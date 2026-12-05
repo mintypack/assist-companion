@@ -727,7 +727,7 @@ def test_look_over_websocket(tmp_path):
         ws.send_json({"type": "text", "text": "look at this"})
         while (message := ws.receive_json())["type"] != "look":
             pass
-        assert message["countdown_s"] == 3
+        assert message["countdown_s"] == 5
         assert message["camera"] == "front"
         assert message["timeout_s"] == 30
         photos = [{"camera": "front", "jpeg": "AAAA"}]

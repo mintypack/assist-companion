@@ -827,7 +827,7 @@ class Runtime:
                         ha_token,
                     )
                     calendar = _calendar_nightly(config, ha_token, reminders, llm, paths)
-            look = LookBroker()
+            look = LookBroker(countdown_s=config.look.countdown_s)
             switch = None
             if on_switch is not None and len(installed_characters(paths.characters)) >= 2:
                 switch = CharacterSwitch(paths.characters, config, character)

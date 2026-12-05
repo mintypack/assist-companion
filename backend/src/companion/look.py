@@ -18,9 +18,11 @@ OWNER_CANCELLED = "The owner cancelled the look."
 CANCELLED_BY_OWNER = "cancelled by the owner"
 CAMERAS = ("front", "back")
 LOOK_DESCRIPTION = (
-    "Take one photo with the tablet's camera after a 3 second countdown, to see something "
-    "the owner shows you. Use it only when the owner asks you to look at something. The owner "
-    "sees a live preview and can switch cameras."
+    "Take one photo with the tablet's camera after a {countdown_s} second countdown, to see "
+    "something the owner shows you. Use it only when the owner asks you to look at something. "
+    "The owner sees a live preview and can switch to the other camera before the photo is "
+    "taken; the result names the camera that took it. On a later look, ask for the camera the "
+    "owner chose last time."
 )
 CAMERA_DESCRIPTION = (
     "front (default): the owner or something they hold up to the tablet. back: what is behind "
@@ -57,7 +59,7 @@ class LookBroker:
     def __init__(
         self,
         timeout_s: float = 30,
-        countdown_s: int = 3,
+        countdown_s: int = 5,
         new_id: Callable[[], str] = new_look_id,
     ) -> None:
         self.timeout_s = timeout_s
@@ -113,9 +115,9 @@ class LookBroker:
             return NO_ANSWER
         if message is None:
             return NO_ANSWER
-        return self.describe(message)
+        return self.describe(message, camera)
 
-    def describe(self, message: dict[str, Any]) -> str:
+    def describe(self, message: dict[str, Any], requested: str) -> str:
         photos = message["photos"]
         if not photos:
             errors = message.get("errors", [])
@@ -132,7 +134,10 @@ class LookBroker:
                 {"type": "image_url", "image_url": {"url": url}},
             ],
         }
-        return f"Took a photo with the {camera} camera; it follows."
+        taken = f"Took a photo with the {camera} camera; it follows."
+        if camera != requested:
+            return f"The owner switched from the {requested} camera to the {camera} camera. {taken}"
+        return taken
 
     def resolve(self, client: Client, message: dict[str, Any]) -> None:
         future = self.future
@@ -167,7 +172,7 @@ def look_tool(broker: LookBroker) -> ToolSpec:
 
     return ToolSpec(
         name=LOOK_TOOL,
-        description=LOOK_DESCRIPTION,
+        description=LOOK_DESCRIPTION.format(countdown_s=broker.countdown_s),
         parameters={
             "type": "object",
             "properties": {

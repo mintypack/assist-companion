@@ -462,6 +462,7 @@ const GROUPS = [
   { title: "Character and time", keys: ["character", "timezone"] },
   { title: "Session", prefix: "session" },
   { title: "Memory", prefix: "memory" },
+  { title: "Camera look", hint: "When Nova looks through the tablet camera", prefix: "look" },
   { title: "Tool loading", hint: "Deferred tools load on demand; often-used ones are promoted", prefix: "tool_loading", note: toolLoadingNote },
   { title: "Network", keys: ["allowed_hosts"] },
 ];
@@ -494,6 +495,7 @@ const LABELS = {
   "session.context_budget_tokens": "Context budget",
   "memory.user_max_chars": "User memory",
   "memory.memory_max_chars": "Assistant memory",
+  "look.countdown_s": "Countdown",
   "tool_loading.promote_min_sessions": "Promote after",
   "tool_loading.promote_window": "Promotion window",
   "tool_loading.promote_max_tools": "Max promoted tools",
@@ -519,6 +521,7 @@ const SUFFIXES = {
   "tts.speed": "x",
   "memory.user_max_chars": "chars",
   "memory.memory_max_chars": "chars",
+  "look.countdown_s": "seconds",
   "tool_loading.promote_min_sessions": "sessions",
   "tool_loading.promote_window": "sessions",
   "tool_loading.promote_max_tools": "tools",

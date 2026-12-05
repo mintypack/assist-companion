@@ -829,6 +829,14 @@ async def test_runtime_starts_and_stops_scheduler(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_runtime_look_countdown_from_config(tmp_path):
+    paths = write_paths(tmp_path, config_text=VALID + "look:\n  countdown_s: 7\n")
+    rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
+    assert rt.look is not None and rt.look.countdown_s == 7
+    await rt.stop()
+
+
+@pytest.mark.anyio
 async def test_runtime_starts_and_stops_retention_task(tmp_path):
     paths = write_paths(tmp_path, config_text=VALID)
     rt = await Runtime.start(paths, llm_factory=lambda c, s: FakeLLM([]))
@@ -1447,7 +1455,7 @@ def look_call() -> list[Any]:
     return [Completion("", [ToolCall("t1", "look", "{}")])]
 
 
-LOOK = {"type": "look", "id": "l1", "countdown_s": 3, "camera": "front", "timeout_s": 30}
+LOOK = {"type": "look", "id": "l1", "countdown_s": 5, "camera": "front", "timeout_s": 30}
 
 
 @pytest.mark.anyio

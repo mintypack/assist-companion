@@ -164,6 +164,15 @@ class MemoryConfig(_Strict):
     memory_max_chars: int = Field(default=6000, gt=0, description="Character cap for MEMORY.md.")
 
 
+class LookConfig(_Strict):
+    countdown_s: int = Field(
+        default=5,
+        ge=1,
+        le=10,
+        description="Seconds the tablet counts down before the look tool takes its photo.",
+    )
+
+
 class ToolLoadingConfig(_Strict):
     promote_min_sessions: int = Field(
         default=3,
@@ -444,6 +453,7 @@ class Config(_Strict):
     )
     session: SessionConfig = Field(default_factory=SessionConfig, description="Session limits.")
     memory: MemoryConfig = Field(default_factory=MemoryConfig, description="Memory file caps.")
+    look: LookConfig = Field(default_factory=LookConfig, description="Camera look tool.")
     tool_loading: ToolLoadingConfig = Field(
         default_factory=ToolLoadingConfig, description="Rules for promoting deferred tools."
     )

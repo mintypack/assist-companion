@@ -211,6 +211,7 @@ def test_defaults_for_omitted_sections():
     assert cfg.session.context_budget_tokens == 100000
     assert cfg.memory.user_max_chars == 4000
     assert cfg.memory.memory_max_chars == 6000
+    assert cfg.look.countdown_s == 5
     assert cfg.tool_loading.promote_max_tools == 10
     assert cfg.mcp_servers == {}
     assert cfg.character == "default"
@@ -251,6 +252,8 @@ def test_zero_idle_timeout_rejected():
         ("session", "context_budget_tokens", 0, False),
         ("memory", "user_max_chars", 0, False),
         ("memory", "memory_max_chars", 0, False),
+        ("look", "countdown_s", 0, False),
+        ("look", "countdown_s", 1, True),
         ("tool_loading", "promote_min_sessions", 0, True),
         ("tool_loading", "promote_window", 0, True),
         ("tool_loading", "promote_max_tools", 0, True),
@@ -266,6 +269,12 @@ def test_integer_lower_bounds(section, field, value, ok):
     else:
         with pytest.raises(ConfigError, match=rf"{section}\.{field}: "):
             parse_config(text)
+
+
+def test_look_countdown_upper_bound():
+    assert parse_config(minimal(extra={"look": {"countdown_s": 10}})).look.countdown_s == 10
+    with pytest.raises(ConfigError, match=r"look\.countdown_s: "):
+        parse_config(minimal(extra={"look": {"countdown_s": 11}}))
 
 
 def test_unknown_field_rejected():
