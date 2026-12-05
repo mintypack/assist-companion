@@ -121,6 +121,13 @@ fun fitLongestSide(width: Int, height: Int, maxSide: Int): Pair<Int, Int> {
     return scaledWidth to scaledHeight
 }
 
+/**
+ * The shape (width to height) of the page's preview box for a screen of this size: 3:4 when the
+ * screen is not wider than tall, like the page's CSS portrait rule, otherwise 4:3.
+ */
+fun boxAspect(screenWidth: Int, screenHeight: Int): Pair<Int, Int> =
+    if (screenWidth <= screenHeight) 3 to 4 else 4 to 3
+
 /** A part of a photo, in pixels. */
 data class PhotoCrop(val x: Int, val y: Int, val width: Int, val height: Int)
 

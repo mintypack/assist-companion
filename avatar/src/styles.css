@@ -2012,6 +2012,12 @@ button:disabled {
   background: var(--surface);
 }
 
+@media (orientation: portrait) {
+  .look-preview {
+    width: min(510px, 60vw, calc(55vh * 3 / 4));
+    aspect-ratio: 3 / 4;
+  }
+}
 .look.captured .look-preview {
   border-color: var(--border);
 }

@@ -134,6 +134,13 @@ class LookLogicTest {
     }
 
     @Test
+    fun boxAspectIsPortraitWhenTheScreenIsNotWider() {
+        assertEquals(3 to 4, boxAspect(1200, 1920))
+        assertEquals(3 to 4, boxAspect(1000, 1000))
+        assertEquals(4 to 3, boxAspect(1920, 1200))
+    }
+
+    @Test
     fun photoCropAppliesTheViewPortCropToAFullFrame() {
         assertEquals(PhotoCrop(0, 120, 1280, 720), photoCrop(1280, 960, 1280, 960, 0, 120, 1280, 840))
     }

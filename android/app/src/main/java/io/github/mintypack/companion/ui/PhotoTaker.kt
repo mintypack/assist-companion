@@ -34,6 +34,7 @@ import io.github.mintypack.companion.service.LookRect
 import io.github.mintypack.companion.service.LookRequest
 import io.github.mintypack.companion.service.Photo
 import io.github.mintypack.companion.service.PhotoCrop
+import io.github.mintypack.companion.service.boxAspect
 import io.github.mintypack.companion.service.failedLook
 import io.github.mintypack.companion.service.fitLongestSide
 import io.github.mintypack.companion.service.otherCamera
@@ -188,7 +189,7 @@ class PhotoTaker(
         val group = UseCaseGroup.Builder()
             .addUseCase(previewCase)
             .addUseCase(capture)
-            .setViewPort(ViewPort.Builder(BOX_ASPECT, rotation).build())
+            .setViewPort(ViewPort.Builder(boxRatio(), rotation).build())
             .build()
         try {
             provider.bindToLifecycle(current, selector, group)
@@ -206,6 +207,13 @@ class PhotoTaker(
         val id = current.request.id
         current.toPage(BridgeEnvelope.lookState(id, camera, current.request.countdownS, switchMs(current, otherCamera(camera))))
         main.postDelayed(current.countdownOver, current.request.countdownS * 1_000L)
+    }
+
+    /** The shape of the page's preview box on the screen as it is now. */
+    private fun boxRatio(): Rational {
+        val metrics = context.resources.displayMetrics
+        val (width, height) = boxAspect(metrics.widthPixels, metrics.heightPixels)
+        return Rational(width, height)
     }
 
     private fun capture(current: Look) {
@@ -315,9 +323,6 @@ class PhotoTaker(
 
         // How long the last preview frame stays on screen after the photo
         const val FREEZE_MS = 1_500L
-
-        // The shape of the page's preview box
-        val BOX_ASPECT = Rational(4, 3)
 
         // A little above the size sent, so the decoded photo stays small
         val RESOLUTION: ResolutionSelector = ResolutionSelector.Builder()
