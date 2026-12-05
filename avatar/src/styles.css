@@ -1976,7 +1976,6 @@ button:disabled {
 .look[hidden],
 .look-count[hidden],
 .look-sent[hidden],
-.look-buttons[hidden],
 .look-switch[hidden] {
   display: none;
 }
@@ -2063,6 +2062,11 @@ button:disabled {
   display: flex;
   gap: 14px;
   pointer-events: auto;
+}
+
+/* Keeps the row's space after the photo, so the box stays under the frozen frame */
+.look.captured .look-buttons {
+  visibility: hidden;
 }
 
 .look-switch,

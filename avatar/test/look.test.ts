@@ -114,8 +114,19 @@ describe("LookOverlay", () => {
     expect(look.element.classList.contains("captured")).toBe(true);
     expect(look.element.classList.contains("counting")).toBe(false);
     expect(find(".look-sent")?.hidden).toBe(false);
-    expect(find(".look-buttons")?.hidden).toBe(true);
+    // The row keeps its space (hidden by CSS visibility), so the preview box does not move under
+    // the frozen frame
+    expect(find(".look-buttons")?.hidden).toBe(false);
     expect(count()).toBe("");
+  });
+
+  it("abort_cancels_the_running_look_and_clears", () => {
+    look.update(state());
+    look.abort();
+    expect(actions.cancel).toHaveBeenCalledWith("l1");
+    expect(look.element.hidden).toBe(true);
+    look.abort();
+    expect(actions.cancel).toHaveBeenCalledTimes(1);
   });
 
   it("look_end_clears", () => {

@@ -474,12 +474,21 @@ describe("Stage look overlay", () => {
     expect(look().hidden).toBe(true);
   });
 
-  it("clears the look on idle and on disconnect", () => {
+  it("keeps the look on idle, since the app ends it", () => {
     stage.lookEvent(started);
     stage.handle({ type: "state", state: "idle" });
-    expect(look().hidden).toBe(true);
+    expect(look().hidden).toBe(false);
+  });
+
+  it("cancels the look in the app on disconnect", () => {
+    host.replaceChildren();
+    const cancelled: string[] = [];
+    stage = new Stage(host, info, settings, {
+      look: { rect: () => {}, switch: () => {}, cancel: (id) => cancelled.push(id) },
+    });
     stage.lookEvent(started);
     stage.disconnected();
+    expect(cancelled).toEqual(["l1"]);
     expect(look().hidden).toBe(true);
   });
 

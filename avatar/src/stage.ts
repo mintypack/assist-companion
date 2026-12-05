@@ -140,7 +140,6 @@ export class Stage {
           this.newTurn();
         }
         this.server = m.state;
-        if (m.state === "idle") this.look.clear();
         break;
       case "tool":
         if (m.status === "start") this.effects.setTool(m.name);
@@ -194,7 +193,7 @@ export class Stage {
     this.reminders.disconnected();
     this.music.disconnected();
     this.quiet.disconnected();
-    this.look.clear();
+    this.look.abort();
     this.stopPlayback();
     this.server = "idle";
     this.updateVisual();

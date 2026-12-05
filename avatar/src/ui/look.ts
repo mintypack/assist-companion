@@ -78,6 +78,12 @@ export class LookOverlay {
     else this.clear();
   }
 
+  // Asks the app to stop the running look, for when the page can no longer show it, then clears.
+  abort(): void {
+    if (this.currentId !== null) this.actions.cancel(this.currentId);
+    this.clear();
+  }
+
   clear(): void {
     if (this.currentId !== null) window.removeEventListener("resize", this.onResize);
     this.currentId = null;
@@ -104,7 +110,6 @@ export class LookOverlay {
     this.chip.textContent = CHIPS[camera];
     this.camera.textContent = LABELS[camera];
     this.switchButton.textContent = SWITCH_LABELS[camera];
-    this.buttons.hidden = false;
     this.sent.hidden = true;
     this.switchButton.hidden = switchMs <= 0;
     if (switchMs > 0) {
@@ -130,7 +135,6 @@ export class LookOverlay {
     this.renderCount();
     this.element.classList.remove("counting");
     this.element.classList.add("captured");
-    this.buttons.hidden = true;
     this.sent.hidden = false;
   }
 
