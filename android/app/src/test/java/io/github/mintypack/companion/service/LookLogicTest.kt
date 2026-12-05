@@ -10,11 +10,44 @@ import org.junit.Test
 
 class LookLogicTest {
     @Test
-    fun parsesLook() {
+    fun parsesLookWithCameraAndTimeout() {
         assertEquals(
-            LookRequest("l1", 3),
-            parseLook("""{"type":"look","id":"l1","countdown_s":3}"""),
+            LookRequest("l1", 3, "back", 30),
+            parseLook("""{"type":"look","id":"l1","countdown_s":3,"camera":"back","timeout_s":30}"""),
         )
+    }
+
+    @Test
+    fun parseLookDefaults() {
+        assertEquals(
+            LookRequest("l1", 3, "front", 15),
+            parseLook("""{"type":"look","id":"l1","countdown_s":3,"camera":"side"}"""),
+        )
+        assertEquals(
+            LookRequest("l1", 3, "front", 1),
+            parseLook("""{"type":"look","id":"l1","countdown_s":3,"timeout_s":0}"""),
+        )
+    }
+
+    @Test
+    fun otherCameraFlips() {
+        assertEquals("back", otherCamera("front"))
+        assertEquals("front", otherCamera("back"))
+    }
+
+    @Test
+    fun fallsBackToTheOtherCamera() {
+        assertEquals("front", startCamera("back", hasFront = true, hasBack = false))
+        assertEquals("back", startCamera("back", hasFront = true, hasBack = true))
+        assertEquals("back", startCamera("front", hasFront = false, hasBack = true))
+        assertNull(startCamera("front", hasFront = false, hasBack = false))
+    }
+
+    @Test
+    fun switchWindowNeverNegative() {
+        assertEquals(22_000L, switchWindowMs(nowMs = 0, deadlineMs = 30_000, countdownS = 3))
+        assertEquals(0L, switchWindowMs(nowMs = 25_000, deadlineMs = 30_000, countdownS = 3))
+        assertEquals(0L, switchWindowMs(nowMs = 40_000, deadlineMs = 30_000, countdownS = 3))
     }
 
     @Test
@@ -112,10 +145,14 @@ class LookLogicTest {
     }
 
     @Test
-    fun failedLookHasAnErrorPerCamera() {
-        assertEquals(
-            listOf("front" to "camera is off", "back" to "camera is off"),
-            failedLook("camera is off"),
-        )
+    fun failedLookHasOneErrorForTheCamera() {
+        assertEquals(listOf("back" to "camera is off"), failedLook("back", "camera is off"))
+    }
+
+    @Test
+    fun ownerCancelIsAnError() {
+        val json = JSONObject(lookResultJson("l1", emptyList(), failedLook("front", CANCELLED_BY_OWNER)))
+        val error = json.getJSONArray("errors").getJSONObject(0)
+        assertEquals("cancelled by the owner", error.getString("message"))
     }
 }

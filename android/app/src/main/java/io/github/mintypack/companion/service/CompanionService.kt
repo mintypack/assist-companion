@@ -421,6 +421,7 @@ class CompanionService : Service() {
                 toPage(BridgeEnvelope.settings(settings, cameraPermission))
             }
             PageAction.Ready -> onPageReady()
+            is PageAction.LookRect, is PageAction.LookSwitch, is PageAction.LookCancel -> Unit
         }
     }
 
@@ -517,7 +518,7 @@ class CompanionService : Service() {
         updateCamera()
         if (!cameraUsable) {
             val reason = if (settings.camera) "camera permission is off" else "camera is off"
-            finishLook(request.id, emptyList(), failedLook(reason))
+            finishLook(request.id, emptyList(), failedLook(request.camera, reason))
             return
         }
         // The countdown on the page must be seen, so the stage comes up and the screen turns on
@@ -540,7 +541,7 @@ class CompanionService : Service() {
             return
         }
         if (now() - startedMs >= STAGE_WAIT_MS) {
-            finishLook(request.id, emptyList(), failedLook("the stage did not come to the front"))
+            finishLook(request.id, emptyList(), failedLook(request.camera, "the stage did not come to the front"))
             return
         }
         val retry = Runnable { waitForStage(request, startedMs) }

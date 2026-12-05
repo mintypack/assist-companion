@@ -12,15 +12,43 @@ private const val MAX_JPEG_BYTES = 2_000_000
 // The longest countdown the app runs, whatever the backend asks for
 private const val MAX_COUNTDOWN_S = 10
 
-data class LookRequest(val id: String, val countdownS: Int)
+// How long the backend waits when its look message does not say
+private const val DEFAULT_TIMEOUT_S = 15
+
+// Time kept free after the last countdown for the capture and the result to reach the backend
+private const val LOOK_MARGIN_MS = 5_000L
+
+/** The error message of a look the owner cancelled; the backend tells the model so. */
+const val CANCELLED_BY_OWNER = "cancelled by the owner"
+
+data class LookRequest(val id: String, val countdownS: Int, val camera: String, val timeoutS: Int)
+
+/** Where the page wants the camera preview, in CSS pixels of the page. */
+data class LookRect(val x: Double, val y: Double, val width: Double, val height: Double)
 
 data class Photo(val camera: String, val jpeg: ByteArray)
 
 /** The cameras a look uses, in the order it takes them. */
 val LOOK_CAMERAS = listOf("front", "back")
 
-/** One error entry per camera, for a look that could not take any photo. */
-fun failedLook(message: String): List<Pair<String, String>> = LOOK_CAMERAS.map { it to message }
+/** The error list of a look that took no photo with [camera]. */
+fun failedLook(camera: String, message: String): List<Pair<String, String>> = listOf(camera to message)
+
+fun otherCamera(camera: String): String = if (camera == "front") "back" else "front"
+
+/** The camera a look starts with: the requested one if present, else the other, else null. */
+fun startCamera(requested: String, hasFront: Boolean, hasBack: Boolean): String? {
+    fun present(camera: String) = if (camera == "front") hasFront else hasBack
+    return when {
+        present(requested) -> requested
+        present(otherCamera(requested)) -> otherCamera(requested)
+        else -> null
+    }
+}
+
+/** How long from [nowMs] a switch may still start a full countdown before the backend's deadline. */
+fun switchWindowMs(nowMs: Long, deadlineMs: Long, countdownS: Int): Long =
+    maxOf(0L, deadlineMs - nowMs - countdownS * 1_000L - LOOK_MARGIN_MS)
 
 /** Returns the request for a `look` message, or null for another type, a blank id or malformed JSON. */
 fun parseLook(json: String): LookRequest? {
@@ -28,7 +56,9 @@ fun parseLook(json: String): LookRequest? {
     if (obj.opt("type") != "look") return null
     val id = obj.opt("id") as? String
     if (id.isNullOrBlank()) return null
-    return LookRequest(id, obj.optInt("countdown_s", 0))
+    val camera = if (obj.opt("camera") == "back") "back" else "front"
+    val timeoutS = maxOf(1, obj.optInt("timeout_s", DEFAULT_TIMEOUT_S))
+    return LookRequest(id, obj.optInt("countdown_s", 0), camera, timeoutS)
 }
 
 /** Returns the id of a `look_cancel` message, or null for another type, a blank id or malformed JSON. */

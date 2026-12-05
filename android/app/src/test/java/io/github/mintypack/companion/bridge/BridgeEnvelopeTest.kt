@@ -1,6 +1,6 @@
 package io.github.mintypack.companion.bridge
 
-import io.github.mintypack.companion.service.Photo
+import io.github.mintypack.companion.service.LookRect
 import io.github.mintypack.companion.settings.Sensitivity
 import io.github.mintypack.companion.settings.TabletSettings
 import org.json.JSONObject
@@ -120,14 +120,41 @@ class BridgeEnvelopeTest {
     }
 
     @Test
-    fun lookPhotosCarriesBase64Photos() {
-        val json = JSONObject(
-            BridgeEnvelope.lookPhotos("l1", listOf(Photo("front", byteArrayOf(1, 2, 3)))),
+    fun parsesLookRect() {
+        assertEquals(
+            PageMessage.LookRect("l1", LookRect(10.0, 20.5, 680.0, 510.0)),
+            BridgeEnvelope.parsePage("""{"kind":"look_rect","id":"l1","x":10,"y":20.5,"width":680,"height":510}"""),
         )
-        assertEquals("look_photos", json.getString("kind"))
+    }
+
+    @Test
+    fun lookRectNeedsEveryNumberAndAnId() {
+        assertNull(BridgeEnvelope.parsePage("""{"kind":"look_rect","id":"l1","x":10,"y":20,"width":680}"""))
+        assertNull(BridgeEnvelope.parsePage("""{"kind":"look_rect","id":"l1","x":"a","y":20,"width":680,"height":5}"""))
+        assertNull(BridgeEnvelope.parsePage("""{"kind":"look_rect","id":" ","x":1,"y":2,"width":3,"height":4}"""))
+    }
+
+    @Test
+    fun parsesLookSwitchAndCancel() {
+        assertEquals(PageMessage.LookSwitch("l1"), BridgeEnvelope.parsePage("""{"kind":"look_switch","id":"l1"}"""))
+        assertEquals(PageMessage.LookCancel("l1"), BridgeEnvelope.parsePage("""{"kind":"look_cancel","id":"l1"}"""))
+        assertNull(BridgeEnvelope.parsePage("""{"kind":"look_switch"}"""))
+        assertNull(BridgeEnvelope.parsePage("""{"kind":"look_cancel","id":""}"""))
+    }
+
+    @Test
+    fun lookStateCarriesCameraCountdownAndSwitchWindow() {
+        val json = JSONObject(BridgeEnvelope.lookState("l1", "front", 3, 22_000))
+        assertEquals("look_state", json.getString("kind"))
         assertEquals("l1", json.getString("id"))
-        val photo = json.getJSONArray("photos").getJSONObject(0)
-        assertEquals("front", photo.getString("camera"))
-        assertEquals("AQID", photo.getString("jpeg"))
+        assertEquals("front", json.getString("camera"))
+        assertEquals(3, json.getInt("countdown_s"))
+        assertEquals(22_000L, json.getLong("switch_ms"))
+    }
+
+    @Test
+    fun lookCapturedAndEnd() {
+        assertEquals("""{"kind":"look_captured","id":"l1"}""", BridgeEnvelope.lookCaptured("l1"))
+        assertEquals("""{"kind":"look_end","id":"l1"}""", BridgeEnvelope.lookEnd("l1"))
     }
 }

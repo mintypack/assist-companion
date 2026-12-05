@@ -97,6 +97,9 @@ sealed interface PageAction {
     data class Device(val name: String) : PageAction
     data class Save(val settings: TabletSettings) : PageAction
     data object Ready : PageAction
+    data class LookRect(val id: String, val rect: io.github.mintypack.companion.service.LookRect) : PageAction
+    data class LookSwitch(val id: String) : PageAction
+    data class LookCancel(val id: String) : PageAction
 }
 
 /**
@@ -121,6 +124,9 @@ fun pageAction(json: String, current: TabletSettings): PageAction? {
         }
         PageMessage.Ready -> PageAction.Ready
         PageMessage.Wake -> PageAction.Loop(LoopEvent.WakeWord)
+        is PageMessage.LookRect -> PageAction.LookRect(message.id, message.rect)
+        is PageMessage.LookSwitch -> PageAction.LookSwitch(message.id)
+        is PageMessage.LookCancel -> PageAction.LookCancel(message.id)
     }
 }
 

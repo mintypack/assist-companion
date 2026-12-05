@@ -107,7 +107,7 @@ class StageActivity : Activity() {
             main.post {
                 val taker = photoTaker
                 if (taker == null || isDestroyed) {
-                    done(emptyList(), failedLook("the stage was closed"))
+                    done(emptyList(), failedLook(request.camera, "the stage was closed"))
                 } else {
                     taker.take(request, done)
                 }

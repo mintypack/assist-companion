@@ -101,6 +101,16 @@ class ServiceLogicTest {
     }
 
     @Test
+    fun lookControlsFromThePage() {
+        assertEquals(
+            PageAction.LookRect("l1", LookRect(1.0, 2.0, 3.0, 4.0)),
+            pageAction("""{"kind":"look_rect","id":"l1","x":1,"y":2,"width":3,"height":4}""", current),
+        )
+        assertEquals(PageAction.LookSwitch("l1"), pageAction("""{"kind":"look_switch","id":"l1"}""", current))
+        assertEquals(PageAction.LookCancel("l1"), pageAction("""{"kind":"look_cancel","id":"l1"}""", current))
+    }
+
+    @Test
     fun playbackEventsMapToLoopEvents() {
         assertEquals(
             PageAction.Loop(LoopEvent.PlaybackStarted),
