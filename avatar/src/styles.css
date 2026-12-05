@@ -1965,11 +1965,19 @@ button:disabled {
   position: absolute;
   inset: 0;
   z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
   pointer-events: none;
 }
 
 .look[hidden],
-.look-count[hidden] {
+.look-count[hidden],
+.look-sent[hidden],
+.look-buttons[hidden],
+.look-switch[hidden] {
   display: none;
 }
 
@@ -1977,15 +1985,11 @@ button:disabled {
   box-shadow: inset 0 0 90px 10px var(--accent);
 }
 
-.look-chip,
-.look-count {
+.look-chip {
   position: absolute;
+  top: 6%;
   left: 50%;
   transform: translateX(-50%);
-}
-
-.look-chip {
-  top: 6%;
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--surface);
@@ -1995,51 +1999,91 @@ button:disabled {
   white-space: nowrap;
 }
 
-.look.photos .look-chip {
-  display: none;
+/* The box the app's live camera image covers; the page draws nothing inside it. */
+.look-frame {
+  position: relative;
+}
+
+.look-preview {
+  width: min(680px, 60vw, calc(60vh * 4 / 3));
+  aspect-ratio: 4 / 3;
+  box-sizing: border-box;
+  border-radius: 16px;
+  border: 2px solid var(--accent);
+  background: var(--surface);
+}
+
+.look.captured .look-preview {
+  border-color: var(--border);
+}
+
+.look-camera {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .look-count {
-  top: calc(6% + 52px);
+  position: absolute;
+  top: 0;
+  left: calc(100% + 16px);
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 96px;
-  height: 96px;
+  width: 88px;
+  height: 88px;
   box-sizing: border-box;
   border-radius: 50%;
   background: var(--surface);
   border: 6px solid var(--accent);
   color: var(--fg);
-  font-size: 48px;
-  font-variant-numeric: tabular-nums;
+  font-size: 44px;
+  font-weight: 600;
 }
 
-.look-thumbs {
+.look-sent {
   position: absolute;
-  right: 20px;
-  bottom: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.look-thumb {
-  margin: 0;
-  text-align: center;
-}
-
-.look-thumb-img {
-  display: block;
-  width: 96px;
-  height: 60px;
-  object-fit: cover;
-  border-radius: 8px;
+  top: calc(100% + 18px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 22px;
+  border-radius: 999px;
+  background: var(--surface);
   border: 1px solid var(--border);
+  color: var(--fg);
+  font-size: 20px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.look-thumb figcaption {
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 12px;
+.look-buttons {
+  display: flex;
+  gap: 14px;
+  pointer-events: auto;
+}
+
+.look-switch,
+.look-cancel {
+  min-height: 48px;
+  padding: 0 22px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.look-switch {
+  background: var(--accent);
+  color: var(--bg);
+  border: none;
+}
+
+.look-cancel {
+  background: transparent;
+  color: var(--fg);
+  border: 1px solid var(--border);
 }

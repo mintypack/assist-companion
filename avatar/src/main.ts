@@ -94,8 +94,16 @@ async function boot(): Promise<void> {
   applyTheme(settings.theme);
 
   const frame = el("div", { class: "stage-frame" });
-  // The transport is set up below; Done and Snooze only fire once the page is running.
-  const stage = new Stage(frame, info, settings, { send: (m) => transport.send(m) });
+  // The transport and the app bridge are set up below; Done, Snooze and the look buttons only
+  // fire once the page is running.
+  const stage = new Stage(frame, info, settings, {
+    send: (m) => transport.send(m),
+    look: {
+      rect: (id, rect) => app?.lookRect(id, rect),
+      switch: (id) => app?.lookSwitch(id),
+      cancel: (id) => app?.lookCancel(id),
+    },
+  });
   const resumeAudio = () => void stage.resumeAudio();
   let panel: DesktopPanel | null = null;
   const connection = el("div", { class: "connection", text: "connecting" });
@@ -134,7 +142,7 @@ async function boot(): Promise<void> {
       ...handlers,
       device: settings.device,
       onMicLevel: (level) => stage.setMicLevel(level),
-      onLookPhotos: (id, photos) => stage.lookPhotos(id, photos),
+      onLook: (event) => stage.lookEvent(event),
       onSettings: (next) => {
         if (JSON.stringify(next) === JSON.stringify(tablet)) return;
         tablet = next;

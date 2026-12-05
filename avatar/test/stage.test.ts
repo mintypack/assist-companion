@@ -464,27 +464,33 @@ describe("Stage ring pause", () => {
 
 describe("Stage look overlay", () => {
   const look = () => host.querySelector(".look") as HTMLElement;
-  const photos = [{ camera: "front" as const, jpeg: "QUJD" }];
+  const started = { kind: "state", id: "l1", camera: "front", countdownS: 3, switchMs: 0 } as const;
 
-  it("counts down on look and clears on look_cancel", () => {
-    stage.handle({ type: "look", id: "l1", countdown_s: 3 });
+  it("counts down on look_state and clears on look_end", () => {
+    stage.lookEvent(started);
     expect(look().hidden).toBe(false);
     expect(look().querySelector(".look-count")?.textContent).toBe("3");
-    stage.handle({ type: "look_cancel", id: "l1" });
+    stage.lookEvent({ kind: "end", id: "l1" });
     expect(look().hidden).toBe(true);
   });
 
-  it("ignores a look_cancel for another look", () => {
-    stage.handle({ type: "look", id: "b", countdown_s: 3 });
-    stage.handle({ type: "look_cancel", id: "a" });
-    expect(look().hidden).toBe(false);
-  });
-
-  it("shows the photos and clears them on idle", () => {
-    stage.handle({ type: "look", id: "l1", countdown_s: 3 });
-    stage.lookPhotos("l1", photos);
-    expect(look().querySelectorAll("img").length).toBe(1);
+  it("clears the look on idle and on disconnect", () => {
+    stage.lookEvent(started);
     stage.handle({ type: "state", state: "idle" });
     expect(look().hidden).toBe(true);
+    stage.lookEvent(started);
+    stage.disconnected();
+    expect(look().hidden).toBe(true);
+  });
+
+  it("sends look controls through the stage options", () => {
+    host.replaceChildren();
+    const switched: string[] = [];
+    stage = new Stage(host, info, settings, {
+      look: { rect: () => {}, switch: (id) => switched.push(id), cancel: () => {} },
+    });
+    stage.lookEvent({ ...started, switchMs: 5000 });
+    (look().querySelector(".look-switch") as HTMLButtonElement).click();
+    expect(switched).toEqual(["l1"]);
   });
 });

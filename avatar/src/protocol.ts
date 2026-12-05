@@ -233,19 +233,6 @@ export interface QuietMessage {
   until: string | null;
 }
 
-// The app is about to take photos: the page counts down so the owner can hold something up.
-export interface LookMessage {
-  type: "look";
-  id: string;
-  countdown_s: number;
-}
-
-// The look was cancelled or timed out; the page drops the countdown.
-export interface LookCancel {
-  type: "look_cancel";
-  id: string;
-}
-
 // A reminder card is shown without speech; only the Android app acts on it.
 export interface ShowStageMessage {
   type: "show_stage";
@@ -269,8 +256,6 @@ export type ServerMessage =
   | CharacterMessage
   | MediaMessage
   | QuietMessage
-  | LookMessage
-  | LookCancel
   | ShowStageMessage;
 
 export interface Framing {

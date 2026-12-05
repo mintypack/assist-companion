@@ -1,124 +1,142 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LookOverlay } from "../src/ui/look";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import type { LookEvent } from "../src/bridge";
+import { type LookActions, LookOverlay } from "../src/ui/look";
 
 let look: LookOverlay;
+let actions: {
+  rect: Mock<LookActions["rect"]>;
+  switch: Mock<LookActions["switch"]>;
+  cancel: Mock<LookActions["cancel"]>;
+};
 
-const PHOTOS = [
-  { camera: "front" as const, jpeg: "RlJPTlQ=" },
-  { camera: "back" as const, jpeg: "QkFDSw==" },
-];
+function state(over: Partial<Extract<LookEvent, { kind: "state" }>> = {}): LookEvent {
+  return { kind: "state", id: "l1", camera: "front", countdownS: 3, switchMs: 10_000, ...over };
+}
+
+function find(selector: string): HTMLElement | null {
+  return look.element.querySelector(selector);
+}
 
 function count(): string {
-  return look.element.querySelector(".look-count")?.textContent ?? "";
+  return find(".look-count")?.textContent ?? "";
+}
+
+function switchButton(): HTMLButtonElement {
+  return find(".look-switch") as HTMLButtonElement;
 }
 
 beforeEach(() => {
   vi.useFakeTimers();
-  look = new LookOverlay();
+  actions = {
+    rect: vi.fn<LookActions["rect"]>(),
+    switch: vi.fn<LookActions["switch"]>(),
+    cancel: vi.fn<LookActions["cancel"]>(),
+  };
+  look = new LookOverlay(actions);
+  document.body.append(look.element);
 });
 
 afterEach(() => {
+  look.element.remove();
   vi.useRealTimers();
 });
 
 describe("LookOverlay", () => {
-  it("starts_countdown_and_ticks", () => {
+  it("state_shows_preview_box_chip_and_countdown", () => {
     expect(look.element.hidden).toBe(true);
-    look.start("l1", 3);
+    look.update(state());
     expect(look.element.hidden).toBe(false);
     expect(look.element.classList.contains("counting")).toBe(true);
     expect(look.element.textContent).toContain("Hold it up to the camera");
+    expect(find(".look-camera")?.textContent).toBe("Front camera");
+    expect(find(".look-preview")).not.toBeNull();
     expect(count()).toBe("3");
     vi.advanceTimersByTime(1000);
     expect(count()).toBe("2");
-    vi.advanceTimersByTime(1000);
+    vi.advanceTimersByTime(2000);
+    expect(count()).toBe("");
+  });
+
+  it("back_camera_has_its_own_chip_and_label", () => {
+    look.update(state({ camera: "back" }));
+    expect(look.element.textContent).toContain("Point the back of the tablet at it");
+    expect(find(".look-camera")?.textContent).toBe("Back camera");
+    expect(switchButton().textContent).toBe("Switch to front camera");
+  });
+
+  it("reports_rect_on_state_and_again_on_resize", () => {
+    look.update(state());
+    expect(actions.rect).toHaveBeenCalledTimes(1);
+    const call = actions.rect.mock.calls[0];
+    expect(call?.[0]).toBe("l1");
+    expect(Object.keys(call?.[1] ?? {}).sort()).toEqual(["height", "width", "x", "y"]);
+    window.dispatchEvent(new Event("resize"));
+    expect(actions.rect).toHaveBeenCalledTimes(2);
+    look.clear();
+    window.dispatchEvent(new Event("resize"));
+    expect(actions.rect).toHaveBeenCalledTimes(2);
+  });
+
+  it("switch_shown_until_switch_ms_then_hidden", () => {
+    look.update(state({ switchMs: 5_000 }));
+    expect(switchButton().hidden).toBe(false);
+    expect(switchButton().textContent).toBe("Switch to back camera");
+    switchButton().click();
+    expect(actions.switch).toHaveBeenCalledWith("l1");
+    vi.advanceTimersByTime(5_000);
+    expect(switchButton().hidden).toBe(true);
+  });
+
+  it("switch_never_shown_when_switch_ms_is_zero", () => {
+    look.update(state({ switchMs: 0 }));
+    expect(switchButton().hidden).toBe(true);
+  });
+
+  it("new_state_restarts_countdown", () => {
+    look.update(state());
+    vi.advanceTimersByTime(2000);
     expect(count()).toBe("1");
-    vi.advanceTimersByTime(1000);
-    expect(count()).toBe("");
-    expect(look.element.classList.contains("counting")).toBe(true);
-    look.showPhotos("l1", PHOTOS);
-    expect(look.element.classList.contains("counting")).toBe(false);
-  });
-
-  it("keeps_glow_until_cancel_after_countdown", () => {
-    look.start("l1", 1);
-    vi.advanceTimersByTime(1000);
-    expect(look.element.classList.contains("counting")).toBe(true);
-    look.cancel("l1");
-    expect(look.element.classList.contains("counting")).toBe(false);
-  });
-
-  it("clears_after_20_seconds_without_photos", () => {
-    look.start("l1", 3);
-    vi.advanceTimersByTime(19_999);
-    expect(look.element.hidden).toBe(false);
-    vi.advanceTimersByTime(1);
-    expect(look.element.hidden).toBe(true);
-    expect(look.element.classList.contains("counting")).toBe(false);
-  });
-
-  it("shows_thumbnails_with_labels", () => {
-    look.start("l1", 3);
-    look.showPhotos("l1", PHOTOS);
-    expect(look.element.hidden).toBe(false);
-    expect(look.element.classList.contains("counting")).toBe(false);
-    const imgs = Array.from(look.element.querySelectorAll("img"));
-    expect(imgs.map((i) => i.getAttribute("src"))).toEqual([
-      "data:image/jpeg;base64,RlJPTlQ=",
-      "data:image/jpeg;base64,QkFDSw==",
-    ]);
-    const captions = Array.from(look.element.querySelectorAll("figcaption")).map(
-      (c) => c.textContent,
-    );
-    expect(captions).toEqual(["Front", "Back"]);
-    vi.advanceTimersByTime(5000);
-    expect(count()).toBe("");
-  });
-
-  it("clears_on_cancel_during_countdown", () => {
-    look.start("l1", 3);
-    look.clear();
-    expect(look.element.hidden).toBe(true);
-    vi.advanceTimersByTime(5000);
-    expect(count()).toBe("");
-    expect(look.element.hidden).toBe(true);
-  });
-
-  it("clears_after_20_seconds", () => {
-    look.start("l1", 3);
-    look.showPhotos("l1", PHOTOS);
-    vi.advanceTimersByTime(19_999);
-    expect(look.element.hidden).toBe(false);
-    vi.advanceTimersByTime(1);
-    expect(look.element.hidden).toBe(true);
-    expect(look.element.querySelectorAll("img").length).toBe(0);
-  });
-
-  it("ignores_cancel_and_photos_for_another_look", () => {
-    look.start("b", 3);
-    look.cancel("a");
-    expect(look.element.hidden).toBe(false);
-    look.showPhotos("a", PHOTOS);
-    expect(look.element.querySelectorAll("img").length).toBe(0);
+    look.update(state({ camera: "back" }));
     expect(count()).toBe("3");
-    look.cancel("b");
-    expect(look.element.hidden).toBe(true);
+    expect(find(".look-camera")?.textContent).toBe("Back camera");
   });
 
-  it("ignores_photos_after_the_look_was_cleared", () => {
-    look.start("a", 3);
-    look.clear();
-    look.showPhotos("a", PHOTOS);
-    expect(look.element.hidden).toBe(true);
+  it("cancel_button_calls_cancel", () => {
+    look.update(state());
+    (find(".look-cancel") as HTMLButtonElement).click();
+    expect(actions.cancel).toHaveBeenCalledWith("l1");
   });
 
-  it("restarts_cleanly_when_started_again", () => {
-    look.start("l1", 3);
-    look.showPhotos("l1", PHOTOS);
-    look.start("l2", 2);
-    expect(look.element.querySelectorAll("img").length).toBe(0);
-    expect(count()).toBe("2");
+  it("captured_shows_sent_and_hides_buttons", () => {
+    look.update(state());
+    look.update({ kind: "captured", id: "l1" });
+    expect(look.element.classList.contains("captured")).toBe(true);
+    expect(look.element.classList.contains("counting")).toBe(false);
+    expect(find(".look-sent")?.hidden).toBe(false);
+    expect(find(".look-buttons")?.hidden).toBe(true);
+    expect(count()).toBe("");
+  });
+
+  it("look_end_clears", () => {
+    look.update(state());
+    look.update({ kind: "end", id: "l1" });
+    expect(look.element.hidden).toBe(true);
+    expect(look.element.classList.contains("counting")).toBe(false);
+  });
+
+  it("ignores_events_for_another_look", () => {
+    look.update(state());
+    look.update({ kind: "end", id: "other" });
+    look.update({ kind: "captured", id: "other" });
+    expect(look.element.hidden).toBe(false);
+    expect(look.element.classList.contains("counting")).toBe(true);
+  });
+
+  it("clears_after_20_seconds_restarted_by_each_state", () => {
+    look.update(state());
+    vi.advanceTimersByTime(15_000);
+    look.update(state({ camera: "back" }));
     vi.advanceTimersByTime(19_999);
     expect(look.element.hidden).toBe(false);
     vi.advanceTimersByTime(1);

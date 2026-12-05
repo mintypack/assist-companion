@@ -1,5 +1,5 @@
 import { WebAudioOut } from "./audio-out";
-import type { LookPhoto } from "./bridge";
+import type { LookEvent } from "./bridge";
 import { el } from "./dom";
 import { characterArea, effectiveFraming, orientation } from "./layout";
 import { SegmentPlayer } from "./player";
@@ -18,7 +18,7 @@ import { Ring } from "./ring";
 import { Captions } from "./ui/captions";
 import { CardHost } from "./ui/cards";
 import { Effects } from "./ui/effects";
-import { LookOverlay } from "./ui/look";
+import { type LookActions, LookOverlay } from "./ui/look";
 import { MusicPanel } from "./ui/music";
 import { QuietPanel } from "./ui/quiet";
 import { ReminderBoard } from "./ui/reminders";
@@ -29,6 +29,8 @@ export interface StageOptions {
   // Sends a client message, for the alarm card's Done and Snooze, the music widget and the
   // quiet mode switch.
   send?: (message: ReminderAction | MediaAction | QuietSet) => void;
+  // Tells the Android app where the camera preview goes and about the Switch and Cancel taps.
+  look?: LookActions;
 }
 
 const TICK_MS = 1000;
@@ -44,7 +46,7 @@ export class Stage {
   private readonly reminders: ReminderBoard;
   private readonly music: MusicPanel;
   private readonly quiet: QuietPanel;
-  private readonly look = new LookOverlay();
+  private readonly look: LookOverlay;
   private readonly characterHost = el("div", { class: "character" });
   private readonly overlay = el("div", { class: "overlay" });
   private readonly cardArea = el("div", { class: "card-area" });
@@ -69,6 +71,9 @@ export class Stage {
       onDrained: () => this.onDrained(),
     });
     this.cards = new CardHost(this.cardArea, () => this.resize());
+    this.look = new LookOverlay(
+      options.look ?? { rect: () => {}, switch: () => {}, cancel: () => {} },
+    );
     host.classList.add("stage");
     this.overlay.append(this.effects.element, this.captions.element);
     this.music = new MusicPanel({ send: options.send ?? (() => {}) });
@@ -171,12 +176,6 @@ export class Stage {
         this.ring.setQuiet(m.on);
         this.quiet.update(m);
         break;
-      case "look":
-        this.look.start(m.id, m.countdown_s);
-        break;
-      case "look_cancel":
-        this.look.cancel(m.id);
-        break;
       case "stand_down":
         this.stopPlayer();
         this.server = "idle";
@@ -185,9 +184,9 @@ export class Stage {
     this.updateVisual();
   }
 
-  // The app took the photos for a look: show them as thumbnails for a moment.
-  lookPhotos(id: string, photos: LookPhoto[]): void {
-    this.look.showPhotos(id, photos);
+  // The app's camera look changed: countdown, photo taken, or ended.
+  lookEvent(event: LookEvent): void {
+    this.look.update(event);
   }
 
   // The socket dropped: no segment_end or idle will arrive for the current turn.

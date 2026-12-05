@@ -21,10 +21,21 @@ export interface TabletSettings {
   cameraPermission: "granted" | "denied" | "unasked";
 }
 
-export interface LookPhoto {
-  camera: "front" | "back";
-  // Base64 JPEG bytes.
-  jpeg: string;
+export type LookCamera = "front" | "back";
+
+// What the app tells the page about the running look. "state" comes at the start and after every
+// camera switch; Switch may be offered for switchMs from then.
+export type LookEvent =
+  | { kind: "state"; id: string; camera: LookCamera; countdownS: number; switchMs: number }
+  | { kind: "captured"; id: string }
+  | { kind: "end"; id: string };
+
+// Where the page drew the preview box, in CSS pixels.
+export interface LookRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface BridgeTransportOptions {
@@ -33,7 +44,7 @@ export interface BridgeTransportOptions {
   onStatus(status: SocketStatus): void;
   onSettings(settings: TabletSettings): void;
   onMicLevel(level: number | null): void;
-  onLookPhotos(id: string, photos: LookPhoto[]): void;
+  onLook(event: LookEvent): void;
   device: string;
 }
 
@@ -84,6 +95,18 @@ export class BridgeTransport implements Transport {
     this.post({ kind: "wake" });
   }
 
+  lookRect(id: string, rect: LookRect): void {
+    this.post({ kind: "look_rect", id, ...rect });
+  }
+
+  lookSwitch(id: string): void {
+    this.post({ kind: "look_switch", id });
+  }
+
+  lookCancel(id: string): void {
+    this.post({ kind: "look_cancel", id });
+  }
+
   playback(event: "started" | "drained"): void {
     this.post({ kind: "playback", event });
   }
@@ -128,11 +151,13 @@ export class BridgeTransport implements Transport {
           this.opts.onMicLevel(envelope.level);
         }
         break;
-      case "look_photos":
-        if (typeof envelope.id === "string" && Array.isArray(envelope.photos)) {
-          this.opts.onLookPhotos(envelope.id, envelope.photos as LookPhoto[]);
-        }
+      case "look_state":
+      case "look_captured":
+      case "look_end": {
+        const event = parseLookEvent(envelope);
+        if (event !== null) this.opts.onLook(event);
         break;
+      }
       case "settings":
         if (typeof envelope.settings === "object" && envelope.settings !== null) {
           this.settings = envelope.settings as TabletSettings;
@@ -141,6 +166,17 @@ export class BridgeTransport implements Transport {
         break;
     }
   }
+}
+
+function parseLookEvent(envelope: Record<string, unknown>): LookEvent | null {
+  const id = envelope.id;
+  if (typeof id !== "string") return null;
+  if (envelope.kind === "look_captured") return { kind: "captured", id };
+  if (envelope.kind === "look_end") return { kind: "end", id };
+  const { camera, countdown_s: countdownS, switch_ms: switchMs } = envelope;
+  if (camera !== "front" && camera !== "back") return null;
+  if (typeof countdownS !== "number" || typeof switchMs !== "number") return null;
+  return { kind: "state", id, camera, countdownS, switchMs };
 }
 
 function decodeBase64(data: string): ArrayBuffer | null {

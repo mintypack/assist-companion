@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BridgeTransport, findBridge, type LookPhoto, type TabletSettings } from "../src/bridge";
+import { BridgeTransport, findBridge, type LookEvent, type TabletSettings } from "../src/bridge";
 import type { ServerMessage } from "../src/protocol";
 import type { SocketStatus } from "../src/socket";
 
@@ -28,7 +28,7 @@ function setup() {
   const statuses: SocketStatus[] = [];
   const settings: TabletSettings[] = [];
   const levels: (number | null)[] = [];
-  const looks: { id: string; photos: LookPhoto[] }[] = [];
+  const looks: LookEvent[] = [];
   const transport = new BridgeTransport(
     { post: (json) => posted.push(JSON.parse(json) as Record<string, unknown>) },
     {
@@ -38,7 +38,7 @@ function setup() {
       onStatus: (s) => statuses.push(s),
       onSettings: (s) => settings.push(s),
       onMicLevel: (l) => levels.push(l),
-      onLookPhotos: (id, photos) => looks.push({ id, photos }),
+      onLook: (event) => looks.push(event),
     },
   );
   transport.connect();
@@ -119,13 +119,33 @@ describe("BridgeTransport", () => {
     ]);
   });
 
-  it("delivers look photos and ignores malformed ones", () => {
+  it("delivers look events and ignores malformed ones", () => {
     const { receive, looks } = setup();
-    const photos = [{ camera: "front", jpeg: "QUJD" }];
-    receive({ kind: "look_photos", id: "l1", photos });
-    receive({ kind: "look_photos", id: 3, photos });
-    receive({ kind: "look_photos", id: "l2", photos: "x" });
-    expect(looks).toEqual([{ id: "l1", photos }]);
+    receive({ kind: "look_state", id: "l1", camera: "back", countdown_s: 3, switch_ms: 22000 });
+    receive({ kind: "look_captured", id: "l1" });
+    receive({ kind: "look_end", id: "l1" });
+    receive({ kind: "look_state", id: "l1", camera: "side", countdown_s: 3, switch_ms: 0 });
+    receive({ kind: "look_state", id: "l1", camera: "front", countdown_s: "3", switch_ms: 0 });
+    receive({ kind: "look_state", id: 3, camera: "front", countdown_s: 3, switch_ms: 0 });
+    receive({ kind: "look_captured" });
+    receive({ kind: "look_end", id: 1 });
+    expect(looks).toEqual([
+      { kind: "state", id: "l1", camera: "back", countdownS: 3, switchMs: 22000 },
+      { kind: "captured", id: "l1" },
+      { kind: "end", id: "l1" },
+    ]);
+  });
+
+  it("posts look controls", () => {
+    const { transport, posted } = setup();
+    transport.lookRect("l1", { x: 1, y: 2, width: 3, height: 4 });
+    transport.lookSwitch("l1");
+    transport.lookCancel("l1");
+    expect(posted.slice(-3)).toEqual([
+      { kind: "look_rect", id: "l1", x: 1, y: 2, width: 3, height: 4 },
+      { kind: "look_switch", id: "l1" },
+      { kind: "look_cancel", id: "l1" },
+    ]);
   });
 
   it("saves a token over the last received settings", () => {
