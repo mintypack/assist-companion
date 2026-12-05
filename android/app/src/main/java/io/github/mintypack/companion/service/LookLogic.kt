@@ -121,6 +121,34 @@ fun fitLongestSide(width: Int, height: Int, maxSide: Int): Pair<Int, Int> {
     return scaledWidth to scaledHeight
 }
 
+/** A part of a photo, in pixels. */
+data class PhotoCrop(val x: Int, val y: Int, val width: Int, val height: Int)
+
+/**
+ * The part of a decoded photo to keep: the capture's crop rect (left, top, right, bottom in the
+ * image's pixels), kept inside the image. Null when the crop is the whole image, or when the
+ * bitmap's size differs from the image's, which means the decoder already cropped it.
+ */
+fun photoCrop(
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    imageWidth: Int,
+    imageHeight: Int,
+    left: Int,
+    top: Int,
+    right: Int,
+    bottom: Int,
+): PhotoCrop? {
+    if (bitmapWidth != imageWidth || bitmapHeight != imageHeight) return null
+    val x = left.coerceIn(0, imageWidth)
+    val y = top.coerceIn(0, imageHeight)
+    val width = right.coerceIn(x, imageWidth) - x
+    val height = bottom.coerceIn(y, imageHeight) - y
+    if (width == 0 || height == 0) return null
+    if (width == imageWidth && height == imageHeight) return null
+    return PhotoCrop(x, y, width, height)
+}
+
 private fun parseObject(json: String): JSONObject? = try {
     JSONObject(json)
 } catch (e: JSONException) {

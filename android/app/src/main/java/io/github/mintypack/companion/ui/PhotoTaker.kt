@@ -6,6 +6,7 @@ import android.graphics.Matrix
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Rational
 import android.util.Size
 import android.view.Gravity
 import android.view.View
@@ -17,6 +18,8 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -30,9 +33,11 @@ import io.github.mintypack.companion.service.CANCELLED_BY_OWNER
 import io.github.mintypack.companion.service.LookRect
 import io.github.mintypack.companion.service.LookRequest
 import io.github.mintypack.companion.service.Photo
+import io.github.mintypack.companion.service.PhotoCrop
 import io.github.mintypack.companion.service.failedLook
 import io.github.mintypack.companion.service.fitLongestSide
 import io.github.mintypack.companion.service.otherCamera
+import io.github.mintypack.companion.service.photoCrop
 import io.github.mintypack.companion.service.startCamera
 import io.github.mintypack.companion.service.switchWindowMs
 import java.io.ByteArrayOutputStream
@@ -170,13 +175,23 @@ class PhotoTaker(
         provider.unbindAll()
         current.useCase = null
         val selector = if (camera == "front") CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        val previewCase = Preview.Builder().build()
-        val capture = ImageCapture.Builder()
-            .setTargetRotation(displayRotation())
+        val rotation = displayRotation()
+        val previewCase = Preview.Builder()
+            .setTargetRotation(rotation)
             .setResolutionSelector(RESOLUTION)
             .build()
+        val capture = ImageCapture.Builder()
+            .setTargetRotation(rotation)
+            .setResolutionSelector(RESOLUTION)
+            .build()
+        // The photo is cropped to the part of the camera image the preview box shows
+        val group = UseCaseGroup.Builder()
+            .addUseCase(previewCase)
+            .addUseCase(capture)
+            .setViewPort(ViewPort.Builder(BOX_ASPECT, rotation).build())
+            .build()
         try {
-            provider.bindToLifecycle(current, selector, previewCase, capture)
+            provider.bindToLifecycle(current, selector, group)
         } catch (e: IllegalArgumentException) {
             answer(current, emptyList(), failedLook(camera, "cannot use the $camera camera"))
             end(current)
@@ -301,6 +316,9 @@ class PhotoTaker(
         // How long the last preview frame stays on screen after the photo
         const val FREEZE_MS = 1_500L
 
+        // The shape of the page's preview box
+        val BOX_ASPECT = Rational(4, 3)
+
         // A little above the size sent, so the decoded photo stays small
         val RESOLUTION: ResolutionSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
@@ -309,17 +327,25 @@ class PhotoTaker(
             )
             .build()
 
-        /** Scales the photo so its longest side is at most MAX_SIDE, turns it upright and encodes it as JPEG. */
+        /**
+         * Crops the photo to what the preview showed, scales it so its longest side is at most
+         * MAX_SIDE, turns it upright and encodes it as JPEG.
+         */
         fun encode(image: ImageProxy): ByteArray {
             val source = image.toBitmap()
             var upright: Bitmap? = null
             try {
-                val (width, height) = fitLongestSide(source.width, source.height, MAX_SIDE)
+                val rect = image.cropRect
+                val crop = photoCrop(
+                    source.width, source.height, image.width, image.height,
+                    rect.left, rect.top, rect.right, rect.bottom,
+                ) ?: PhotoCrop(0, 0, source.width, source.height)
+                val (width, height) = fitLongestSide(crop.width, crop.height, MAX_SIDE)
                 val matrix = Matrix().apply {
-                    postScale(width.toFloat() / source.width, height.toFloat() / source.height)
+                    postScale(width.toFloat() / crop.width, height.toFloat() / crop.height)
                     postRotate(image.imageInfo.rotationDegrees.toFloat())
                 }
-                upright = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+                upright = Bitmap.createBitmap(source, crop.x, crop.y, crop.width, crop.height, matrix, true)
                 val out = ByteArrayOutputStream()
                 upright.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
                 return out.toByteArray()

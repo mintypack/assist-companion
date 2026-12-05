@@ -134,6 +134,22 @@ class LookLogicTest {
     }
 
     @Test
+    fun photoCropAppliesTheViewPortCropToAFullFrame() {
+        assertEquals(PhotoCrop(0, 120, 1280, 720), photoCrop(1280, 960, 1280, 960, 0, 120, 1280, 840))
+    }
+
+    @Test
+    fun photoCropSkipsAFullFrameCropAndAnAlreadyCroppedBitmap() {
+        assertNull(photoCrop(1280, 960, 1280, 960, 0, 0, 1280, 960))
+        assertNull(photoCrop(1280, 720, 1280, 960, 0, 120, 1280, 840))
+    }
+
+    @Test
+    fun photoCropStaysInsideTheBitmap() {
+        assertEquals(PhotoCrop(0, 0, 1280, 900), photoCrop(1280, 960, 1280, 960, -5, -10, 1300, 900))
+    }
+
+    @Test
     fun smallPhotoKeepsItsSize() {
         assertEquals(640 to 480, fitLongestSide(640, 480, 1024))
         assertEquals(1024 to 10, fitLongestSide(1024, 10, 1024))
