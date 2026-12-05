@@ -672,8 +672,6 @@ def look_result(**extra):
 
 def test_look_result_parses():
     assert parse_message(look_result()) is not None
-    both = [{"camera": "front", "jpeg": "AA"}, {"camera": "back", "jpeg": "BB"}]
-    assert parse_message(look_result(photos=both)) is not None
     assert parse_message(look_result(photos=[])) is not None
     errors = [{"camera": "back", "message": "busy"}]
     assert parse_message(look_result(errors=errors)) is not None
@@ -686,8 +684,8 @@ def test_look_result_rejects_bad_camera_and_oversize_photo():
     assert parse_message(look_result(photos=[{"camera": "front", "jpeg": "A" * limit}])) is not None
     assert parse_message(look_result(id=" ")) is None
     assert parse_message(look_result(photos="x")) is None
-    three = [{"camera": "front", "jpeg": "AA"}] * 3
-    assert parse_message(look_result(photos=three)) is None
+    both = [{"camera": "front", "jpeg": "AA"}, {"camera": "back", "jpeg": "BB"}]
+    assert parse_message(look_result(photos=both)) is None
     assert parse_message(look_result(errors=[{"camera": "side", "message": "x"}])) is None
     assert parse_message(look_result(errors=[{"camera": "back", "message": 1}])) is None
 
@@ -730,11 +728,13 @@ def test_look_over_websocket(tmp_path):
         while (message := ws.receive_json())["type"] != "look":
             pass
         assert message["countdown_s"] == 3
+        assert message["camera"] == "front"
+        assert message["timeout_s"] == 30
         photos = [{"camera": "front", "jpeg": "AAAA"}]
         ws.send_json({"type": "look_result", "id": message["id"], "photos": photos})
         receive_until_idle(ws)
     sent = llm.stream_calls[1][0]
-    assert sent[-2]["content"] == "Took 1 photo: front; it follows."
+    assert sent[-2]["content"] == "Took a photo with the front camera; it follows."
     assert isinstance(sent[-1]["content"], list)
 
 

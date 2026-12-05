@@ -1447,7 +1447,7 @@ def look_call() -> list[Any]:
     return [Completion("", [ToolCall("t1", "look", "{}")])]
 
 
-LOOK = {"type": "look", "id": "l1", "countdown_s": 3}
+LOOK = {"type": "look", "id": "l1", "countdown_s": 3, "camera": "front", "timeout_s": 30}
 
 
 @pytest.mark.anyio
@@ -1563,17 +1563,17 @@ async def test_look_end_to_end_with_fake_device(tmp_path):
     runner.subscribe(app)
     await runner.submit("look at this", app)
     await wait_for(lambda: LOOK in app.messages)
-    photos = [{"camera": "front", "jpeg": "AAAA"}, {"camera": "back", "jpeg": "BBBB"}]
+    photos = [{"camera": "front", "jpeg": "AAAA"}]
     look.resolve(app, {"type": "look_result", "id": "l1", "photos": photos})
     await wait_for(lambda: IDLE in app.messages)
     sent = llm.stream_calls[1][0]
-    assert sent[-2]["content"] == "Took 2 photos: front and back; they follow."
+    assert sent[-2]["content"] == "Took a photo with the front camera; it follows."
     assert has_photo(sent[-1:])
     session = runner._sessions.current()
     assert not has_photo(session.history)
     stored = (tmp_path / "data" / "sessions").rglob("*")
     text = "".join(path.read_text() for path in stored if path.is_file())
-    assert "Took 2 photos" in text and "base64" not in text
+    assert "Took a photo" in text and "base64" not in text
     assert look.device is None
 
 

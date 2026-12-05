@@ -5,6 +5,7 @@ import pytest
 from fakes import FakeClient
 
 from companion.look import (
+    CAMERA_DESCRIPTION,
     PHOTO_PLACEHOLDER,
     LookBroker,
     is_look_note,
@@ -36,19 +37,19 @@ def photo(camera: str, jpeg: str) -> dict[str, str]:
 
 
 @pytest.mark.anyio
-async def test_take_sends_look_and_returns_photos() -> None:
+async def test_take_sends_look_and_returns_photo() -> None:
     broker, client = make_broker()
-    task = asyncio.create_task(broker.take())
+    task = asyncio.create_task(broker.take("back"))
     await wait_for_sent(client)
-    assert client.messages == [{"type": "look", "id": "abc", "countdown_s": 3}]
-    result = {"id": "abc", "photos": [photo("front", "AAA"), photo("back", "BBB")]}
-    broker.resolve(client, result)
-    assert await task == "Took 2 photos: front and back; they follow."
+    assert client.messages == [
+        {"type": "look", "id": "abc", "countdown_s": 3, "camera": "back", "timeout_s": 30}
+    ]
+    broker.resolve(client, {"id": "abc", "photos": [photo("back", "BBB")]})
+    assert await task == "Took a photo with the back camera; it follows."
     assert broker.take_photo_message() == {
         "role": "user",
         "content": [
-            {"type": "text", "text": "[Photos from the look tool: front, back]"},
-            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAA"}},
+            {"type": "text", "text": "[Photos from the look tool: back]"},
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,BBB"}},
         ],
     }
@@ -56,17 +57,23 @@ async def test_take_sends_look_and_returns_photos() -> None:
 
 
 @pytest.mark.anyio
-async def test_duplicate_camera_keeps_first_photo() -> None:
+async def test_result_names_the_camera_used() -> None:
+    broker, client = make_broker()
+    task = asyncio.create_task(broker.take("back"))
+    await wait_for_sent(client)
+    broker.resolve(client, {"id": "abc", "photos": [photo("front", "AAA")]})
+    assert await task == "Took a photo with the front camera; it follows."
+
+
+@pytest.mark.anyio
+async def test_owner_cancelled() -> None:
     broker, client = make_broker()
     task = asyncio.create_task(broker.take())
     await wait_for_sent(client)
-    photos = [photo("front", "AAA"), photo("front", "CCC")]
-    broker.resolve(client, {"id": "abc", "photos": photos})
-    assert await task == "Took 1 photo: front; it follows."
-    message = broker.take_photo_message()
-    assert message is not None
-    assert len(message["content"]) == 2
-    assert is_photo_message(message)
+    errors = [{"camera": "front", "message": "cancelled by the owner"}]
+    broker.resolve(client, {"id": "abc", "photos": [], "errors": errors})
+    assert await task == "The owner cancelled the look."
+    assert broker.take_photo_message() is None
 
 
 def test_is_photo_message() -> None:
@@ -104,7 +111,7 @@ async def test_timeout() -> None:
     task = asyncio.create_task(broker.take())
     await asyncio.sleep(0.01)
     broker.resolve(client, {"id": "abc", "photos": [photo("back", "BBB")]})
-    assert await task == "Took 1 photo: back; it follows."
+    assert await task == "Took a photo with the back camera; it follows."
 
 
 @pytest.mark.anyio
@@ -168,12 +175,9 @@ async def test_all_cameras_failed() -> None:
     broker, client = make_broker()
     task = asyncio.create_task(broker.take())
     await wait_for_sent(client)
-    errors = [
-        {"camera": "front", "message": "busy"},
-        {"camera": "back", "message": "missing"},
-    ]
+    errors = [{"camera": "front", "message": "busy"}]
     broker.resolve(client, {"id": "abc", "photos": [], "errors": errors})
-    assert await task == "The camera failed: front: busy; back: missing"
+    assert await task == "The camera failed: front: busy"
     assert broker.take_photo_message() is None
 
 
@@ -209,5 +213,30 @@ async def test_look_tool_runs_take() -> None:
     broker = LookBroker()
     tool = look_tool(broker)
     assert tool.name == "look"
-    assert tool.parameters == {"type": "object", "properties": {}}
     assert await tool.handler({}) == NO_CAMERA
+
+
+def test_look_tool_schema() -> None:
+    tool = look_tool(LookBroker())
+    assert tool.parameters == {
+        "type": "object",
+        "properties": {
+            "camera": {
+                "type": "string",
+                "enum": ["front", "back"],
+                "description": CAMERA_DESCRIPTION,
+            }
+        },
+    }
+
+
+@pytest.mark.anyio
+async def test_bad_camera_defaults_to_front() -> None:
+    for arguments in ({"camera": "side"}, {}, {"camera": 3}):
+        broker, client = make_broker()
+        tool = look_tool(broker)
+        task = asyncio.ensure_future(tool.handler(arguments))
+        await wait_for_sent(client)
+        assert client.messages[0]["camera"] == "front"
+        await broker.cancel()
+        await task

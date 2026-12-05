@@ -129,7 +129,7 @@ class CrossOriginWriteMiddleware:
 
 
 LOOK_CAMERAS = ("front", "back")
-MAX_LOOK_PHOTOS = 2
+MAX_LOOK_PHOTOS = 1
 MAX_LOOK_JPEG_BASE64 = -(-2_000_000 // 3) * 4
 
 

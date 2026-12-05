@@ -13,10 +13,18 @@ PHOTOS_NOT_SENT = "[The photos could not be sent"
 NO_CAMERA = "There is no camera on this device."
 NO_ANSWER = "The camera did not answer."
 ALREADY_LOOKING = "Already looking."
+OWNER_CANCELLED = "The owner cancelled the look."
+# The error message the device sends when the owner pressed Cancel
+CANCELLED_BY_OWNER = "cancelled by the owner"
+CAMERAS = ("front", "back")
 LOOK_DESCRIPTION = (
-    "Take a photo with the tablet's front and back cameras after a 3 second countdown, "
-    "to see something the owner shows you. Use it only when the owner asks you to look at "
-    "something."
+    "Take one photo with the tablet's camera after a 3 second countdown, to see something "
+    "the owner shows you. Use it only when the owner asks you to look at something. The owner "
+    "sees a live preview and can switch cameras."
+)
+CAMERA_DESCRIPTION = (
+    "front (default): the owner or something they hold up to the tablet. back: what is behind "
+    "the tablet or the room it faces."
 )
 
 
@@ -48,7 +56,7 @@ class LookBroker:
 
     def __init__(
         self,
-        timeout_s: float = 15,
+        timeout_s: float = 30,
         countdown_s: int = 3,
         new_id: Callable[[], str] = new_look_id,
     ) -> None:
@@ -61,7 +69,9 @@ class LookBroker:
         self.future: asyncio.Future[dict[str, Any] | None] | None = None
         self.photos: dict[str, Any] | None = None
 
-    async def take(self) -> str:
+    async def take(self, camera: str = "front") -> str:
+        if camera not in CAMERAS:
+            camera = "front"
         device = self.device
         if device is None or not device.app or not device.camera:
             return NO_CAMERA
@@ -75,7 +85,15 @@ class LookBroker:
         message: dict[str, Any] | None = None
         timed_out = False
         try:
-            await device.send({"type": "look", "id": look_id, "countdown_s": self.countdown_s})
+            await device.send(
+                {
+                    "type": "look",
+                    "id": look_id,
+                    "countdown_s": self.countdown_s,
+                    "camera": camera,
+                    "timeout_s": int(self.timeout_s),
+                }
+            )
             async with asyncio.timeout(self.timeout_s):
                 message = await future
         except TimeoutError:
@@ -98,22 +116,23 @@ class LookBroker:
         return self.describe(message)
 
     def describe(self, message: dict[str, Any]) -> str:
-        photos: dict[str, str] = {}
-        for entry in message["photos"]:
-            photos.setdefault(entry["camera"], entry["jpeg"])
+        photos = message["photos"]
         if not photos:
-            errors = "; ".join(f"{e['camera']}: {e['message']}" for e in message.get("errors", []))
-            return f"The camera failed: {errors}"
-        cameras = list(photos)
-        parts: list[dict[str, Any]] = [{"type": "text", "text": photo_message_text(cameras)}]
-        for jpeg in photos.values():
-            url = f"data:image/jpeg;base64,{jpeg}"
-            parts.append({"type": "image_url", "image_url": {"url": url}})
-        self.photos = {"role": "user", "content": parts}
-        count = len(cameras)
-        noun, pronoun = ("photo", "it") if count == 1 else ("photos", "they")
-        verb = "follows" if count == 1 else "follow"
-        return f"Took {count} {noun}: {' and '.join(cameras)}; {pronoun} {verb}."
+            errors = message.get("errors", [])
+            if errors and all(e["message"] == CANCELLED_BY_OWNER for e in errors):
+                return OWNER_CANCELLED
+            text = "; ".join(f"{e['camera']}: {e['message']}" for e in errors)
+            return f"The camera failed: {text}"
+        camera = photos[0]["camera"]
+        url = f"data:image/jpeg;base64,{photos[0]['jpeg']}"
+        self.photos = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": photo_message_text([camera])},
+                {"type": "image_url", "image_url": {"url": url}},
+            ],
+        }
+        return f"Took a photo with the {camera} camera; it follows."
 
     def resolve(self, client: Client, message: dict[str, Any]) -> None:
         future = self.future
@@ -143,12 +162,22 @@ class LookBroker:
 
 def look_tool(broker: LookBroker) -> ToolSpec:
     async def handler(arguments: dict[str, Any]) -> str:
-        return await broker.take()
+        camera = arguments.get("camera")
+        return await broker.take(camera if isinstance(camera, str) else "front")
 
     return ToolSpec(
         name=LOOK_TOOL,
         description=LOOK_DESCRIPTION,
-        parameters={"type": "object", "properties": {}},
+        parameters={
+            "type": "object",
+            "properties": {
+                "camera": {
+                    "type": "string",
+                    "enum": list(CAMERAS),
+                    "description": CAMERA_DESCRIPTION,
+                }
+            },
+        },
         handler=handler,
         source="builtin",
     )
