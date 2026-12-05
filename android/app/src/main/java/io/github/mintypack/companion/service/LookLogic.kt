@@ -28,9 +28,6 @@ data class LookRect(val x: Double, val y: Double, val width: Double, val height:
 
 data class Photo(val camera: String, val jpeg: ByteArray)
 
-/** The cameras a look uses, in the order it takes them. */
-val LOOK_CAMERAS = listOf("front", "back")
-
 /** The error list of a look that took no photo with [camera]. */
 fun failedLook(camera: String, message: String): List<Pair<String, String>> = listOf(camera to message)
 

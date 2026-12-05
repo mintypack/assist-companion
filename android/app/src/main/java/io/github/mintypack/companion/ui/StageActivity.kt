@@ -33,10 +33,13 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.camera.view.PreviewView
 import android.widget.TextView
 import io.github.mintypack.companion.R
 import io.github.mintypack.companion.bridge.PageBridge
 import io.github.mintypack.companion.service.CompanionService
+import io.github.mintypack.companion.service.LookRect
 import io.github.mintypack.companion.service.LookRequest
 import io.github.mintypack.companion.service.PageHost
 import io.github.mintypack.companion.service.Photo
@@ -103,15 +106,32 @@ class StageActivity : Activity() {
             main.post { onSettingsChanged(previous, current) }
         }
 
-        override fun takePhotos(request: LookRequest, done: (List<Photo>, List<Pair<String, String>>) -> Unit) {
+        override fun takePhotos(
+            request: LookRequest,
+            deadlineMs: Long,
+            toPage: (String) -> Unit,
+            done: (List<Photo>, List<Pair<String, String>>) -> Unit,
+        ) {
             main.post {
                 val taker = photoTaker
                 if (taker == null || isDestroyed) {
                     done(emptyList(), failedLook(request.camera, "the stage was closed"))
                 } else {
-                    taker.take(request, done)
+                    taker.take(request, deadlineMs, toPage, done)
                 }
             }
+        }
+
+        override fun placePreview(id: String, rect: LookRect) {
+            main.post { photoTaker?.place(id, rect) }
+        }
+
+        override fun switchCamera(id: String) {
+            main.post { photoTaker?.switchCamera(id) }
+        }
+
+        override fun ownerCancel(id: String) {
+            main.post { photoTaker?.ownerCancel(id) }
         }
 
         override fun cancelPhotos(id: String) {
@@ -164,8 +184,21 @@ class StageActivity : Activity() {
             }
         }
         setContentView(root)
-        photoTaker = PhotoTaker(this) { display.rotation }
         addWebView()
+        // Above the page: the look's live preview (TextureView based, so it blends over the WebView)
+        // and the frozen last frame after the photo
+        val preview = PreviewView(this).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            visibility = View.GONE
+        }
+        val freeze = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+        }
+        root.addView(preview, FrameLayout.LayoutParams(0, 0))
+        root.addView(freeze, FrameLayout.LayoutParams(0, 0))
+        photoTaker = PhotoTaker(this, { display.rotation }, preview, freeze)
         root.addView(errorView, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         hideSystemBars()
 

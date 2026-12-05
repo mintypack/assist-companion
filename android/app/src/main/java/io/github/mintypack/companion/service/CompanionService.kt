@@ -60,10 +60,25 @@ interface PageHost {
     fun settingsChanged(previous: TabletSettings, current: TabletSettings)
 
     /**
-     * Takes the look photos after the request's countdown. [done] runs once, on any thread, unless
-     * [cancelPhotos] or another takePhotos comes first.
+     * Runs the look: live preview, countdown and one photo. [toPage] gets the look's envelopes for
+     * the page and [done] runs once, both on any thread, unless [cancelPhotos] or another
+     * takePhotos comes first. [deadlineMs] is the backend's deadline on the elapsed realtime clock.
      */
-    fun takePhotos(request: LookRequest, done: (List<Photo>, List<Pair<String, String>>) -> Unit)
+    fun takePhotos(
+        request: LookRequest,
+        deadlineMs: Long,
+        toPage: (String) -> Unit,
+        done: (List<Photo>, List<Pair<String, String>>) -> Unit,
+    )
+
+    /** Moves the preview of the look with [id] to where the page drew its box. */
+    fun placePreview(id: String, rect: LookRect)
+
+    /** The owner pressed Switch for the look with [id]. */
+    fun switchCamera(id: String)
+
+    /** The owner pressed Cancel for the look with [id]; `done` reports it. */
+    fun ownerCancel(id: String)
 
     /** Stops the look with [id] and frees the camera; nothing is reported for it. */
     fun cancelPhotos(id: String)
@@ -421,7 +436,9 @@ class CompanionService : Service() {
                 toPage(BridgeEnvelope.settings(settings, cameraPermission))
             }
             PageAction.Ready -> onPageReady()
-            is PageAction.LookRect, is PageAction.LookSwitch, is PageAction.LookCancel -> Unit
+            is PageAction.LookRect -> if (action.id == lookId) host?.placePreview(action.id, action.rect)
+            is PageAction.LookSwitch -> if (action.id == lookId) host?.switchCamera(action.id)
+            is PageAction.LookCancel -> if (action.id == lookId) host?.ownerCancel(action.id)
         }
     }
 
@@ -523,28 +540,32 @@ class CompanionService : Service() {
         }
         // The countdown on the page must be seen, so the stage comes up and the screen turns on
         bringStageToFront()
-        waitForStage(request.copy(countdownS = clampCountdown(request.countdownS)), now())
+        val deadlineMs = now() + request.timeoutS * 1_000L
+        waitForStage(request.copy(countdownS = clampCountdown(request.countdownS)), deadlineMs, now())
     }
 
     /**
      * Starts the photos once the stage is in front and its page is ready to show the countdown;
      * gives up after STAGE_WAIT_MS, so the camera never runs without the countdown on screen.
      */
-    private fun waitForStage(request: LookRequest, startedMs: Long) {
+    private fun waitForStage(request: LookRequest, deadlineMs: Long, startedMs: Long) {
         lookWait = null
         if (lookId != request.id) return
         val current = host
         if (current != null && pageReady && current.stageVisible()) {
-            current.takePhotos(request) { photos, errors ->
-                worker.post { finishLook(request.id, photos, errors) }
-            }
+            current.takePhotos(
+                request,
+                deadlineMs,
+                toPage = { envelope -> worker.post { toPage(envelope) } },
+                done = { photos, errors -> worker.post { finishLook(request.id, photos, errors) } },
+            )
             return
         }
         if (now() - startedMs >= STAGE_WAIT_MS) {
             finishLook(request.id, emptyList(), failedLook(request.camera, "the stage did not come to the front"))
             return
         }
-        val retry = Runnable { waitForStage(request, startedMs) }
+        val retry = Runnable { waitForStage(request, deadlineMs, startedMs) }
         lookWait = retry
         worker.postDelayed(retry, STAGE_POLL_MS)
     }
@@ -561,12 +582,11 @@ class CompanionService : Service() {
         host?.cancelPhotos(id)
     }
 
-    /** Sends the result to the backend and the photos to the page, unless the look was cancelled or replaced. */
+    /** Sends the result to the backend, unless the look was cancelled or replaced. */
     private fun finishLook(id: String, photos: List<Photo>, errors: List<Pair<String, String>>) {
         if (lookId != id) return
         lookId = null
         if (!socket.send(lookResultJson(id, photos, errors))) Log.w(TAG, "look result dropped: not connected")
-        if (photos.isNotEmpty()) toPage(BridgeEnvelope.lookPhotos(id, photos))
     }
 
     // Wake phrases

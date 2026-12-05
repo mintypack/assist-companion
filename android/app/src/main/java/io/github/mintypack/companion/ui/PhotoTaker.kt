@@ -5,56 +5,78 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Size
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
 import androidx.camera.core.CameraInfoUnavailableException
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
-import io.github.mintypack.companion.service.LOOK_CAMERAS
+import io.github.mintypack.companion.bridge.BridgeEnvelope
+import io.github.mintypack.companion.service.CANCELLED_BY_OWNER
+import io.github.mintypack.companion.service.LookRect
 import io.github.mintypack.companion.service.LookRequest
 import io.github.mintypack.companion.service.Photo
+import io.github.mintypack.companion.service.failedLook
 import io.github.mintypack.companion.service.fitLongestSide
+import io.github.mintypack.companion.service.otherCamera
+import io.github.mintypack.companion.service.startCamera
+import io.github.mintypack.companion.service.switchWindowMs
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 /**
- * Takes the look photos with CameraX, the front camera and then the back camera, in memory only.
- * The front camera is bound when the countdown starts so its exposure settles before the photo.
+ * Runs a look with CameraX: a live preview of one camera at the place the page asks for, a
+ * countdown, one photo in memory, then the last preview frame frozen for a moment. The owner may
+ * switch cameras, which restarts the countdown, while a new countdown still fits before the
+ * backend's deadline, or cancel.
  *
- * Use from the main thread only. [take] calls its callback on the main thread, once, unless
- * [cancel] or another [take] ends the look first.
+ * Use from the main thread only. [take] calls its `done` once, unless [cancel] or another [take]
+ * ends the look first. `toPage` gets the look's bridge envelopes for the stage page.
  */
 class PhotoTaker(
     private val context: Context,
     private val displayRotation: () -> Int,
+    private val preview: PreviewView,
+    private val freeze: ImageView,
 ) {
     private val main = Handler(Looper.getMainLooper())
 
-    // Decodes and re-encodes the photos off the main thread; the thread ends when idle
+    // Decodes and re-encodes the photo off the main thread; the thread ends when idle
     private val encoder = ThreadPoolExecutor(0, 1, 1, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
         Thread(task, "look-photos").apply { isDaemon = true }
     }
 
     private var look: Look? = null
 
-    /** Starts a look, ending any running one without calling its callback. */
-    fun take(request: LookRequest, done: (List<Photo>, List<Pair<String, String>>) -> Unit) {
+    /** Starts a look, ending any running one without calling its `done`. */
+    fun take(
+        request: LookRequest,
+        deadlineMs: Long,
+        toPage: (String) -> Unit,
+        done: (List<Photo>, List<Pair<String, String>>) -> Unit,
+    ) {
         look?.let { end(it) }
-        val current = Look(request, done)
+        val current = Look(request, deadlineMs, toPage, done)
         look = current
         current.registry.currentState = Lifecycle.State.STARTED
-        main.postDelayed(current.countdownOver, request.countdownS * 1_000L)
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             if (look !== current) return@addListener
@@ -64,65 +86,125 @@ class PhotoTaker(
                 null
             }
             if (provider == null) {
-                fail(current, "camera unavailable")
+                answer(current, emptyList(), failedLook(request.camera, "camera unavailable"))
+                end(current)
                 return@addListener
             }
             current.provider = provider
-            bind(current)
-            if (current.countdownDone) capture(current)
+            current.hasFront = hasCamera(provider, CameraSelector.DEFAULT_FRONT_CAMERA)
+            current.hasBack = hasCamera(provider, CameraSelector.DEFAULT_BACK_CAMERA)
+            val camera = startCamera(request.camera, current.hasFront, current.hasBack)
+            if (camera == null) {
+                answer(current, emptyList(), failedLook(request.camera, "no camera"))
+                end(current)
+                return@addListener
+            }
+            startCountdown(current, camera)
         }, context.mainExecutor)
     }
 
-    /** Stops the look with [id] if it is the running one; its callback is not called. */
+    /** Places the preview where the page drew its box; [rect] is in CSS pixels of the page. */
+    fun place(id: String, rect: LookRect) {
+        val current = look ?: return
+        if (current.request.id != id) return
+        val density = context.resources.displayMetrics.density
+        for (view in listOf(preview, freeze)) {
+            val params = view.layoutParams as FrameLayout.LayoutParams
+            params.width = (rect.width * density).roundToInt()
+            params.height = (rect.height * density).roundToInt()
+            params.leftMargin = (rect.x * density).roundToInt()
+            params.topMargin = (rect.y * density).roundToInt()
+            params.gravity = Gravity.TOP or Gravity.START
+            view.layoutParams = params
+        }
+        if (!current.frozen) preview.visibility = View.VISIBLE
+    }
+
+    /** Switches the look with [id] to the other camera, if the countdown runs and a new one still fits. */
+    fun switchCamera(id: String) {
+        val current = look ?: return
+        if (current.request.id != id || current.capturing) return
+        if (switchMs(current, otherCamera(current.camera)) <= 0) return
+        startCountdown(current, otherCamera(current.camera))
+    }
+
+    /** Ends the look with [id] because the owner pressed Cancel; `done` reports it. */
+    fun ownerCancel(id: String) {
+        val current = look ?: return
+        if (current.request.id != id) return
+        answer(current, emptyList(), failedLook(current.camera, CANCELLED_BY_OWNER))
+        end(current)
+    }
+
+    /** Stops the look with [id] if it is the running one; its `done` is not called. */
     fun cancel(id: String) {
         val current = look ?: return
         if (current.request.id == id) end(current)
     }
 
-    /** Frees the camera when the stage stops; a running look ends with errors for the photos it lacks. */
+    /** Frees the camera when the stage stops; a look without a photo yet ends with an error. */
     fun release() {
         val current = look ?: return
-        fail(current, "the stage was closed")
+        answer(current, emptyList(), failedLook(current.camera, "the stage was closed"))
+        end(current)
     }
 
-    private fun bind(current: Look) {
+    private fun hasCamera(provider: ProcessCameraProvider, selector: CameraSelector): Boolean = try {
+        provider.hasCamera(selector)
+    } catch (e: CameraInfoUnavailableException) {
+        false
+    }
+
+    /** The switch window from now; zero when [other] does not exist. */
+    private fun switchMs(current: Look, other: String): Long {
+        val present = if (other == "front") current.hasFront else current.hasBack
+        if (!present) return 0
+        return switchWindowMs(SystemClock.elapsedRealtime(), current.deadlineMs, current.request.countdownS)
+    }
+
+    /** Binds [camera] with preview and capture, tells the page, and (re)starts the countdown. */
+    private fun startCountdown(current: Look, camera: String) {
         val provider = current.provider ?: return
-        val camera = LOOK_CAMERAS[current.index]
-        val selector = if (camera == "front") CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        main.removeCallbacks(current.countdownOver)
+        current.camera = camera
         provider.unbindAll()
         current.useCase = null
-        val present = try {
-            provider.hasCamera(selector)
-        } catch (e: CameraInfoUnavailableException) {
-            false
-        }
-        if (!present) {
-            current.errors += camera to "no $camera camera"
-            return
-        }
+        val selector = if (camera == "front") CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        val previewCase = Preview.Builder().build()
         val capture = ImageCapture.Builder()
             .setTargetRotation(displayRotation())
             .setResolutionSelector(RESOLUTION)
             .build()
         try {
-            provider.bindToLifecycle(current, selector, capture)
-            current.useCase = capture
+            provider.bindToLifecycle(current, selector, previewCase, capture)
         } catch (e: IllegalArgumentException) {
-            current.errors += camera to "cannot use the $camera camera"
+            answer(current, emptyList(), failedLook(camera, "cannot use the $camera camera"))
+            end(current)
+            return
         } catch (e: IllegalStateException) {
-            current.errors += camera to "cannot use the $camera camera"
+            answer(current, emptyList(), failedLook(camera, "cannot use the $camera camera"))
+            end(current)
+            return
         }
+        previewCase.setSurfaceProvider(preview.surfaceProvider)
+        current.useCase = capture
+        val id = current.request.id
+        current.toPage(BridgeEnvelope.lookState(id, camera, current.request.countdownS, switchMs(current, otherCamera(camera))))
+        main.postDelayed(current.countdownOver, current.request.countdownS * 1_000L)
     }
 
     private fun capture(current: Look) {
-        val capture = current.useCase
-        if (capture == null) {
-            next(current)
-            return
-        }
-        val camera = LOOK_CAMERAS[current.index]
-        val attempt = ++current.attempts
-        current.timeout = Runnable { onCaptured(current, attempt, camera, null, "the $camera camera did not answer") }
+        val capture = current.useCase ?: return
+        val camera = current.camera
+        current.capturing = true
+        // The frame the owner sees stays on screen while the photo is taken and sent
+        preview.bitmap?.let { freeze.setImageBitmap(it) }
+        freeze.visibility = View.VISIBLE
+        preview.visibility = View.INVISIBLE
+        current.frozen = true
+        current.frozenAtMs = SystemClock.elapsedRealtime()
+        current.toPage(BridgeEnvelope.lookCaptured(current.request.id))
+        current.timeout = Runnable { onCaptured(current, camera, null, "the $camera camera did not answer") }
             .also { main.postDelayed(it, CAPTURE_TIMEOUT_MS) }
         capture.takePicture(encoder, object : ImageCapture.OnImageCapturedCallback() {
             // Runs on the encoder thread
@@ -136,90 +218,88 @@ class PhotoTaker(
                 } finally {
                     image.close()
                 }
-                main.post { onCaptured(current, attempt, camera, jpeg, "cannot process the $camera photo") }
+                main.post { onCaptured(current, camera, jpeg, "cannot process the $camera photo") }
             }
 
             override fun onError(exception: ImageCaptureException) {
-                main.post { onCaptured(current, attempt, camera, null, "the $camera camera failed: ${exception.message}") }
+                main.post { onCaptured(current, camera, null, "the $camera camera failed: ${exception.message}") }
             }
         })
     }
 
-    /** Records one camera's photo, or [error] when [jpeg] is null, and moves on to the next camera. */
-    private fun onCaptured(current: Look, attempt: Int, camera: String, jpeg: ByteArray?, error: String) {
-        // Ignores a late answer for a look that ended, or for a capture that timed out
-        if (look !== current || current.attempts != attempt || current.index >= LOOK_CAMERAS.size) return
-        if (LOOK_CAMERAS[current.index] != camera) return
+    /** Reports the photo, or [error] when [jpeg] is null, and ends the look once the freeze has shown. */
+    private fun onCaptured(current: Look, camera: String, jpeg: ByteArray?, error: String) {
+        // Ignores a late answer for a look that ended or was already answered
+        if (look !== current || current.answered) return
         current.timeout?.let { main.removeCallbacks(it) }
         current.timeout = null
-        if (jpeg != null) current.photos += Photo(camera, jpeg) else current.errors += camera to error
-        next(current)
-    }
-
-    private fun next(current: Look) {
-        current.index++
-        if (current.index >= LOOK_CAMERAS.size) {
-            finish(current)
-            return
+        if (jpeg != null) {
+            answer(current, listOf(Photo(camera, jpeg)), emptyList())
+        } else {
+            answer(current, emptyList(), failedLook(camera, error))
         }
-        bind(current)
-        capture(current)
+        val shown = SystemClock.elapsedRealtime() - current.frozenAtMs
+        main.postDelayed(current.finish, maxOf(0L, FREEZE_MS - shown))
     }
 
-    /** Ends the look with an error for every camera that has no photo or error yet. */
-    private fun fail(current: Look, message: String) {
-        val answered = current.photos.map { it.camera } + current.errors.map { it.first }
-        for (camera in LOOK_CAMERAS) {
-            if (camera !in answered) current.errors += camera to message
-        }
-        finish(current)
+    /** Calls the look's `done` the first time only. */
+    private fun answer(current: Look, photos: List<Photo>, errors: List<Pair<String, String>>) {
+        if (current.answered) return
+        current.answered = true
+        current.done(photos, errors)
     }
 
-    private fun finish(current: Look) {
-        end(current)
-        current.done(current.photos.toList(), current.errors.toList())
-    }
-
-    /** Stops timers, frees the camera and destroys the look's lifecycle. */
+    /** Stops timers, frees the camera, hides the preview and tells the page the look ended. */
     private fun end(current: Look) {
         if (look === current) look = null
         main.removeCallbacks(current.countdownOver)
+        main.removeCallbacks(current.finish)
         current.timeout?.let { main.removeCallbacks(it) }
         current.timeout = null
         current.provider?.unbindAll()
         current.useCase = null
         current.registry.currentState = Lifecycle.State.DESTROYED
+        if (look == null) {
+            preview.visibility = View.GONE
+            freeze.visibility = View.GONE
+            freeze.setImageDrawable(null)
+        }
+        current.toPage(BridgeEnvelope.lookEnd(current.request.id))
     }
 
     /** One running look; also the LifecycleOwner its use cases are bound to. */
     private inner class Look(
         val request: LookRequest,
+        val deadlineMs: Long,
+        val toPage: (String) -> Unit,
         val done: (List<Photo>, List<Pair<String, String>>) -> Unit,
     ) : LifecycleOwner {
         val registry = LifecycleRegistry(this)
         override val lifecycle: Lifecycle get() = registry
 
-        val photos = mutableListOf<Photo>()
-        val errors = mutableListOf<Pair<String, String>>()
         var provider: ProcessCameraProvider? = null
         var useCase: ImageCapture? = null
-        // Index into LOOK_CAMERAS of the camera in use
-        var index = 0
-        var attempts = 0
+        var camera = request.camera
+        var hasFront = false
+        var hasBack = false
+        var capturing = false
+        var frozen = false
+        var frozenAtMs = 0L
+        var answered = false
         var timeout: Runnable? = null
-        var countdownDone = false
 
-        val countdownOver = Runnable {
-            countdownDone = true
-            if (provider != null) capture(this)
-        }
+        val countdownOver = Runnable { capture(this) }
+        val finish = Runnable { end(this) }
     }
 
     private companion object {
         const val MAX_SIDE = 1024
         const val JPEG_QUALITY = 80
-        // With the backend's 3 s countdown, stage wait, countdown and both cameras stay under its 15 s wait
+        // Fits in the margin the switch window keeps before the backend's deadline
         const val CAPTURE_TIMEOUT_MS = 3_000L
+
+        // How long the last preview frame stays on screen after the photo
+        const val FREEZE_MS = 1_500L
 
         // A little above the size sent, so the decoded photo stays small
         val RESOLUTION: ResolutionSelector = ResolutionSelector.Builder()

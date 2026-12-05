@@ -1,8 +1,6 @@
 package io.github.mintypack.companion.bridge
 
 import io.github.mintypack.companion.service.LookRect
-import io.github.mintypack.companion.service.Photo
-import io.github.mintypack.companion.service.photosJson
 import io.github.mintypack.companion.settings.TabletSettings
 import java.util.Base64
 import org.json.JSONException
@@ -94,11 +92,4 @@ object BridgeEnvelope {
     fun lookCaptured(id: String): String = JSONObject().put("kind", "look_captured").put("id", id).toString()
 
     fun lookEnd(id: String): String = JSONObject().put("kind", "look_end").put("id", id).toString()
-
-    fun lookPhotos(id: String, photos: List<Photo>): String =
-        JSONObject()
-            .put("kind", "look_photos")
-            .put("id", id)
-            .put("photos", photosJson(photos))
-            .toString()
 }
