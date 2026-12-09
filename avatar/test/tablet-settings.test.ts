@@ -7,6 +7,8 @@ const BASE: TabletSettings = {
   backendUrl: "http://nas:8000",
   token: "t",
   followUpSeconds: 8,
+  maxSpeechSeconds: 15,
+  endSilenceMs: 1000,
   listenWhileTalking: false,
   sensitivity: "normal",
   screenOffMinutes: 10,
@@ -67,6 +69,8 @@ describe("tabletSettingsForm", () => {
       backendUrl: "http://other:9",
       token: "secret",
       followUpSeconds: 12,
+      maxSpeechSeconds: 15,
+      endSilenceMs: 1000,
       listenWhileTalking: true,
       sensitivity: "high",
       screenOffMinutes: 30,
@@ -126,6 +130,33 @@ describe("tabletSettingsForm", () => {
     const { input, edit, changes } = setup();
     edit(input("Follow-up"), "0");
     expect(changes[0]?.followUpSeconds).toBe(0);
+  });
+
+  it("reports the longest request and reverts invalid values", () => {
+    const { input, edit, changes } = setup();
+    const node = input("Longest request");
+    for (const bad of ["4", "51", "20.5", ""]) {
+      edit(node, bad);
+      expect(node.value).toBe("15");
+    }
+    expect(changes).toEqual([]);
+    edit(node, "40");
+    expect(changes).toEqual([{ ...BASE, maxSpeechSeconds: 40 }]);
+  });
+
+  it("shows the ending pause in seconds and reports milliseconds", () => {
+    const { input, edit, changes } = setup();
+    const node = input("Pause that ends");
+    expect(node.value).toBe("1");
+    for (const bad of ["0.2", "3.1", "abc", ""]) {
+      edit(node, bad);
+      expect(node.value).toBe("1");
+    }
+    expect(changes).toEqual([]);
+    edit(node, "1.5");
+    expect(changes).toEqual([{ ...BASE, endSilenceMs: 1500 }]);
+    edit(node, "9");
+    expect(node.value).toBe("1.5");
   });
 
   it("gives null for an empty screen-off field and reverts invalid values", () => {

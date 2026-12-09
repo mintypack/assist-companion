@@ -14,6 +14,8 @@ class TabletSettingsTest {
         assertEquals("", settings.backendUrl)
         assertEquals("", settings.token)
         assertEquals(6, settings.followUpSeconds)
+        assertEquals(15, settings.maxSpeechSeconds)
+        assertEquals(1_000, settings.endSilenceMs)
         assertEquals(false, settings.listenWhileTalking)
         assertEquals(Sensitivity.NORMAL, settings.sensitivity)
         assertNull(settings.screenOffMinutes)
@@ -35,6 +37,8 @@ class TabletSettingsTest {
             backendUrl = "http://nas.lan:8765",
             token = "secret",
             followUpSeconds = 10,
+            maxSpeechSeconds = 40,
+            endSilenceMs = 1_500,
             listenWhileTalking = true,
             sensitivity = Sensitivity.HIGH,
             screenOffMinutes = 30,
@@ -77,6 +81,20 @@ class TabletSettingsTest {
             fallback = TabletSettings(followUpSeconds = 12),
         )
         assertEquals(12, parsed.followUpSeconds)
+    }
+
+    @Test
+    fun outOfRangeListeningLimitsFallBack() {
+        val parsed = TabletSettings.fromJson("""{"maxSpeechSeconds":51,"endSilenceMs":200}""")
+        assertEquals(15, parsed.maxSpeechSeconds)
+        assertEquals(1_000, parsed.endSilenceMs)
+    }
+
+    @Test
+    fun listeningLimitsAtTheirBoundsAreKept() {
+        val parsed = TabletSettings.fromJson("""{"maxSpeechSeconds":50,"endSilenceMs":300}""")
+        assertEquals(50, parsed.maxSpeechSeconds)
+        assertEquals(300, parsed.endSilenceMs)
     }
 
     @Test

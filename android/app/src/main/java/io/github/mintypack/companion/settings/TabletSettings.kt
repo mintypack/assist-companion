@@ -17,6 +17,8 @@ data class TabletSettings(
     val backendUrl: String = "",
     val token: String = "",
     val followUpSeconds: Int = 6,
+    val maxSpeechSeconds: Int = 15,
+    val endSilenceMs: Int = 1_000,
     val listenWhileTalking: Boolean = false,
     val sensitivity: Sensitivity = Sensitivity.NORMAL,
     val screenOffMinutes: Int? = null,
@@ -27,7 +29,8 @@ data class TabletSettings(
     // Leaves the token out, so a logged settings value cannot leak it
     override fun toString(): String =
         "TabletSettings(backendUrl=$backendUrl, token=${if (token.isEmpty()) "" else "<redacted>"}, " +
-            "followUpSeconds=$followUpSeconds, listenWhileTalking=$listenWhileTalking, " +
+            "followUpSeconds=$followUpSeconds, maxSpeechSeconds=$maxSpeechSeconds, endSilenceMs=$endSilenceMs, " +
+            "listenWhileTalking=$listenWhileTalking, " +
             "sensitivity=$sensitivity, screenOffMinutes=$screenOffMinutes, kiosk=$kiosk, wakeChime=$wakeChime, camera=$camera)"
 
     fun toJson(): String = toJsonObject().toString()
@@ -36,6 +39,8 @@ data class TabletSettings(
         .put("backendUrl", backendUrl)
         .put("token", token)
         .put("followUpSeconds", followUpSeconds)
+        .put("maxSpeechSeconds", maxSpeechSeconds)
+        .put("endSilenceMs", endSilenceMs)
         .put("listenWhileTalking", listenWhileTalking)
         .put("sensitivity", sensitivity.wireName)
         .put("screenOffMinutes", screenOffMinutes ?: JSONObject.NULL)
@@ -45,6 +50,10 @@ data class TabletSettings(
 
     companion object {
         private val FOLLOW_UP_RANGE = 0..30
+
+        // The backend takes up to 60 s of audio per utterance, which includes up to 5 s before speech starts
+        val MAX_SPEECH_RANGE = 5..50
+        val END_SILENCE_RANGE = 300..3_000
         private val SCREEN_OFF_RANGE = 1..240
 
         // Keeps each valid field and takes the fallback's value for missing or invalid ones
@@ -59,6 +68,8 @@ data class TabletSettings(
 
         fun fromJsonObject(obj: JSONObject, fallback: TabletSettings = TabletSettings()): TabletSettings {
             val followUp = obj.opt("followUpSeconds")
+            val maxSpeech = obj.opt("maxSpeechSeconds")
+            val endSilence = obj.opt("endSilenceMs")
             val screenOff = obj.opt("screenOffMinutes")
             val sensitivity = Sensitivity.entries.firstOrNull { it.wireName == obj.opt("sensitivity") }
             return TabletSettings(
@@ -68,6 +79,16 @@ data class TabletSettings(
                     followUp
                 } else {
                     fallback.followUpSeconds
+                },
+                maxSpeechSeconds = if (maxSpeech is Int && maxSpeech in MAX_SPEECH_RANGE) {
+                    maxSpeech
+                } else {
+                    fallback.maxSpeechSeconds
+                },
+                endSilenceMs = if (endSilence is Int && endSilence in END_SILENCE_RANGE) {
+                    endSilence
+                } else {
+                    fallback.endSilenceMs
                 },
                 listenWhileTalking = obj.opt("listenWhileTalking") as? Boolean ?: fallback.listenWhileTalking,
                 sensitivity = sensitivity ?: fallback.sensitivity,

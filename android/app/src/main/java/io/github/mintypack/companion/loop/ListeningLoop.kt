@@ -44,19 +44,19 @@ class ListeningLoop(
     followUpMs: Long, // 0 = off
     listenWhileTalking: Boolean,
     nowMs: Long,
+    maxUtteranceMs: Long = 15_000,
     private val noSpeechMs: Long = 5_000,
-    private val maxUtteranceMs: Long = 15_000,
     // How long the server may take to answer audio_start with "listening"
     private val listeningAckMs: Long = 3_000,
     // How long the server may take to answer audio_end with "thinking" or "working"
     private val thinkingAckMs: Long = 10_000,
 ) {
-    private data class Settings(val followUpMs: Long, val listenWhileTalking: Boolean)
+    private data class Settings(val followUpMs: Long, val listenWhileTalking: Boolean, val maxUtteranceMs: Long)
 
     var state: LoopState = LoopState.IDLE
         private set
 
-    private var settings = Settings(followUpMs, listenWhileTalking)
+    private var settings = Settings(followUpMs, listenWhileTalking, maxUtteranceMs)
     private var pendingSettings: Settings? = null
 
     private var lastNowMs = nowMs
@@ -74,8 +74,8 @@ class ListeningLoop(
     private var followUpStartedMs = 0L
 
     /** Applies from the next IDLE; while idle it applies at once. */
-    fun configure(followUpMs: Long, listenWhileTalking: Boolean) {
-        val newSettings = Settings(followUpMs, listenWhileTalking)
+    fun configure(followUpMs: Long, listenWhileTalking: Boolean, maxUtteranceMs: Long) {
+        val newSettings = Settings(followUpMs, listenWhileTalking, maxUtteranceMs)
         if (state == LoopState.IDLE) {
             settings = newSettings
         } else {
@@ -158,7 +158,7 @@ class ListeningLoop(
                     returnToIdle(sendCancel = true)
                 } else if (!speechStarted && nowMs - listenStartedMs >= noSpeechMs) {
                     returnToIdle(sendCancel = true)
-                } else if (speechStarted && nowMs - speechStartedMs >= maxUtteranceMs) {
+                } else if (speechStarted && nowMs - speechStartedMs >= settings.maxUtteranceMs) {
                     endUtterance()
                 } else {
                     emptyList()

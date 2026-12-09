@@ -354,7 +354,7 @@ class ListeningLoopTest {
     fun configureAppliesFromNextIdle() {
         val loop = newLoop(followUpMs = 6_000, listenWhileTalking = false)
         loop.toSpeaking()
-        loop.configure(followUpMs = 0, listenWhileTalking = true)
+        loop.configure(followUpMs = 0, listenWhileTalking = true, maxUtteranceMs = 15_000)
 
         // The running turn keeps the old settings.
         loop.handle(LoopEvent.PlaybackDrained)
@@ -372,9 +372,32 @@ class ListeningLoopTest {
     }
 
     @Test
+    fun configuredUtteranceCapAppliesFromNextIdle() {
+        val loop = newLoop()
+        loop.toListening()
+        loop.handle(LoopEvent.SpeechStarted)
+        loop.configure(followUpMs = 6_000, listenWhileTalking = false, maxUtteranceMs = 40_000)
+
+        // The running utterance keeps the old cap.
+        loop.tickTo(15_000)
+        assertEquals(LoopState.WAITING, loop.state)
+        loop.handle(LoopEvent.ServerState("idle"))
+        assertEquals(LoopState.IDLE, loop.state)
+
+        // The next utterance runs until the new cap.
+        loop.tickTo(20_000)
+        loop.toListening()
+        loop.handle(LoopEvent.SpeechStarted)
+        loop.tickTo(59_999)
+        assertEquals(LoopState.LISTENING, loop.state)
+        loop.tickTo(60_000)
+        assertEquals(LoopState.WAITING, loop.state)
+    }
+
+    @Test
     fun configureWhileIdleAppliesAtOnce() {
         val loop = newLoop(listenWhileTalking = false)
-        loop.configure(followUpMs = 6_000, listenWhileTalking = true)
+        loop.configure(followUpMs = 6_000, listenWhileTalking = true, maxUtteranceMs = 15_000)
         loop.toWaiting()
         assertEquals(
             listOf(LoopEffect.SetMicMode(MicMode.WAKE_DURING_PLAYBACK)),

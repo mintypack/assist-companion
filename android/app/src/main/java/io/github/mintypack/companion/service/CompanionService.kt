@@ -249,6 +249,7 @@ class CompanionService : Service() {
             followUpMs = settings.followUpSeconds * 1_000L,
             listenWhileTalking = settings.listenWhileTalking,
             nowMs = now(),
+            maxUtteranceMs = settings.maxSpeechSeconds * 1_000L,
         )
         socket = BackendSocket(http, socketListener)
         socket.cameraAvailable = { cameraUsable }
@@ -324,9 +325,9 @@ class CompanionService : Service() {
         started = true
         // Setup or the page may have changed the settings since onCreate; the loop is idle, so this applies at once
         settings = store.load()
-        loop.configure(settings.followUpSeconds * 1_000L, settings.listenWhileTalking)
+        configureLoop()
         val wakeEngine = SherpaWakeWordEngine(assets)
-        val speechDetector = SileroSpeechDetector(assets)
+        val speechDetector = SileroSpeechDetector(assets, settings.endSilenceMs)
         wake = wakeEngine
         speech = speechDetector
         router = FrameRouter(wakeEngine, speechDetector)
@@ -485,14 +486,22 @@ class CompanionService : Service() {
             dispatch(LoopEvent.Disconnected)
             connectBackend()
         }
-        if (new.followUpSeconds != previous.followUpSeconds || new.listenWhileTalking != previous.listenWhileTalking) {
-            loop.configure(new.followUpSeconds * 1_000L, new.listenWhileTalking)
+        if (new.followUpSeconds != previous.followUpSeconds ||
+            new.listenWhileTalking != previous.listenWhileTalking ||
+            new.maxSpeechSeconds != previous.maxSpeechSeconds
+        ) {
+            configureLoop()
         }
+        if (new.endSilenceMs != previous.endSilenceMs) speech?.setSilenceMs(new.endSilenceMs)
         if (new.sensitivity != previous.sensitivity) {
             activePhrases?.let { applyPhrases(it) }
         }
         if (new.camera != previous.camera) updateCamera()
         host?.settingsChanged(previous, new)
+    }
+
+    private fun configureLoop() {
+        loop.configure(settings.followUpSeconds * 1_000L, settings.listenWhileTalking, settings.maxSpeechSeconds * 1_000L)
     }
 
     /**

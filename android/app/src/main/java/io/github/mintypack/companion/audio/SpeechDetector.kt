@@ -24,23 +24,8 @@ fun speechEdge(wasSpeaking: Boolean, isSpeaking: Boolean): SpeechEvent? = when {
  * Speech start and end detection with Silero VAD through sherpa-onnx.
  * Speech ends after silenceMs of silence. Methods are synchronized so reset can come from another thread.
  */
-class SileroSpeechDetector(assets: AssetManager, silenceMs: Int = 1_000) : SpeechDetector {
-    private val vad = Vad(
-        assets,
-        VadModelConfig(
-            sileroVadModelConfig = SileroVadModelConfig(
-                model = "vad/silero_vad.onnx",
-                threshold = 0.5f,
-                minSilenceDuration = silenceMs / 1_000f,
-                minSpeechDuration = 0.25f,
-                windowSize = 512,
-                // Above the listening loop's 15 s utterance cap, so the loop decides when an utterance is too long
-                maxSpeechDuration = 20f,
-            ),
-            sampleRate = SAMPLE_RATE,
-            numThreads = 1,
-        ),
-    )
+class SileroSpeechDetector(private val assets: AssetManager, silenceMs: Int = 1_000) : SpeechDetector {
+    private var vad = createVad(silenceMs)
     private var speaking = false
     private var released = false
 
@@ -64,6 +49,15 @@ class SileroSpeechDetector(assets: AssetManager, silenceMs: Int = 1_000) : Speec
         speaking = false
     }
 
+    /** Rebuilds the model with a new silence length; speech in progress starts over. */
+    @Synchronized
+    fun setSilenceMs(silenceMs: Int) {
+        if (released) return
+        vad.release()
+        vad = createVad(silenceMs)
+        speaking = false
+    }
+
     /** Frees the native model; afterwards accept returns null and reset does nothing. */
     @Synchronized
     fun release() {
@@ -71,4 +65,21 @@ class SileroSpeechDetector(assets: AssetManager, silenceMs: Int = 1_000) : Speec
         released = true
         vad.release()
     }
+
+    private fun createVad(silenceMs: Int) = Vad(
+        assets,
+        VadModelConfig(
+            sileroVadModelConfig = SileroVadModelConfig(
+                model = "vad/silero_vad.onnx",
+                threshold = 0.5f,
+                minSilenceDuration = silenceMs / 1_000f,
+                minSpeechDuration = 0.25f,
+                windowSize = 512,
+                // Above the longest utterance cap the tablet settings allow, so the listening loop decides when an utterance is too long
+                maxSpeechDuration = 60f,
+            ),
+            sampleRate = SAMPLE_RATE,
+            numThreads = 1,
+        ),
+    )
 }

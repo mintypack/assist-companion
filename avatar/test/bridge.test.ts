@@ -8,6 +8,8 @@ const TABLET: TabletSettings = {
   backendUrl: "http://nas:8000",
   token: "t",
   followUpSeconds: 8,
+  maxSpeechSeconds: 15,
+  endSilenceMs: 1000,
   listenWhileTalking: false,
   sensitivity: "normal",
   screenOffMinutes: null,

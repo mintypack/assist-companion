@@ -11,6 +11,8 @@ export interface TabletSettings {
   backendUrl: string;
   token: string;
   followUpSeconds: number;
+  maxSpeechSeconds: number;
+  endSilenceMs: number;
   listenWhileTalking: boolean;
   sensitivity: "low" | "normal" | "high";
   screenOffMinutes: number | null;
