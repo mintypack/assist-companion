@@ -107,6 +107,7 @@ The repository has three parts, each with its own tooling:
 ## Roadmap
 
 - [ ] **iOS app** for iPhone and iPad, not started. Like the Android app, it would host the stage and handle the mic, wake phrase and playback, and speak to the backend through the WebSocket protocol in [docs/protocol.md](docs/protocol.md), so the backend needs no changes. Until then, the chat page and the stage work in a browser on any device.
+- [ ] Improve wake word detection. 
 
 ## License
 
