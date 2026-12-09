@@ -3,19 +3,76 @@
 # (for example: chown -R 1000:1000 config data).
 #
 # Stdio MCP servers can run through uvx (Python) or npx (Node).
+#
+# `docker compose up -d` starts only the companion. The speech services below
+# are optional and need an NVIDIA GPU with the NVIDIA Container Toolkit; start
+# them too with `docker compose --profile voice up -d`, or point the companion
+# at speech services you already run.
 services:
   companion:
-    build: .
+    image: ghcr.io/mintypack/assist-companion:latest
+    # To build from this checkout instead, replace the image line with: build: .
     ports:
       - "8765:8765"
     volumes:
       - ./config:/config
       - ./data:/data
       - ./characters:/characters:ro
+    environment:
+      # Time zone for log timestamps; reminders use `timezone` in config.yaml.
+      TZ: UTC
     # ADMIN_PASSWORD protects /settings and WS_TOKEN protects the chat socket
     # (both optional); other secrets can be
     # overridden here by name, for example OPENROUTER_API_KEY.
     env_file:
       - path: .env
         required: false
+    restart: unless-stopped
+
+  # Speech to text. In config.yaml: stt.base_url http://speaches:8000/v1 and a
+  # Whisper model Speaches has downloaded, for example
+  # deepdml/faster-whisper-large-v3-turbo-ct2.
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:latest-cuda
+    profiles: [voice]
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./speaches:/home/ubuntu/.cache/huggingface/hub
+    environment:
+      WHISPER__COMPUTE_TYPE: int8_float16
+      # Seconds a model stays loaded after its last use, which frees VRAM for TTS.
+      STT_MODEL_TTL: 300
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  # Text to speech: Chatterbox-TTS-Server with the Chatterbox Turbo model.
+  # Copy config.yaml from https://github.com/devnen/Chatterbox-TTS-Server to
+  # ./chatterbox/config.yaml first and set model.repo_id to chatterbox-turbo.
+  # In config.yaml: tts.base_url http://chatterbox:8004/v1 and tts.voice a file
+  # in ./chatterbox/voices (for example Emily.wav).
+  chatterbox:
+    image: ghcr.io/devnen/chatterbox-tts-server:main-cu128
+    profiles: [voice]
+    ports:
+      - "8004:8004"
+    volumes:
+      - ./chatterbox/config.yaml:/app/config.yaml
+      - ./chatterbox/voices:/app/voices
+      - ./chatterbox/reference_audio:/app/reference_audio
+      - ./chatterbox/model_cache:/app/model_cache
+      - ./chatterbox/hf_cache:/app/hf_cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     restart: unless-stopped

@@ -17,20 +17,32 @@ llm:
 # Name of the character pack used for the persona.
 character: default
 
+# Optional per-character overrides, keyed by pack id. Each field replaces the
+# pack's value; leave a field out to use the pack's.
+# characters:
+#   default:
+#     voice: af_heart
+#     wake_phrases:
+#       - hey nova
+#     persona: |
+#       You are Nova, a cheerful and concise personal secretary.
+
 # Speech to text, any OpenAI-compatible transcriptions endpoint (for example Speaches).
 # Voice input is off when unset.
+# The values match the speaches service in compose.example.yaml.
 # stt:
-#   base_url: http://nas.local:8000/v1
-#   model: Systran/faster-whisper-small
+#   base_url: http://speaches:8000/v1
+#   model: deepdml/faster-whisper-large-v3-turbo-ct2
 #   api_key: ""
 #   language: en
 
-# Text to speech, any OpenAI-compatible speech endpoint (for example Kokoro).
-# Spoken replies are off when unset.
+# Text to speech, any OpenAI-compatible speech endpoint (for example Kokoro or
+# Chatterbox). Spoken replies are off when unset. The values match the
+# chatterbox service in compose.example.yaml, which ignores model.
 # tts:
-#   base_url: http://nas.local:8880/v1
-#   model: kokoro
-#   voice: af_heart
+#   base_url: http://chatterbox:8004/v1
+#   model: chatterbox-turbo
+#   voice: Emily.wav
 #   api_key: ""
 #   speed: 1.0
 
@@ -49,8 +61,8 @@ session:
 
 memory:
   # Character caps for USER.md and MEMORY.md.
-  user_max_chars: 1500
-  memory_max_chars: 2500
+  user_max_chars: 4000
+  memory_max_chars: 6000
 
 look:
   # Seconds the tablet counts down before the look tool takes its photo (1 to 10).
@@ -88,6 +100,11 @@ allowed_hosts: []
 #   # phone_notify: notify.mobile_app_phone
 #   # Optional. Kinds sent as high priority (important, timer, reminder). Default: important, timer.
 #   # phone_notify_high: [important, timer]
+#   # Optional. Calendars the nightly scan turns into reminders; empty turns the scan off.
+#   # calendars:
+#   #   - calendar.personal
+#   # Optional. Local time (HH:MM) of the nightly calendar scan. Default: 01:00.
+#   # calendar_scan_time: "01:00"
 
 # MCP servers, in the same shape as Claude Code's mcpServers. Tools are exposed
 # to the model as <server id>__<tool>. Server ids match [a-z0-9_-]{1,20}.
